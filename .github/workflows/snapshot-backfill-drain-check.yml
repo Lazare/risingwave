@@ -1,0 +1,112 @@
+# Temporary workflow of a scratch branch: unit tests of the snapshot backfill executor, and a
+# measure of how long FLUSH takes while a busy snapshot backfill reads a table, with and without
+# the fix that drains the upstream in a separate task during the snapshot.
+name: Snapshot Backfill Drain Check
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'proto/snapshot-backfill-drain-ci'
+
+jobs:
+  check:
+    name: ${{ matrix.variant }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [with-fix, without-fix]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+
+      - name: Remove the fix
+        if: ${{ matrix.variant == 'without-fix' }}
+        run: |
+          # HEAD adds this workflow, HEAD~1 is the fix and HEAD~2 the branch without it.
+          git checkout HEAD~2 -- src/stream/src/executor/backfill/snapshot_backfill/executor.rs
+          git diff --stat HEAD
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip postgresql-client \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Unit tests of the snapshot backfill executor
+        id: unit
+        run: cargo test --locked -p risingwave_stream --lib -- snapshot_backfill
+        continue-on-error: ${{ matrix.variant == 'without-fix' }}
+
+      - name: Build the all-in-one binary
+        run: cargo build --locked -p risingwave_cmd_all
+
+      - name: FLUSH during a busy snapshot backfill
+        id: flush
+        run: |
+          bash ci/scripts/snapshot_backfill_isolation.sh target/debug/risingwave out 5
+        continue-on-error: ${{ matrix.variant == 'without-fix' }}
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## ${{ matrix.variant }}"
+            echo "unit: ${{ steps.unit.outcome }}, flush: ${{ steps.flush.outcome }}"
+            echo '```'
+            cat out/ddl.log 2>/dev/null || true
+            tail -1 out/flush_during.log 2>/dev/null || true
+            awk 'BEGIN{m=0} {if ($2>m) m=$2} END{print "max_flush_s=" m}' out/flush_during.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: flush-${{ matrix.variant }}
+          path: out/
