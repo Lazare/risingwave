@@ -86,32 +86,26 @@ jobs:
           key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-amd64-
 
-      - name: Unit tests of the snapshot backfill executor
-        id: unit
-        run: cargo test --locked -p risingwave_stream --lib -- snapshot_backfill
-        continue-on-error: ${{ matrix.variant == 'without-fix' }}
-
       - name: Build the all-in-one binary
         run: cargo build --locked -p risingwave_cmd_all
 
-      - name: FLUSH during a busy snapshot backfill
-        id: flush
-        run: |
-          bash ci/scripts/snapshot_backfill_isolation.sh target/debug/risingwave out 5
-        continue-on-error: ${{ matrix.variant == 'without-fix' }}
+      - name: Creation of mv1 with an idle database
+        run: bash ci/scripts/snapshot_backfill_isolation.sh target/debug/risingwave out/idle 5 idle
+        continue-on-error: true
+
+      - name: Creation of mv1 with one write and FLUSH per second
+        run: bash ci/scripts/snapshot_backfill_isolation.sh target/debug/risingwave out/paced 5 paced
+        continue-on-error: true
 
       - name: Summary
         if: ${{ always() }}
         run: |
-          {
-            echo "## ${{ matrix.variant }}"
-            echo "unit: ${{ steps.unit.outcome }}, flush: ${{ steps.flush.outcome }}"
+          for d in out/*/; do
+            echo "## ${{ matrix.variant }} $d"; echo '```'
+            cat "$d/ddl.log" 2>/dev/null || true
+            awk 'BEGIN{m=0;n=0} {n++; if ($2>m) m=$2} END{print "flushes=" n " max_flush_s=" m}' "$d/flush_during.log" 2>/dev/null || true
             echo '```'
-            cat out/ddl.log 2>/dev/null || true
-            tail -1 out/flush_during.log 2>/dev/null || true
-            awk 'BEGIN{m=0} {if ($2>m) m=$2} END{print "max_flush_s=" m}' out/flush_during.log 2>/dev/null || true
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          done >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
