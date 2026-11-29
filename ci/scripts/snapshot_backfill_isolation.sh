@@ -49,7 +49,13 @@ trap 'kill $MON $NODE 2>/dev/null || true' EXIT
 
 sleep 10
 echo "start $(date +%H:%M:%S)" > "$OUT/ddl.log"
-"${PSQL[@]}" -c "create materialized view mv1 as select id, count(*) c from (select id, generate_series(1, 30000) g from t1) s group by id;" >> "$OUT/ddl.log" 2>&1
+# Two actors only, so that the job does not take every core of the runner: the measure is about
+# back-pressure, not about CPU starvation.
+"${PSQL[@]}" -c "set streaming_parallelism = 2; create materialized view mv1 as select id, count(*) c from (select id, generate_series(1, 15000) g from t1) s group by id;" >> "$OUT/ddl.log" 2>&1 &
+DDL=$!
+sleep 60
+curl -s -m 20 http://localhost:5691/api/monitor/await_tree/ > "$OUT/await_tree_during.json" || true
+wait $DDL
 echo "end $(date +%H:%M:%S)" >> "$OUT/ddl.log"
 sleep 5
 kill $MON 2>/dev/null || true
