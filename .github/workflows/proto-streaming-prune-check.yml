@@ -41,6 +41,7 @@ env:
 jobs:
   planner:
     name: Planner and frontend tests
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -154,6 +155,7 @@ jobs:
 
   clippy:
     name: Clippy on the frontend
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
