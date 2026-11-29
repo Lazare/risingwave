@@ -317,6 +317,7 @@ jobs:
           exit 1
 
       - name: Differential test
+        id: differential
         timeout-minutes: ${{ matrix.test.minutes }}
         run: |
           # Without `pipefail` the step would succeed whenever `tee` does.
@@ -324,6 +325,20 @@ jobs:
           export PATH="$PWD/e2e_test/commands:$PATH"
           sqllogictest -p 4566 -d dev './e2e_test/${{ matrix.test.file }}.slt' \
             2>&1 | tee "$RUNNER_TEMP/e2e/differential.log"
+
+      # A failed or timed-out test: what the node was doing (running statements, backfills,
+      # await trees of the actors and of the barriers in flight), uploaded with the logs.
+      - name: State of the node after a failure
+        if: ${{ !cancelled() && steps.differential.outcome == 'failure' }}
+        run: |
+          d="$RUNNER_TEMP/e2e"
+          for q in 'show processlist' 'select * from rw_catalog.rw_ddl_progress'; do
+            echo "== $q"
+            timeout 30 psql -h 127.0.0.1 -p 4566 -d dev -U root -X -c "$q" || true
+          done 2>&1 | tee "$d/node-state.txt"
+          RW_META_ADDR=http://127.0.0.1:5690 timeout 120 ./target/debug/risingwave ctl \
+            await-tree dump --actor-traces-format text > "$d/await-tree.txt" 2>&1 || true
+          grep -a -n -i -E 'barrier|epoch' "$d/await-tree.txt" | head -60 || true
 
       - name: Panics and pruning messages in the node log
         if: ${{ always() }}
