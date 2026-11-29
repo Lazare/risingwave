@@ -28,14 +28,22 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 3
+          fetch-depth: 0
 
-      - name: Remove the fix
+      - name: Remove the fix, keep its unit test
         if: ${{ matrix.variant == 'without-fix' }}
         run: |
-          # HEAD adds this workflow, HEAD~1 is the fix and HEAD~2 the branch without it.
-          git checkout HEAD~2 -- src/stream/src/executor/backfill/snapshot_backfill/executor.rs
-          git diff --stat HEAD
+          # daef5b958c is the branch without the fix. The executor code comes from there, the
+          # tests (including the new one) from the fix.
+          f=src/stream/src/executor/backfill/snapshot_backfill/executor.rs
+          git show daef5b958c:$f > /tmp/base.rs
+          python3 - "$f" /tmp/base.rs <<'PY'
+          import sys
+          fixed, base = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+          marker = "#[cfg(test)]\nmod tests {"
+          open(sys.argv[1], "w").write(base[:base.index(marker)] + fixed[fixed.index(marker):])
+          PY
+          git diff --stat
 
       - name: Free disk space and add swap
         run: |
