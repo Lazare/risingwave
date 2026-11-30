@@ -1,0 +1,240 @@
+# Temporary workflow of a scratch branch: validation of the hand-off criterion of jobs created
+# with snapshot backfill and of the lag warning (`work/snapshot-backfill-handoff-criterion`, merged
+# here into the integration branch). Builds a debug binary of this branch, runs the unit tests of
+# the change, and the scenarios. Synthetic data only.
+name: Handoff Criterion Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/handoff-criterion-ci'
+
+env:
+  IMAGE_TAG: integration-v3.1.2-plan-reduction-rc10
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          # The package mirrors are sometimes unreachable for a few minutes: retry.
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt clippy
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked -p risingwave_cmd_all
+          zstd -T0 -3 target/debug/risingwave -o risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: risingwave.zst
+          retention-days: 5
+
+  unit:
+    name: unit tests, fmt, clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          # The package mirrors are sometimes unreachable for a few minutes: retry.
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt clippy
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Unit tests
+        run: |
+          cargo test --locked -p risingwave_common --lib -- config::tests
+          cargo test --locked -p risingwave_meta --lib -- barrier::
+      - name: Clippy
+        run: cargo clippy --locked -p risingwave_meta --lib --tests -- -D warnings
+
+  scenario:
+    name: ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # (i) the stall harness, debug sizes of the reference runs, selective barriers on.
+          - { name: heavy-2000ms-ckpt15, kind: stall, env_line: '' }
+          - { name: heavy-1000ms-ckpt1, kind: stall, env_line: 'BARRIER_MS=1000 CKPT_FREQ=1' }
+          - { name: heavy-500ms-ckpt20, kind: stall, env_line: 'BARRIER_MS=500 CKPT_FREQ=20' }
+          # (ii) hand-off latency of a slow job (FLUSH every 5 s), default settings.
+          - { name: handoff-slow-job, kind: review }
+          # (iii) slow database graph, caught-up job: new criterion with a limit of 5, and the
+          # published rc11 image (old count, fork default 5).
+          - { name: slowdb-new-limit5, kind: scenario, scenario: slowdb, config: "[streaming]\nsnapshot_backfill_finish_max_lagged_barriers = 5" }
+          - { name: slowdb-rc11-old, kind: scenario, scenario: slowdb, image: integration-v3.1.2-plan-reduction-rc11 }
+          # (iv) overload: the job never catches up while the updates last (4 min). Short
+          # thresholds; the limit of 0 keeps it from being handed off while it lags.
+          - { name: overload-warnings, kind: scenario, scenario: overload, config: "[streaming]\nsnapshot_backfill_finish_max_lagged_barriers = 0\n[meta.developer]\nsnapshot_backfill_lag_warn_threshold_secs = 20\nsnapshot_backfill_lag_warn_max_interval_secs = 60" }
+          # The 99-way full join over an empty table, selbar-on settings (1 s, checkpoint 1) and
+          # the settings of the user's cluster (500 ms, checkpoint every 20), defaults otherwise.
+          - { name: join100-1000ms-ckpt1, kind: scenario, scenario: join100, env_line: 'BARRIER_MS=1000 CKPT_FREQ=1', config: "[meta.developer]\nenable_selective_barrier = true" }
+          - { name: join100-500ms-ckpt20, kind: scenario, scenario: join100, env_line: 'BARRIER_MS=500 CKPT_FREQ=20', config: "[meta.developer]\nenable_selective_barrier = true" }
+          # (v) recovery of a caught-up job.
+          - { name: recovered-caught-up-job, kind: recovery }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin
+          path: bin
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          if [ "${{ matrix.kind }}" = stall ] || [ -n "${{ matrix.image }}" ]; then
+            IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:${{ matrix.image || env.IMAGE_TAG }}"
+            echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+            docker pull "$IMAGE"
+          fi
+      - name: Run
+        run: |
+          mkdir -p out
+          case "${{ matrix.kind }}" in
+            stall)
+              env BIN_OVERRIDE=bin/risingwave ROWS_A=30000 FANOUT=4 BURST_ROWS=30000 MAX_MINUTES=75 \
+                ${{ matrix.env_line }} bash ci/scripts/stall_root_cause.sh "$IMAGE" out ;;
+            review)
+              MAX_CREATION_S=900 bash ci/scripts/review_26776_handoff.sh load \
+                "$PWD/bin/risingwave" "$PWD/bin/risingwave" out 200000 1000 100 ;;
+            scenario)
+              if [ -n "${{ matrix.image }}" ]; then export BIN=; else export BIN="$PWD/bin/risingwave"; fi
+              export RW_CONFIG_LINES="$(printf '${{ matrix.config }}')"
+              env ${{ matrix.env_line }} bash ci/scripts/handoff_criterion_scenarios.sh ${{ matrix.scenario }} out ;;
+            recovery)
+              bash scripts/snapshot_backfill/recovered_caught_up_job.sh "$PWD/bin/risingwave" out ;;
+          esac
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out || true
+          rm -rf out/store out/heap/*.heap
+          LOGS=$(ls out/node*.log 2> /dev/null)
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/summary.txt 2> /dev/null
+            cat out/events.log 2> /dev/null
+            echo "lag warning lines in the node logs: $(cat $LOGS /dev/null | grep -c 'snapshot backfill job not catching up')"
+            cat $LOGS /dev/null | grep -E 'snapshot backfill job (not catching up|catching up again|left the log store phase)|start consuming upstream' | cut -c1-400 | head -40
+            echo "panics: $(cat $LOGS /dev/null | grep -c panicked)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat out/summary.txt 2> /dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7
