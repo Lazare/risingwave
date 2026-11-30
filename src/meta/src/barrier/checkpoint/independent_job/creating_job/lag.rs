@@ -127,6 +127,8 @@ struct WarnerState {
     last: LagSample,
     /// The lag printed in the last line, or the lag when it last decreased before any warning.
     reference: LagSample,
+    /// The lag printed in the last line.
+    last_line: Option<LagSample>,
     /// Warnings since the lag last decreased.
     warnings: u32,
     total_warnings: u32,
@@ -167,6 +169,7 @@ impl LagWarner {
             started_at: now,
             last: lag,
             reference: lag,
+            last_line: None,
             warnings: 0,
             total_warnings: 0,
             next_warning_at: threshold,
@@ -181,6 +184,9 @@ impl LagWarner {
                 lag,
                 previous: state.reference,
             });
+            if line.is_some() {
+                state.last_line = Some(lag);
+            }
             state.reference = lag;
             state.warnings = 0;
             state.next_warning_at = threshold;
@@ -199,6 +205,7 @@ impl LagWarner {
             previous: state.reference,
         };
         state.reference = lag;
+        state.last_line = Some(lag);
         // Warnings missed while no barrier was observed give a single line.
         state.interval = (state.interval * 2).min(self.max_interval);
         while state.next_warning_at <= not_decreasing_for {
@@ -215,7 +222,7 @@ impl LagWarner {
             warnings: state.total_warnings,
             behind_for: now.saturating_duration_since(state.started_at),
             lag: state.last,
-            previous: state.reference,
+            previous: state.last_line.unwrap_or(state.reference),
         })
     }
 }
@@ -469,6 +476,35 @@ mod tests {
             })
         );
         assert_eq!(warner.end(start + 2001 * SEC), None);
+    }
+
+    #[test]
+    fn test_end_after_decreasing_again() {
+        let start = Instant::now();
+        let mut warner = LagWarner::new(300, 1800);
+        let mut lines = vec![];
+        growing(&mut warner, start, 0, 400, &mut lines);
+        assert_eq!(lines.len(), 1);
+        assert!(matches!(
+            warner.observe(sample(50), start + 400 * SEC),
+            Some(LagWarning::DecreasingAgain { .. })
+        ));
+        // Silent decreases, then the end: the change is since the last line.
+        for t in 401..450u64 {
+            assert_eq!(
+                warner.observe(sample(450 - t as usize), start + t as u32 * SEC),
+                None
+            );
+        }
+        assert_eq!(
+            warner.end(start + 450 * SEC),
+            Some(LagWarning::Ended {
+                warnings: 1,
+                behind_for: 450 * SEC,
+                lag: sample(1),
+                previous: sample(50),
+            })
+        );
     }
 
     #[test]
