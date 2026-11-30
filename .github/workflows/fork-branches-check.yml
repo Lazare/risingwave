@@ -1,68 +1,43 @@
-# Checks that every `fork/*` branch stands alone on top of the upstream tag: it builds and
-# passes the unit tests of the main crates without the other branches. A last job rebuilds the
-# integration branch with `scripts/fork/rebuild-integration.sh` to check that the branches
-# still merge without conflict.
+# Check of `work/upstream-backports-rc12` (second batch of upstream backports), on this
+# `check/*` branch only:
 #
-# The end-to-end validation runs on the integration branch (`fork-validation.yml`).
-#
-# To run it, push a commit that holds this file to a branch named `check/<anything>`; the
-# `fork/*` branches are read from the repository, so push them first. The tag is read from the
-# upstream repository.
-name: Fork Branches Check
+# - `alone`: the branch alone on top of the upstream tag, with the steps of the fork branch check
+#   (library tests, planner tests, storage integration tests, all-in-one binary). The upstream
+#   tests of the backported commits are in these steps: #28177 and #27408 / #27834 in the meta
+#   library tests, #27899 in the storage integration tests (`test_iter_log`).
+# - `merged`: the branch merged into `integration/v3.1.2-plan-reduction`, with the same steps,
+#   to catch the semantic conflicts with the rest of the fork (the notification API of #27408).
+name: Upstream Backports rc12 Check
 
 permissions:
   contents: read
 
 on:
   workflow_dispatch:
-    inputs:
-      base:
-        description: 'Upstream tag that the fork branches start from'
-        required: false
-        type: string
-        default: 'v3.1.2'
   push:
     branches:
-      - 'check/**'
+      - 'check/upstream-backports-rc12'
 
 concurrency:
-  group: fork-branches-check-${{ github.ref }}
+  group: upstream-backports-rc12-check-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  BASE: ${{ inputs.base || 'v3.1.2' }}
+  BASE: 'v3.1.2'
   # The fork does not hold the upstream tags.
   UPSTREAM: https://github.com/risingwavelabs/risingwave.git
 
 jobs:
   branch:
-    name: fork/${{ matrix.branch }}
+    name: ${{ matrix.mode }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        branch:
-          - fix-snapshot-backfill
-          - fix-batch-hash-agg-spill
-          - fix-streaming-sum-null
-          - fix-locality-provider-buffer
-          - fix-batch-outer-join-null-rows
-          - fix-last-seen-value-null
-          - fix-webhook-unready-worker
-          - fix-e2e-compaction-group-race
-          - upstream-sink-fixes
-          - upstream-backports
-          - optimizer
-          - selective-barriers
-          - pg-cdc-native-engine
-          - postgres-sink-group
-          - sink-append-only-force-compaction
-          - udf-volatility
-          - batch-resource-governance
-          - resource-journal-and-nofile-limit
-          - barrier-stall-warning
-          - license
+        mode:
+          - alone
+          - merged
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
@@ -72,7 +47,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: fork/${{ matrix.branch }}
+          ref: work/upstream-backports-rc12
           fetch-depth: 0
 
       - name: Check that the branch starts from the tag
@@ -80,6 +55,16 @@ jobs:
           git fetch --quiet "$UPSTREAM" "refs/tags/$BASE:refs/tags/$BASE"
           test "$(git merge-base HEAD "$BASE")" = "$(git rev-parse "$BASE^{commit}")"
           git log --oneline "$BASE..HEAD"
+
+      - name: Merge into the plan reduction integration branch
+        if: ${{ matrix.mode == 'merged' }}
+        run: |
+          git config user.name "fork-branches-check"
+          git config user.email "fork-branches-check@users.noreply.github.com"
+          git fetch --quiet origin integration/v3.1.2-plan-reduction
+          git checkout --quiet --detach FETCH_HEAD
+          git merge --no-ff --no-edit origin/work/upstream-backports-rc12
+          git log --oneline -3
 
       - name: Free disk space and add swap
         run: |
@@ -137,7 +122,6 @@ jobs:
             https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
           cargo binstall -y --locked cargo-nextest
 
-      # `--locked`: a branch that needs a dependency must carry its own lines of `Cargo.lock`.
       - name: Library tests
         id: lib
         run: |
@@ -145,7 +129,7 @@ jobs:
             -p risingwave_meta -p risingwave_stream -p risingwave_storage \
             -p risingwave_batch -p risingwave_batch_executors -p risingwave_frontend \
             -p risingwave_connector -p risingwave_common -p risingwave_expr \
-            -p risingwave_license -p risingwave_rt
+            -p risingwave_license -p risingwave_rt -p risingwave_common_service
 
       - name: Planner tests
         id: planner
@@ -166,7 +150,7 @@ jobs:
         if: ${{ always() }}
         run: |
           {
-            echo "## fork/${{ matrix.branch }}"
+            echo "## ${{ matrix.mode }}"
             echo ""
             echo "| Step | Result |"
             echo "|---|---|"
@@ -174,27 +158,4 @@ jobs:
             echo "| Planner tests | ${{ steps.planner.outcome }} |"
             echo "| Storage integration tests | ${{ steps.hummock.outcome }} |"
             echo "| All-in-one binary | ${{ steps.binary.outcome }} |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  rebuild:
-    name: Rebuild the integration branch
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Merge the fork branches on top of the tag
-        run: |
-          git config user.name "fork-branches-check"
-          git config user.email "fork-branches-check@users.noreply.github.com"
-          git fetch --quiet "$UPSTREAM" "refs/tags/$BASE:refs/tags/$BASE"
-          scripts/fork/rebuild-integration.sh "$BASE" rebuilt origin
-          {
-            echo "## Integration branch rebuilt from $BASE"
-            echo ""
-            echo '```'
-            git log --first-parent --oneline "$BASE..rebuilt"
-            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
