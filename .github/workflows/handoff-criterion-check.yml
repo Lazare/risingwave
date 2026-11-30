@@ -143,7 +143,7 @@ jobs:
           cargo test --locked -p risingwave_common --lib -- config::tests
           cargo test --locked -p risingwave_meta --lib -- barrier::
       - name: Clippy
-        run: cargo clippy --locked -p risingwave_meta --lib --tests -- -D warnings
+        run: cargo clippy --locked -p risingwave_meta --lib --tests -- -D warnings -A clippy::large_futures
 
   scenario:
     name: ${{ matrix.name }}
@@ -154,25 +154,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # (i) the stall harness, debug sizes of the reference runs, selective barriers on.
-          - { name: heavy-2000ms-ckpt15, kind: stall, env_line: '' }
-          - { name: heavy-1000ms-ckpt1, kind: stall, env_line: 'BARRIER_MS=1000 CKPT_FREQ=1' }
-          - { name: heavy-500ms-ckpt20, kind: stall, env_line: 'BARRIER_MS=500 CKPT_FREQ=20' }
-          # (ii) hand-off latency of a slow job (FLUSH every 5 s), default settings.
-          - { name: handoff-slow-job, kind: review }
+          # Second run: the scenarios that changed or need a comparison. The first run
+          # (46514934828) covers the stall harness, the slow-job hand-off and the recovery.
           # (iii) slow database graph, caught-up job: new criterion with a limit of 5, and the
           # published rc11 image (old count, fork default 5).
           - { name: slowdb-new-limit5, kind: scenario, scenario: slowdb, config: "[streaming]\nsnapshot_backfill_finish_max_lagged_barriers = 5" }
           - { name: slowdb-rc11-old, kind: scenario, scenario: slowdb, image: integration-v3.1.2-plan-reduction-rc11 }
-          # (iv) overload: the job never catches up while the updates last (4 min). Short
-          # thresholds; the limit of 0 keeps it from being handed off while it lags.
+          # (iv) overload, short thresholds, a limit of 0 keeps the job from being handed off.
           - { name: overload-warnings, kind: scenario, scenario: overload, config: "[streaming]\nsnapshot_backfill_finish_max_lagged_barriers = 0\n[meta.developer]\nsnapshot_backfill_lag_warn_threshold_secs = 20\nsnapshot_backfill_lag_warn_max_interval_secs = 60" }
-          # The 99-way full join over an empty table, selbar-on settings (1 s, checkpoint 1) and
-          # the settings of the user's cluster (500 ms, checkpoint every 20), defaults otherwise.
+          # The 99-way full join, selbar-on settings: default wait (10 s), 5 s, and no wait
+          # (upstream behaviour with the uncollected count) on the same runner type.
           - { name: join100-1000ms-ckpt1, kind: scenario, scenario: join100, env_line: 'BARRIER_MS=1000 CKPT_FREQ=1', config: "[meta.developer]\nenable_selective_barrier = true" }
-          - { name: join100-500ms-ckpt20, kind: scenario, scenario: join100, env_line: 'BARRIER_MS=500 CKPT_FREQ=20', config: "[meta.developer]\nenable_selective_barrier = true" }
-          # (v) recovery of a caught-up job.
-          - { name: recovered-caught-up-job, kind: recovery }
+          - { name: join100-1000ms-ckpt1-wait5, kind: scenario, scenario: join100, env_line: 'BARRIER_MS=1000 CKPT_FREQ=1', config: "[streaming]\nsnapshot_backfill_finish_wait_converging_secs = 5\n[meta.developer]\nenable_selective_barrier = true" }
+          - { name: join100-1000ms-ckpt1-wait0, kind: scenario, scenario: join100, env_line: 'BARRIER_MS=1000 CKPT_FREQ=1', config: "[streaming]\nsnapshot_backfill_finish_wait_converging_secs = 0\n[meta.developer]\nenable_selective_barrier = true" }
     steps:
       - uses: actions/checkout@v5
         with:

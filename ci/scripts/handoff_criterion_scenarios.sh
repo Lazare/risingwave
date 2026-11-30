@@ -108,25 +108,28 @@ case "$SCENARIO" in
     RESULT="created=$([ $RC = 0 ] && echo yes || echo no) creation_s=$((END - START))"
     ;;
   slowdb)
+    # `big` has a per-row amplification `amp`: 1 when `heavy` is created (cheap), then every
+    # update sets it to AMP_UPDATE, so that each updated row changes AMP_UPDATE rows of `heavy`
+    # and the barriers of the database graph become slow.
     ROWS=${ROWS:-100000}
     "${PSQL[@]}" <<EOF || exit 1
-create table big (id int primary key, k int, v int);
-insert into big select g, g % 1000, 0 from generate_series(1, $ROWS) g;
+create table big (id int primary key, k int, amp int);
+insert into big select g, g % 1000, 1 from generate_series(1, $ROWS) g;
 create table small (id int primary key, v int);
 insert into small select g, g from generate_series(1, 1000) g;
 flush;
 set streaming_use_snapshot_backfill = false;
-create materialized view heavy as select k, count(*) c, sum(v + g) s from (select k, v, generate_series(1, ${AMP_HEAVY:-20}) g from big) x group by k;
+create materialized view heavy as select k, count(*) c, sum(g) s from (select k, generate_series(1, amp) g from big) x group by k;
 EOF
-    # Constant updates that make every barrier of the database graph slow.
-    (off=0; while true; do
-       timeout 300 "${PSQL[@]}" -c "update big set v = v + 1 where id > $off and id <= $((off + ${UPDATES:-2000}));" > /dev/null 2>&1 &
+    (off=0; i=0; while true; do
+       i=$((i + 1))
+       timeout 600 "${PSQL[@]}" -c "update big set amp = ${AMP_UPDATE:-2000} + $((i % 2)) where id > $off and id <= $((off + ${UPDATES:-2000}));" > /dev/null 2>&1 &
        off=$(( (off + ${UPDATES:-2000}) % ROWS ))
        sleep 1
      done) &
     PIDS+=($!)
     flush_probe
-    sleep 60
+    sleep 90
     log "flush latency before the creation: $(awk '{n++; t+=$2; if ($2>m) m=$2} END {printf "n=%d mean=%.2f max=%.2f", n, (n?t/n:0), m}' "$OUT/flush.log")"
     START=$(date +%s)
     log "create light (snapshot backfill, background)"
