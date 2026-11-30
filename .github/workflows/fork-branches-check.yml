@@ -1,0 +1,137 @@
+# Check of `fork/barrier-stall-warning` alone on top of the upstream tag, on the branch
+# `check/barrier-stall-warning` only: formatting, clippy and the library tests of the crates
+# that the branch changes (`risingwave_common` holds the test that `src/config/example.toml`
+# and `src/config/docs.md` match the configuration).
+name: Fork Branches Check
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Upstream tag that the fork branches start from'
+        required: false
+        type: string
+        default: 'v3.1.2'
+  push:
+    branches:
+      - 'check/**'
+
+concurrency:
+  group: fork-branches-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: ${{ inputs.base || 'v3.1.2' }}
+  # The fork does not hold the upstream tags.
+  UPSTREAM: https://github.com/risingwavelabs/risingwave.git
+
+jobs:
+  branch:
+    name: fork/${{ matrix.branch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        branch:
+          - barrier-stall-warning
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      # Without debug info the test binaries fit the disk and the memory of a hosted runner.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: fork/${{ matrix.branch }}
+          fetch-depth: 0
+
+      - name: Check that the branch starts from the tag
+        run: |
+          git fetch --quiet "$UPSTREAM" "refs/tags/$BASE:refs/tags/$BASE"
+          test "$(git merge-base HEAD "$BASE")" = "$(git rev-parse "$BASE^{commit}")"
+          git log --oneline "$BASE..HEAD"
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add clippy rustfmt
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Install cargo-nextest
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-nextest
+
+      - name: Check formatting
+        id: fmt
+        run: cargo fmt --all -- --check
+
+      # `--locked`: a branch that needs a dependency must carry its own lines of `Cargo.lock`.
+      - name: Library tests
+        id: lib
+        if: ${{ !cancelled() }}
+        run: |
+          cargo nextest run --locked --no-fail-fast --lib \
+            -p risingwave_common -p risingwave_stream
+
+      - name: Clippy
+        id: clippy
+        if: ${{ !cancelled() && steps.lib.outcome != 'skipped' }}
+        run: |
+          cargo clippy --locked --all-targets \
+            -p risingwave_common -p risingwave_stream -- -D warnings
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## fork/${{ matrix.branch }}"
+            echo ""
+            echo "| Step | Result |"
+            echo "|---|---|"
+            echo "| Formatting | ${{ steps.fmt.outcome }} |"
+            echo "| Library tests | ${{ steps.lib.outcome }} |"
+            echo "| Clippy | ${{ steps.clippy.outcome }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
