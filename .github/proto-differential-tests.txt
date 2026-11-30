@@ -6,3 +6,4 @@
 # listed: it needs the rate limit of the locality provider (upstream #27020, not backported).
 backfillreschedule backfill/reschedule/arrangement_backfill 40
 pkpushdown backfill/snapshot_backfill/pk_predicate_pushdown 40
+upstreambatch batch/upstream_backports_ci 40

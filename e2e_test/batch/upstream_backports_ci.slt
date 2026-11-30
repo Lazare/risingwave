@@ -1,0 +1,27 @@
+# CI-only file of the branch `proto/plan-reduction-backports-ci` (not to be merged): the upstream batch
+# tests that the backported commits add or change, in both query modes.
+statement ok
+SET RW_IMPLICIT_FLUSH TO true;
+
+statement ok
+SET QUERY_MODE TO local;
+
+include ./subquery/scalar_subquery.slt.part
+include ./aggregate/empty_input.slt.part
+include ./basic/range_scan.slt.part
+include ./basic/row_filter.slt.part
+include ./basic/precedence.slt.part
+include ./functions/like.slt.part
+
+statement ok
+SET QUERY_MODE TO distributed;
+
+include ./subquery/scalar_subquery.slt.part
+include ./aggregate/empty_input.slt.part
+include ./basic/range_scan.slt.part
+include ./basic/row_filter.slt.part
+include ./basic/precedence.slt.part
+include ./functions/like.slt.part
+
+statement ok
+SET QUERY_MODE TO default;
