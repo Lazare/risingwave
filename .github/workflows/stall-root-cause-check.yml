@@ -1,0 +1,89 @@
+# Temporary workflow of a scratch branch: synthetic reproduction of a stall of the database graph
+# while several materialized views are created concurrently with snapshot backfill. It runs a
+# published image (no build), one variant per job, and uploads the measurements.
+name: Stall Root Cause Check
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'proto/stall-root-cause-ci'
+
+env:
+  IMAGE_TAG: integration-v3.1.2-plan-reduction-rc10
+
+jobs:
+  repro:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base
+            env_line: ''
+          - name: selective-off
+            env_line: 'SELECTIVE=off'
+          - name: checkpoint-every-barrier
+            env_line: 'CKPT_FREQ=1'
+          - name: heavy-job-alone
+            env_line: 'JOBSET=h1'
+          - name: no-burst
+            env_line: 'BURST_ROWS=0'
+          - name: arrangement-backfill
+            env_line: 'SNAPSHOT_BACKFILL=false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+
+      - name: Prepare
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends postgresql-client binutils perl
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE_TAG"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+          nproc; free -h; df -h /
+
+      - name: Run the scenario
+        run: |
+          env ${{ matrix.env_line }} bash ci/scripts/stall_root_cause.sh "$IMAGE" out
+
+      - name: Resolve the heap profiles
+        if: ${{ always() }}
+        run: |
+          set +e
+          ls -la out/heap | head -30
+          id=$(docker create "$IMAGE")
+          docker cp "$id:/risingwave/bin/risingwave" /tmp/risingwave
+          docker cp "$id:/usr/local/bin/jeprof" /tmp/jeprof
+          docker rm "$id" > /dev/null
+          chmod +x /tmp/jeprof
+          for f in out/heap/*.heap; do
+            [ -e "$f" ] || continue
+            timeout 900 /tmp/jeprof --collapsed /tmp/risingwave "$f" > "$f.collapsed" 2> "$f.err"
+            python3 ci/scripts/stall_root_cause_heap.py "$f.collapsed" > "$f.top.txt" 2>&1
+            echo "== $f"; head -45 "$f.top.txt"
+          done
+          sudo chmod -R a+rX out
+          gzip -f out/heap/*.heap out/heap/*.collapsed 2> /dev/null
+          true
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/summary.txt 2> /dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: stall-${{ matrix.name }}
+          path: out/
