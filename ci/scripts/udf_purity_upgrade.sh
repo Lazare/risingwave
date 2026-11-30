@@ -172,8 +172,9 @@ list_functions() {
     where s.name = '$1' order by 1, 2"
 }
 
-# The calls of user-defined functions persisted in the stream plans, with their options: name,
-# number of arguments, `is_immutable`, `unsafe_skip_materializing_exprs`.
+# The calls of scalar user-defined functions persisted in the stream plans, with their options:
+# name, number of arguments, `is_immutable`, `unsafe_skip_materializing_exprs`. The call of a
+# table function has no name and no option in a plan.
 list_persisted_calls() {
   "${PSQL[@]}" -At -c "select node from rw_catalog.rw_fragment_infos" | python3 -I -c '
 import json, sys
@@ -183,7 +184,7 @@ calls = set()
 def walk(value):
     if isinstance(value, dict):
         udf = value.get("udf")
-        if isinstance(udf, dict) and "language" in udf:
+        if isinstance(udf, dict) and "language" in udf and "name" in udf:
             calls.add((
                 udf.get("name", ""),
                 len(udf.get("argTypes", [])),
@@ -287,16 +288,13 @@ ACTUAL=$(list_functions public "f.is_immutable, f.unsafe_skip_materializing_expr
 echo "$ACTUAL" >"$OUT/functions-new.txt"
 expect "function catalog after the upgrade" "$EXPECTED_FUNCTIONS" "$ACTUAL"
 
-# The calls in the stream plans of the jobs created by the old binary. Table functions carry no
-# option in a plan.
+# The calls in the stream plans of the jobs created by the old binary.
 EXPECTED_CALLS="count_char 2 false false
 gcd 2 true true
 gcd 3 false false
 int_42 0 false false
 js_double 1 true true
-js_series 1 false false
-py_inc 1 true true
-series 1 false false"
+py_inc 1 true true"
 ACTUAL=$(list_persisted_calls)
 echo "$ACTUAL" >"$OUT/calls-new.txt"
 expect "calls persisted in the stream plans after the upgrade" "$EXPECTED_CALLS" "$ACTUAL"
