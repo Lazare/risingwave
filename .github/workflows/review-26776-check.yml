@@ -1,0 +1,83 @@
+# Temporary workflow of a scratch branch: review of the backport of upstream #26776 (delayed
+# snapshot backfill runtime edges). It reuses the binaries built by the run of the backport check
+# (`bin-after`: `fork/fix-snapshot-backfill` at c5a3f514ba, `bin-integration`: the integration
+# branch with the backport and selective barriers), so that nothing is built here.
+# - handoff-*: how long the main graph stalls when the job is handed off to its upstream, for
+#   several values of `snapshot_backfill_finish_max_lagged_barriers`.
+# - kill-finishing-*: kill -9 during the hand-off, then check that the job is created and equal
+#   to the batch result.
+name: Review 26776 Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/review-26776-ci'
+
+env:
+  BIN_RUN_ID: '46393175627'
+
+jobs:
+  scenario:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: handoff-lag100-default, scenario: load, bin: after }
+          - { name: handoff-lag20, scenario: load, bin: after, lag: 20 }
+          - { name: handoff-lag5, scenario: load, bin: after, lag: 5, max: 600 }
+          - { name: kill-finishing-delay0, scenario: kill-finishing, bin: after, delay: 0 }
+          - { name: kill-finishing-delay6, scenario: kill-finishing, bin: after, delay: 6 }
+          - { name: kill-finishing-integration-selective, scenario: kill-finishing, bin: integration, delay: 3, selective: true }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install the PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends postgresql-client zstd
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-${{ matrix.bin }}
+          path: bin
+          run-id: ${{ env.BIN_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Run the scenario
+        run: |
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          : > /tmp/rw.toml
+          if [ -n "${{ matrix.lag }}" ]; then
+            printf '[streaming]\nsnapshot_backfill_finish_max_lagged_barriers = %s\n' "${{ matrix.lag }}" >> /tmp/rw.toml
+          fi
+          if [ "${{ matrix.selective }}" = true ]; then
+            printf '[meta.developer]\nenable_selective_barrier = true\n' >> /tmp/rw.toml
+          fi
+          if [ -s /tmp/rw.toml ]; then
+            cat /tmp/rw.toml
+            export RW_CONFIG=/tmp/rw.toml
+          fi
+          export MAX_CREATION_S=${{ matrix.max || 900 }}
+          export KILL_DELAY_S=${{ matrix.delay || 0 }}
+          # The slow-job profile of the backport check: 200000 rows, 1000 updated rows per
+          # second, 100 rows generated per row.
+          bash ci/scripts/review_26776_handoff.sh ${{ matrix.scenario }} \
+            "$PWD/bin/risingwave" "$PWD/bin/risingwave" out 200000 1000 100
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          { echo "## ${{ matrix.name }}"; echo '```'; cat out/summary.txt 2>/dev/null; cat out/events.log 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat out/summary.txt 2>/dev/null || true
+          cat out/events.log 2>/dev/null || true
+          rm -rf out/store
+          grep -h -E 'panicked|ERROR' out/node*.log | head -50 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7
