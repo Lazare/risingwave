@@ -1,0 +1,294 @@
+# Temporary workflow of a scratch branch: the replacement of the `UdfVolatility` enum of this fork
+# by the upstream purity options of user-defined functions.
+#
+# Builds the all-in-one binary of the last commit with the enum and the one of the commit under
+# test on two runners, then, on a third one, upgrades a cluster in place from the first to the
+# second (sqlite and Postgres meta stores, `ci/scripts/udf_purity_upgrade.sh`) and runs the SLT
+# of user-defined functions on a new cluster.
+#
+# A binary that has not changed since an earlier run of this workflow is taken from that run
+# instead of being built again: `ci/udf_purity_reuse.env` names the runs.
+name: UDF Purity Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/udf-purity-ci'
+
+env:
+  # The last commit that stores the volatility of a function as an enum.
+  OLD_COMMIT: 17d97a0e3f
+
+jobs:
+  plan:
+    name: Which binaries to build
+    runs-on: ubuntu-24.04
+    outputs:
+      old_run: ${{ steps.read.outputs.old_run }}
+      new_run: ${{ steps.read.outputs.new_run }}
+      versions: ${{ steps.read.outputs.versions }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: read
+        run: |
+          REUSE_OLD_RUN=""
+          REUSE_NEW_RUN=""
+          if [ -f ci/udf_purity_reuse.env ]; then . ci/udf_purity_reuse.env; fi
+          versions=""
+          [ -n "$REUSE_OLD_RUN" ] || versions="\"old\""
+          [ -n "$REUSE_NEW_RUN" ] || versions="${versions:+$versions,}\"new\""
+          {
+            echo "old_run=$REUSE_OLD_RUN"
+            echo "new_run=$REUSE_NEW_RUN"
+            echo "versions=[$versions]"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.version }})
+    needs: plan
+    if: ${{ needs.plan.outputs.versions != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.versions) }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check out the old commit
+        if: ${{ matrix.version == 'old' }}
+        run: |
+          git checkout --force --detach "$OLD_COMMIT"
+          git log --oneline -1
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          # The package mirrors are sometimes unreachable for a few minutes: retry.
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      # The embedded UDF runtimes (JavaScript, Python, WASM) are behind the `udf` feature.
+      - name: Build the all-in-one binary
+        run: |
+          export PYO3_PYTHON=$(command -v python3.12)
+          for attempt in 1 2 3; do
+            if cargo build --locked -p risingwave_cmd_all --features udf; then
+              ls -l target/debug/risingwave
+              exit 0
+            fi
+            echo "::warning::build attempt $attempt failed"
+            sleep 60
+          done
+          exit 1
+
+      - name: Build the WASM module of the UDF tests
+        if: ${{ matrix.version == 'new' }}
+        working-directory: e2e_test/udf/embedded_wasm
+        run: |
+          rustup target add wasm32-wasip1
+          cargo build --release
+          ls -l target/wasm32-wasip1/release/udf.wasm
+          cp target/wasm32-wasip1/release/udf.wasm "$GITHUB_WORKSPACE/target/debug/udf.wasm"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.version }}
+          path: |
+            target/debug/risingwave
+            target/debug/udf.wasm
+          retention-days: 3
+          compression-level: 3
+
+  upgrade:
+    name: Upgrade in place and SLT
+    needs: [plan, build]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-old
+          path: bin/binary-old
+          run-id: ${{ needs.plan.outputs.old_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary-new
+          path: bin/binary-new
+          run-id: ${{ needs.plan.outputs.new_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Install the dependencies of the tests
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              postgresql-client python3.12 python3.12-dev libblas3 liblapack3 libomp5 libsasl2-2; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          chmod +x bin/binary-old/risingwave bin/binary-new/risingwave
+          mkdir -p e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release
+          cp bin/binary-new/udf.wasm e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm
+          ls -l bin/*/
+          ldd bin/binary-new/risingwave | grep -i "not found" && exit 1
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked sqllogictest-bin@0.29.1
+
+      - name: Upgrade in place, sqlite meta store
+        id: sqlite
+        run: |
+          bash ci/scripts/udf_purity_upgrade.sh bin/binary-old/risingwave bin/binary-new/risingwave \
+            out/sqlite sqlite 2>&1 | tee out-sqlite.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Upgrade in place, Postgres meta store
+        id: postgres
+        if: ${{ !cancelled() }}
+        env:
+          META_PG_ENDPOINT: localhost:5432
+          META_PG_USER: postgres
+          META_PG_PASSWORD: metapw
+          META_PG_DATABASE: rwmeta
+          PGPASSWORD: metapw
+        run: |
+          docker run -d --name meta-postgres -p 5432:5432 -e POSTGRES_PASSWORD=metapw postgres:15
+          for i in $(seq 1 60); do
+            psql -h localhost -p 5432 -U postgres -Atc "select 1" >/dev/null 2>&1 && break
+            sleep 2
+          done
+          psql -h localhost -p 5432 -U postgres -c "create database rwmeta"
+          bash ci/scripts/udf_purity_upgrade.sh bin/binary-old/risingwave bin/binary-new/risingwave \
+            out/postgres postgres 2>&1 | tee out-postgres.log
+          rc=${PIPESTATUS[0]}
+          echo "-- function rows in the meta store after the upgrade"
+          psql -h localhost -p 5432 -U postgres -d rwmeta -c \
+            'select function_id, kind, language, is_immutable, unsafe_skip_materializing_exprs, options from function order by 1'
+          psql -h localhost -p 5432 -U postgres -d rwmeta -Atc \
+            "select version from seaql_migrations order by version desc limit 3"
+          exit $rc
+
+      - name: SLT of user-defined functions on a new cluster
+        id: slt
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out/slt
+          bin/binary-new/risingwave playground > out/slt/node.log 2>&1 &
+          for i in $(seq 1 120); do
+            psql -h localhost -p 4566 -d dev -U root -Atc "select 1" >/dev/null 2>&1 && break
+            sleep 2
+          done
+          rc=0
+          for file in \
+            e2e_test/streaming/impure_expr_materialize.slt \
+            e2e_test/streaming/udf_purity_fork.slt \
+            e2e_test/udf/tests/scalar/wasm_volatility.slt \
+            e2e_test/udf/tests/scalar/wasm.slt \
+            e2e_test/udf/tests/scalar/javascript.slt \
+            e2e_test/udf/tests/scalar/python.slt; do
+            if sqllogictest -h localhost -p 4566 -d dev -u root "$file" > "out/slt/$(basename "$file").log" 2>&1; then
+              echo "ok     $file"
+            else
+              echo "FAILED $file"
+              sed 's/\x1b\[[0-9;]*m//g' "out/slt/$(basename "$file").log" | tail -40 | cut -c1-400
+              rc=1
+            fi
+          done
+          kill %1 || true
+          exit $rc
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## Upgrade in place from $OLD_COMMIT"
+            echo ""
+            echo "| Step | Result |"
+            echo "|---|---|"
+            echo "| sqlite meta store | ${{ steps.sqlite.outcome }} |"
+            echo "| Postgres meta store | ${{ steps.postgres.outcome }} |"
+            echo "| SLT on a new cluster | ${{ steps.slt.outcome }} |"
+            for f in out-sqlite.log out-postgres.log; do
+              [ -f "$f" ] || continue
+              echo ""
+              echo "### $f"
+              echo '```'
+              cut -c1-300 "$f"
+              echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: upgrade-outputs
+          path: |
+            out/**/*.log
+            out/**/*.txt
+            out-*.log
+          if-no-files-found: warn
+          retention-days: 14
