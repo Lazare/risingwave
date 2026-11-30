@@ -1,0 +1,144 @@
+# Tests for `batch_narrow_values_through_filters` and `streaming_narrow_values_through_filters`
+# (`NarrowValueFilterRule`, `NarrowValuePushRule`), with `*_narrow_value_aggregates`: the narrowing
+# functions that a filter right above a top-n, a deduplication or a window applies to the result of a
+# `last_value` are computed below the operator, which then passes the narrow value, down to the
+# aggregation.
+- id: tables
+  sql: |
+    create table ea (id int primary key, k int, ts bigint, doc jsonb);
+    create table eb (id int primary key, k int, ts bigint, doc jsonb);
+    create table d (u int primary key, state varchar, w int);
+    create table att (rid int primary key, id int, tid int);
+    create view va as select k, last_value(doc order by ts) as doc, max(ts) as ts from ea group by k;
+    create view vb as select k, last_value(doc order by ts) as doc, max(ts) as ts from eb group by k;
+    create view vab as select * from va union all select * from vb;
+    create view vu as select distinct on (k) * from vab order by k, ts desc;
+    create view vx as select k, last_value(doc->>'raw' order by ts)::jsonb as body, max(ts) as ts
+      from ea group by k;
+    create view vxu as select distinct on (k) * from vx order by k, ts desc;
+    create view vy as select k, last_value(doc->>'raw' order by ts)::jsonb as body, max(ts) as ts
+      from eb group by k;
+    create view vxyu as select distinct on (k) * from (select * from vx union all select * from vy) s
+      order by k, ts desc;
+    create view vj as select k, case when last_value(doc->>'raw' order by ts) is json
+      then last_value(doc->>'raw' order by ts)::jsonb end as body, max(ts) as ts from ea group by k;
+    create view vju as select distinct on (k) * from vj order by k, ts desc;
+  expected_outputs: []
+- id: setup_narrow
+  sql: |
+    set batch_narrow_value_aggregates = true;
+    set streaming_narrow_value_aggregates = true;
+  expected_outputs: []
+- id: setup
+  sql: |
+    set batch_narrow_value_aggregates = true;
+    set streaming_narrow_value_aggregates = true;
+    set batch_narrow_values_through_filters = true;
+    set streaming_narrow_values_through_filters = true;
+  expected_outputs: []
+
+# The variables are off by default: the narrowing stops at the filter.
+- name: off by default
+  before: [tables, setup_narrow]
+  sql: |
+    select k, ts from vu where doc->'a'->>'b' = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+
+# Rewritten.
+- name: a filter above a top-n per group over a union of aggregations
+  before: [tables, setup]
+  sql: |
+    select k, ts from vu where doc->'a'->>'b' = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a filter and a projection that read two fields
+  before: [tables, setup]
+  sql: |
+    select k, doc->>'c' as c from vu where doc->'a'->>'b' is not null;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a filter below a join that does not read the value
+  before: [tables, setup]
+  sql: |
+    select att.rid, vu.ts from vu join att on vu.k = att.id where vu.doc->>'c' like 'c%' and att.tid = 1;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a filter below a join, a field read above the join
+  before: [tables, setup]
+  sql: |
+    select att.rid, vu.doc->>'n' as n from vu join att on vu.k = att.id where vu.doc->>'c' like 'c%';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a filter above a deduplication
+  before: [tables, setup]
+  sql: |
+    select k from (select distinct on (k) k, doc from va) s where doc->>'c' = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: kept - a window turned into an aggregation and a join
+  before: [tables, setup]
+  sql: |
+    select k, s from (select k, doc, sum(ts) over (partition by k) as s from vab) t
+      where doc->>'c' like 'd%';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a cast that may fail - the narrowing stops at the projection that computes it
+  before: [tables, setup]
+  sql: |
+    select k, ts from vxu where body->'r'->>'s' = 'ok';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a cast that may fail in each branch of a union - narrowed in the projection of each branch
+  before: [tables, setup]
+  sql: |
+    select k, ts, body->>'n' as n from vxyu where body->'r'->>'s' = 'ok';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a cast guarded by IS JSON may still fail - the narrowing stops at the projection too
+  before: [tables, setup]
+  sql: |
+    select k, ts from vju where body->'r'->>'s' = 'ok';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+
+# Kept.
+- name: kept - the whole value is read above the filter
+  before: [tables, setup]
+  sql: |
+    select k, doc from vu where doc->>'c' = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a function that may fail stays in the filter, the part below it moves
+  before: [tables, setup]
+  sql: |
+    select k, ts from vu where jsonb_array_length(doc->'l') > 1;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a top-n ordered by a field of the value, both fields narrowed
+  before: [tables, setup]
+  sql: |
+    select k from (select distinct on (k) k, doc from vab order by k, doc->>'o') s where doc->>'c' = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: kept - the value is not the result of a value aggregate
+  before: [tables, setup]
+  sql: |
+    select k, ts from (select distinct on (k) k, ts, doc from ea order by k, ts desc) s
+      where doc->>'c' = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan

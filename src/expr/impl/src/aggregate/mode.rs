@@ -21,7 +21,7 @@ use risingwave_common_estimate_size::EstimateSize;
 use risingwave_expr::aggregate::{
     AggCall, AggStateDyn, AggregateFunction, AggregateState, BoxedAggregateFunction,
 };
-use risingwave_expr::{Result, build_aggregate};
+use risingwave_expr::{ExprError, Result, build_aggregate};
 
 #[build_aggregate("mode(any) -> any")]
 fn build(agg: &AggCall) -> Result<BoxedAggregateFunction> {
@@ -129,5 +129,44 @@ impl AggregateFunction for Mode {
     async fn get_result(&self, state: &AggregateState) -> Result<Datum> {
         let state = state.downcast_ref::<State>();
         Ok(state.cur_mode.clone())
+    }
+
+    /// The state is encoded as `struct<cur_mode, cur_mode_freq, cur_item, cur_item_freq>`, so
+    /// that the batch hash aggregation can spill it.
+    fn encode_state(&self, state: &AggregateState) -> Result<Datum> {
+        let state = state.downcast_ref::<State>();
+        let fields = vec![
+            state.cur_mode.clone(),
+            Some((state.cur_mode_freq as i64).into()),
+            state.cur_item.clone(),
+            Some((state.cur_item_freq as i64).into()),
+        ];
+        Ok(Some(StructValue::new(fields).into()))
+    }
+
+    fn decode_state(&self, datum: Datum) -> Result<AggregateState> {
+        let Some(ScalarImpl::Struct(fields)) = datum else {
+            return Err(ExprError::InvalidState("expect a struct".into()));
+        };
+        let mut fields = fields.fields().iter().cloned();
+        let mut next = || fields.next().flatten();
+        let freq = |datum: Option<ScalarImpl>| datum.map_or(0, |d| d.into_int64() as usize);
+        let state = State {
+            cur_mode: next(),
+            cur_mode_freq: freq(next()),
+            cur_item: next(),
+            cur_item_freq: freq(next()),
+        };
+        Ok(AggregateState::Any(Box::new(state)))
+    }
+
+    fn encoded_state_type(&self) -> DataType {
+        StructType::unnamed([
+            self.return_type.clone(),
+            DataType::Int64,
+            self.return_type.clone(),
+            DataType::Int64,
+        ])
+        .into()
     }
 }

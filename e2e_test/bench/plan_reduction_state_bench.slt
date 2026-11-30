@@ -1,0 +1,6 @@
+# State benchmark of `streaming_group_key_star_joins` and of the folding of key self-joins: see
+# `plan_reduction_state_bench.sh`. It reports the bytes of the state of each materialized view in
+# `$RUNNER_TEMP/e2e/state_bench.txt` and never fails on the numbers.
+
+system ok
+bash e2e_test/bench/plan_reduction_state_bench.sh

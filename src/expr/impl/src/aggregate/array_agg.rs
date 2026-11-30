@@ -15,9 +15,9 @@
 use risingwave_common::array::ArrayBuilderImpl;
 use risingwave_common::types::{Datum, ListValue, ScalarRefImpl};
 use risingwave_common_estimate_size::EstimateSize;
-use risingwave_expr::aggregate;
-use risingwave_expr::aggregate::AggStateDyn;
+use risingwave_expr::aggregate::{AggStateDyn, AggStateEncoding};
 use risingwave_expr::expr::Context;
+use risingwave_expr::{Result, aggregate};
 
 #[aggregate("array_agg(any) -> anyarray")]
 fn array_agg(state: &mut ArrayAggState, value: Option<ScalarRefImpl<'_>>, ctx: &Context) {
@@ -37,6 +37,25 @@ impl EstimateSize for ArrayAggState {
 }
 
 impl AggStateDyn for ArrayAggState {}
+
+/// The state is encoded as the array of the values aggregated so far, the result.
+impl AggStateEncoding for ArrayAggState {
+    fn encode(&self, _: &Context) -> Result<Datum> {
+        Ok(self.into())
+    }
+
+    fn decode(datum: Datum, ctx: &Context) -> Result<Self> {
+        let Some(datum) = datum else {
+            return Ok(Self(None));
+        };
+        let list = datum.into_list();
+        let mut builder = ctx.arg_types[0].create_array_builder(list.len());
+        for value in list.iter() {
+            builder.append(value);
+        }
+        Ok(Self(Some(builder)))
+    }
+}
 
 /// Finishes aggregation and returns the result.
 impl From<&ArrayAggState> for Datum {

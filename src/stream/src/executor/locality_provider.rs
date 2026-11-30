@@ -26,6 +26,7 @@ use risingwave_common::row::{OwnedRow, Row, RowExt};
 use risingwave_common::types::{Datum, ToOwnedDatum};
 use risingwave_common::util::chunk_coalesce::DataChunkBuilder;
 use risingwave_common::util::sort_util::cmp_datum_iter;
+use risingwave_common_estimate_size::EstimateSize;
 use risingwave_common_rate_limit::RateLimit;
 use risingwave_storage::StateStore;
 use risingwave_storage::store::PrefetchOptions;
@@ -36,6 +37,12 @@ use crate::executor::prelude::*;
 use crate::task::{CreateMviewProgressReporter, FragmentId};
 
 type Builders = HashMap<VirtualNode, DataChunkBuilder>;
+
+/// Maximum number of times the upstream buffer is applied before the barrier in an epoch. Each
+/// time flushes the state table, and the number of flushes of an epoch is limited (see
+/// `StateTable::flush_within_epoch`). Beyond it, the upstream chunks are buffered until the
+/// barrier, as without limit.
+const MAX_UPSTREAM_BUFFER_APPLICATIONS_PER_EPOCH: usize = 4096;
 
 /// Progress state for tracking backfill per vnode
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,10 +97,11 @@ impl LocalityBackfillState {
             .map(|(&vnode, progress)| (vnode, progress))
     }
 
+    /// Like `BackfillState::has_progress` of arrangement backfill.
     fn has_progress(&self) -> bool {
         self.per_vnode
             .values()
-            .any(|progress| matches!(progress, LocalityBackfillProgress::InProgress { .. }))
+            .any(|progress| !matches!(progress, LocalityBackfillProgress::NotStarted))
     }
 
     fn update_progress(&mut self, vnode: VirtualNode, new_pos: OwnedRow, row_count_delta: u64) {
@@ -188,6 +196,27 @@ pub struct LocalityProviderExecutor<S: StateStore> {
 
     /// Chunk size for output
     chunk_size: usize,
+
+    /// Size of the upstream chunks buffered during the backfill above which they are applied
+    /// without waiting for the barrier (`stream_locality_provider_upstream_buffer_max_bytes`).
+    ///
+    /// The upstream chunks received during the backfill are buffered in memory, and applied at the
+    /// barrier: the rows that the snapshot has passed already are forwarded, and all of them are
+    /// written to the state table, where the snapshot reads the other ones. When live data reaches
+    /// the locality provider during its backfill (the scans of a job created with arrangement
+    /// backfill forward the upstream once they are done), the buffer holds everything the
+    /// upstream sends between two barriers, without limit while the barriers of the database are
+    /// delayed. With snapshot backfill, the backfill of the locality provider runs before the
+    /// replay of the change log, and the buffer stays empty.
+    ///
+    /// Applying the buffer before the barrier is the same as at the barrier, except that the
+    /// state table is flushed within the epoch so that the new snapshot stream reads the written
+    /// rows: the writes are committed with the epoch at the barrier, together with the progress,
+    /// and discarded with it on recovery. The output differs from the output with the buffer
+    /// applied at the barrier only in how the changes of the epoch are split between the snapshot
+    /// and the upstream: an upstream change of a row that the snapshot reaches between the two
+    /// points is read from the snapshot instead of being forwarded after the old value of the row.
+    upstream_buffer_max_bytes: usize,
 }
 
 impl<S: StateStore> LocalityProviderExecutor<S> {
@@ -202,6 +231,7 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
         metrics: Arc<StreamingMetrics>,
         chunk_size: usize,
         fragment_id: FragmentId,
+        upstream_buffer_max_bytes: usize,
     ) -> Self {
         Self {
             upstream,
@@ -214,6 +244,7 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
             metrics,
             chunk_size,
             fragment_id,
+            upstream_buffer_max_bytes,
         }
     }
 
@@ -402,6 +433,29 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
         Ok(chunk)
     }
 
+    /// Applies an upstream chunk buffered during the backfill: returns the rows that the snapshot
+    /// has passed already, to be forwarded, and writes the chunk to the state table, where the
+    /// snapshot reads the other rows.
+    fn apply_upstream_chunk(
+        chunk: StreamChunk,
+        backfill_state: &LocalityBackfillState,
+        state_table: &mut StateTable<S>,
+    ) -> StreamExecutorResult<Option<StreamChunk>> {
+        let marked_chunk = if backfill_state.has_progress() {
+            Some(Self::mark_chunk(
+                chunk.clone(),
+                backfill_state,
+                state_table,
+            )?)
+        } else {
+            None
+        };
+        // Persist buffered upstream chunk into state table so subsequent snapshot
+        // iterations see the latest writes.
+        state_table.write_chunk(chunk);
+        Ok(marked_chunk)
+    }
+
     fn handle_snapshot_chunk(
         data_chunk: DataChunk,
         vnode: VirtualNode,
@@ -545,6 +599,8 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
 
         if need_backfill {
             let mut upstream_chunk_buffer: Vec<StreamChunk> = vec![];
+            // Estimated size of `upstream_chunk_buffer`.
+            let mut upstream_chunk_buffer_bytes: usize = 0;
 
             let metrics = self
                 .metrics
@@ -573,10 +629,51 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
             'backfill_loop: loop {
                 let mut cur_barrier_snapshot_processed_rows: u64 = 0;
                 let mut cur_barrier_upstream_processed_rows: u64 = 0;
+                let mut upstream_buffer_applications: usize = 0;
 
                 // Prefer upstream so a ready barrier can pause snapshot output promptly, while
                 // keeping the snapshot stream itself alive across barriers with no upstream data.
                 let barrier = loop {
+                    // Bound the memory of the upstream buffer: apply it as at the barrier, see
+                    // `upstream_buffer_max_bytes`.
+                    if upstream_chunk_buffer_bytes > self.upstream_buffer_max_bytes
+                        && upstream_buffer_applications < MAX_UPSTREAM_BUFFER_APPLICATIONS_PER_EPOCH
+                    {
+                        // The rows read from the snapshot so far are forwarded first, so that the
+                        // progress covers them.
+                        for (vnode, builder) in &mut builders {
+                            if let Some(data_chunk) = builder.consume_all() {
+                                let chunk = Self::handle_snapshot_chunk(
+                                    data_chunk,
+                                    *vnode,
+                                    &pk_indices,
+                                    &mut backfill_state,
+                                    &mut cur_barrier_snapshot_processed_rows,
+                                )?;
+                                yield Message::Chunk(chunk);
+                            }
+                        }
+                        for chunk in upstream_chunk_buffer.drain(..) {
+                            cur_barrier_upstream_processed_rows += chunk.cardinality() as u64;
+                            if let Some(marked_chunk) = Self::apply_upstream_chunk(
+                                chunk,
+                                &backfill_state,
+                                &mut state_table,
+                            )? {
+                                yield Message::Chunk(marked_chunk);
+                            }
+                        }
+                        upstream_chunk_buffer_bytes = 0;
+                        upstream_buffer_applications += 1;
+                        // Make the writes visible to the snapshot reader, and read the snapshot
+                        // again from the current progress.
+                        state_table.flush_within_epoch().await?;
+                        snapshot_stream.set(Self::make_snapshot_stream(
+                            snapshot_reader.clone(),
+                            backfill_state.clone(),
+                        ));
+                    }
+
                     let upstream_next = upstream.next();
                     let mut snapshot_stream_ref = snapshot_stream.as_mut();
                     let snapshot_next = snapshot_stream_ref.next();
@@ -591,7 +688,9 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                             }
                             Some(Message::Chunk(chunk)) => {
                                 // Buffer the upstream chunk.
-                                upstream_chunk_buffer.push(chunk.compact_vis());
+                                let chunk = chunk.compact_vis();
+                                upstream_chunk_buffer_bytes += chunk.estimated_heap_size();
+                                upstream_chunk_buffer.push(chunk);
                             }
                             Some(Message::Watermark(_)) => {
                                 // Ignore watermark during backfill.
@@ -673,18 +772,13 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                 let should_refresh_snapshot = !upstream_chunk_buffer.is_empty();
                 for chunk in upstream_chunk_buffer.drain(..) {
                     cur_barrier_upstream_processed_rows += chunk.cardinality() as u64;
-
-                    // Mark chunk based on backfill progress
-                    if backfill_state.has_progress() {
-                        let marked_chunk =
-                            Self::mark_chunk(chunk.clone(), &backfill_state, &state_table)?;
+                    if let Some(marked_chunk) =
+                        Self::apply_upstream_chunk(chunk, &backfill_state, &mut state_table)?
+                    {
                         yield Message::Chunk(marked_chunk);
                     }
-
-                    // Persist buffered upstream chunk into state table so subsequent snapshot
-                    // iterations see the latest writes.
-                    state_table.write_chunk(chunk);
                 }
+                upstream_chunk_buffer_bytes = 0;
 
                 let barrier_epoch = barrier.epoch;
                 barrier.assume_no_update_vnode_bitmap(self.actor_id)?;
@@ -831,5 +925,367 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashSet};
+    use std::time::Duration;
+
+    use risingwave_common::catalog::{ColumnDesc, ColumnId, Field, TableId};
+    use risingwave_common::types::{DataType, ScalarImpl};
+    use risingwave_common::util::epoch::{EpochExt, test_epoch};
+    use risingwave_common::util::sort_util::OrderType;
+    use risingwave_hummock_test::test_utils::prepare_hummock_test_env;
+    use risingwave_pb::catalog::PbTable;
+    use risingwave_storage::memory::MemoryStateStore;
+    use tokio::time::timeout;
+
+    use super::*;
+    use crate::common::table::test_utils::gen_pbtable;
+    use crate::executor::test_utils::{MessageSender, MockSource};
+    use crate::task::LocalBarrierManager;
+
+    const STATE_TABLE_ID: TableId = TableId::new(0x2001);
+    const PROGRESS_TABLE_ID: TableId = TableId::new(0x2002);
+    const CHUNK_SIZE: usize = 4;
+
+    /// Rows `(a, b, c)` of the input of the locality provider by `(a, b)`, its locality column and
+    /// stream key.
+    type Rows = BTreeMap<(i32, i32), i32>;
+
+    fn fragment_id() -> FragmentId {
+        1.into()
+    }
+
+    fn data_types() -> Vec<DataType> {
+        vec![DataType::Int32; 3]
+    }
+
+    fn state_table_pb() -> PbTable {
+        gen_pbtable(
+            STATE_TABLE_ID,
+            (0..3)
+                .map(|i| ColumnDesc::unnamed(ColumnId::new(i), DataType::Int32))
+                .collect(),
+            vec![OrderType::ascending(); 2],
+            vec![0, 1],
+            0,
+        )
+    }
+
+    fn progress_table_pb() -> PbTable {
+        // vnode + state table pk + completion flag + processed rows.
+        gen_pbtable(
+            PROGRESS_TABLE_ID,
+            vec![
+                ColumnDesc::unnamed(ColumnId::new(0), VirtualNode::RW_TYPE),
+                ColumnDesc::unnamed(ColumnId::new(1), DataType::Int32),
+                ColumnDesc::unnamed(ColumnId::new(2), DataType::Int32),
+                ColumnDesc::unnamed(ColumnId::new(3), DataType::Boolean),
+                ColumnDesc::unnamed(ColumnId::new(4), DataType::Int64),
+            ],
+            vec![OrderType::ascending()],
+            vec![0],
+            1,
+        )
+    }
+
+    async fn build_executor<S: StateStore>(
+        store: S,
+        upstream_buffer_max_bytes: usize,
+    ) -> (MessageSender, BoxedMessageStream) {
+        let state_table =
+            StateTable::from_table_catalog(&state_table_pb(), store.clone(), None).await;
+        let progress_table =
+            StateTable::from_table_catalog(&progress_table_pb(), store, None).await;
+        let input_schema = Schema::new(vec![Field::unnamed(DataType::Int32); 3]);
+        let (tx, source) = MockSource::channel();
+        let executor = LocalityProviderExecutor::new(
+            source.into_executor(input_schema.clone(), vec![0, 1]),
+            vec![0],
+            state_table,
+            progress_table,
+            input_schema,
+            CreateMviewProgressReporter::for_test(LocalBarrierManager::for_test()),
+            Arc::new(StreamingMetrics::unused()),
+            CHUNK_SIZE,
+            fragment_id(),
+            upstream_buffer_max_bytes,
+        )
+        .boxed()
+        .execute();
+        (tx, executor)
+    }
+
+    fn start_backfill_barrier(barrier: Barrier) -> Barrier {
+        barrier.with_mutation(Mutation::StartFragmentBackfill {
+            fragment_ids: [fragment_id()].into(),
+        })
+    }
+
+    fn row(a: i32, b: i32, c: i32) -> OwnedRow {
+        OwnedRow::new(vec![
+            Some(ScalarImpl::Int32(a)),
+            Some(ScalarImpl::Int32(b)),
+            Some(ScalarImpl::Int32(c)),
+        ])
+    }
+
+    /// 64 rows, inserted before the backfill.
+    fn initial_rows() -> (Rows, StreamChunk) {
+        let rows: Rows = (0..8)
+            .flat_map(|a| (0..8).map(move |b| ((a, b), a * 100 + b)))
+            .collect();
+        let chunk = StreamChunk::from_rows(
+            &rows
+                .iter()
+                .map(|(&(a, b), &c)| (Op::Insert, row(a, b, c)))
+                .collect_vec(),
+            &data_types(),
+        );
+        (rows, chunk)
+    }
+
+    /// The `i`-th upstream chunk received during the backfill, applied to `rows`: it updates a row
+    /// that the snapshot has passed already (`a = 0`), updates and deletes rows ahead of the
+    /// snapshot, and inserts a new row.
+    fn upstream_change(rows: &mut Rows, i: i32) -> StreamChunk {
+        let mut ops = vec![];
+        for key in [(0, i % 8), (7, i % 8)] {
+            let old = rows.insert(key, 10_000 + i).unwrap();
+            ops.push((Op::UpdateDelete, row(key.0, key.1, old)));
+            ops.push((Op::UpdateInsert, row(key.0, key.1, 10_000 + i)));
+        }
+        if let Some(old) = rows.remove(&(3, i)) {
+            ops.push((Op::Delete, row(3, i, old)));
+        }
+        assert!(rows.insert((4, 100 + i), i).is_none());
+        ops.push((Op::Insert, row(4, 100 + i, i)));
+        StreamChunk::from_rows(&ops, &data_types())
+    }
+
+    /// Applies the output of the executor to the rows of its downstream, checking that each
+    /// change is consistent with them.
+    fn apply_output(rows: &mut Rows, chunk: &StreamChunk) {
+        for (op, r) in chunk.rows() {
+            let [a, b, c] = [0, 1, 2].map(|i| r.datum_at(i).expect("not null").into_int32());
+            match op {
+                Op::Insert | Op::UpdateInsert => {
+                    assert!(
+                        rows.insert((a, b), c).is_none(),
+                        "duplicate row {:?}",
+                        (a, b)
+                    );
+                }
+                Op::Delete | Op::UpdateDelete => {
+                    assert_eq!(
+                        rows.remove(&(a, b)),
+                        Some(c),
+                        "delete of a missing or different row {:?}",
+                        (a, b, c)
+                    );
+                }
+            }
+        }
+    }
+
+    async fn next_message(executor: &mut BoxedMessageStream) -> Message {
+        timeout(Duration::from_secs(10), executor.next())
+            .await
+            .expect("timed out waiting for the executor")
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Returns the next chunk, which must come before the next barrier.
+    async fn next_chunk(executor: &mut BoxedMessageStream, rows: &mut Rows) -> StreamChunk {
+        match next_message(executor).await {
+            Message::Chunk(chunk) => {
+                apply_output(rows, &chunk);
+                chunk
+            }
+            other => panic!("expected a chunk, got {other:?}"),
+        }
+    }
+
+    async fn output_until_barrier(executor: &mut BoxedMessageStream, rows: &mut Rows) -> Barrier {
+        loop {
+            match next_message(executor).await {
+                Message::Chunk(chunk) => apply_output(rows, &chunk),
+                Message::Barrier(barrier) => break barrier,
+                Message::Watermark(_) => {}
+            }
+        }
+    }
+
+    /// Applies the output until the executor waits for its upstream.
+    async fn output_until_pending(executor: &mut BoxedMessageStream, rows: &mut Rows) {
+        while let Ok(message) = timeout(Duration::from_millis(500), executor.next()).await {
+            match message.unwrap().unwrap() {
+                Message::Chunk(chunk) => apply_output(rows, &chunk),
+                other => panic!("unexpected message {other:?}"),
+            }
+        }
+    }
+
+    /// Whether the chunk updates a row that the snapshot had passed when the update was received.
+    fn has_update_of_passed_row(chunk: &StreamChunk) -> bool {
+        chunk.rows().any(|(op, r)| {
+            op == Op::UpdateInsert && r.datum_at(0).expect("not null").into_int32() == 0
+        })
+    }
+
+    /// Backfills with eight upstream chunks received in the same epoch, with the given limit of
+    /// the upstream buffer. Returns the rows of the downstream once the backfill is finished,
+    /// the rows of the input, and whether the updates of rows passed by the snapshot were
+    /// forwarded before the barrier.
+    async fn backfill_with_long_epoch(upstream_buffer_max_bytes: usize) -> (Rows, Rows, bool) {
+        let (mut tx, mut executor) =
+            build_executor(MemoryStateStore::new(), upstream_buffer_max_bytes).await;
+        let (mut input, initial_chunk) = initial_rows();
+        let mut downstream = Rows::new();
+
+        tx.push_barrier(test_epoch(1), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        tx.push_chunk(initial_chunk);
+        tx.send_barrier(start_backfill_barrier(Barrier::new_test_barrier(
+            test_epoch(2),
+        )));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        assert!(downstream.is_empty());
+
+        // A long epoch: the snapshot and the upstream go on without barrier.
+        let mut passed_rows_updated_before_barrier = false;
+        for i in 0..8 {
+            let chunk = next_chunk(&mut executor, &mut downstream).await;
+            passed_rows_updated_before_barrier |= has_update_of_passed_row(&chunk);
+            tx.push_chunk(upstream_change(&mut input, i));
+        }
+        for _ in 0..2 {
+            let chunk = next_chunk(&mut executor, &mut downstream).await;
+            passed_rows_updated_before_barrier |= has_update_of_passed_row(&chunk);
+        }
+        tx.push_barrier(test_epoch(3), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+
+        // The rest of the snapshot, and the barrier that reports the end of the backfill.
+        output_until_pending(&mut executor, &mut downstream).await;
+        for epoch in [4, 5] {
+            tx.push_barrier(test_epoch(epoch), false);
+            output_until_barrier(&mut executor, &mut downstream).await;
+        }
+        (downstream, input, passed_rows_updated_before_barrier)
+    }
+
+    /// Without limit, the upstream chunks of an epoch are buffered until its barrier.
+    #[tokio::test]
+    async fn test_upstream_buffer_without_limit() {
+        let (downstream, input, passed_rows_updated_before_barrier) =
+            backfill_with_long_epoch(usize::MAX).await;
+        assert_eq!(downstream, input);
+        assert!(!passed_rows_updated_before_barrier);
+    }
+
+    /// Above its limit, the upstream buffer is applied without waiting for the barrier, with the
+    /// same result.
+    #[tokio::test]
+    async fn test_upstream_buffer_bounded_in_long_epoch() {
+        let (downstream, input, passed_rows_updated_before_barrier) =
+            backfill_with_long_epoch(1).await;
+        assert_eq!(downstream, input);
+        assert!(passed_rows_updated_before_barrier);
+    }
+
+    /// The writes of the upstream buffer applied before the barrier are discarded with the epoch
+    /// on recovery, and the backfill resumes from the progress of the last committed epoch.
+    #[tokio::test]
+    async fn test_upstream_buffer_applied_before_barrier_and_recovery() {
+        let env = prepare_hummock_test_env().await;
+        env.register_table(state_table_pb()).await;
+        env.register_table(progress_table_pb()).await;
+        let tables = HashSet::from_iter([STATE_TABLE_ID, PROGRESS_TABLE_ID]);
+        let version = env.storage.get_pinned_version();
+        let epoch0 = version.table_committed_epoch(STATE_TABLE_ID).unwrap();
+        assert_eq!(
+            version.table_committed_epoch(PROGRESS_TABLE_ID).unwrap(),
+            epoch0
+        );
+        let epochs: Vec<u64> = (0..6)
+            .scan(epoch0, |epoch, _| {
+                *epoch = epoch.next_epoch();
+                Some(*epoch)
+            })
+            .collect();
+        let [epoch1, epoch2, epoch3, epoch4, epoch5, epoch6] = epochs[..] else {
+            unreachable!()
+        };
+        let barrier = |curr, prev| Barrier::with_prev_epoch_for_test(curr, prev);
+
+        let (mut input, initial_chunk) = initial_rows();
+        let mut downstream = Rows::new();
+
+        env.storage.start_epoch(epoch1, tables.clone());
+        let (mut tx, mut executor) = build_executor(env.storage.clone(), 1).await;
+        tx.send_barrier(barrier(epoch1, epoch0));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        tx.push_chunk(initial_chunk);
+        env.storage.start_epoch(epoch2, tables.clone());
+        tx.send_barrier(start_backfill_barrier(barrier(epoch2, epoch1)));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        env.commit_epoch(epoch1).await;
+
+        // Epoch 2: the upstream buffer is applied before the barrier, and committed.
+        for i in 0..3 {
+            next_chunk(&mut executor, &mut downstream).await;
+            tx.push_chunk(upstream_change(&mut input, i));
+        }
+        env.storage.start_epoch(epoch3, tables.clone());
+        tx.send_barrier(barrier(epoch3, epoch2));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        env.commit_epoch(epoch2).await;
+        let committed_downstream = downstream.clone();
+
+        // Epoch 3: the upstream buffer is applied before the barrier, then the node fails.
+        let mut replayed_changes = vec![];
+        let mut passed_rows_updated_before_failure = false;
+        for i in 3..6 {
+            let chunk = next_chunk(&mut executor, &mut downstream).await;
+            passed_rows_updated_before_failure |= has_update_of_passed_row(&chunk);
+            let change = upstream_change(&mut input, i);
+            replayed_changes.push(change.clone());
+            tx.push_chunk(change);
+        }
+        for _ in 0..2 {
+            let chunk = next_chunk(&mut executor, &mut downstream).await;
+            passed_rows_updated_before_failure |= has_update_of_passed_row(&chunk);
+        }
+        assert!(passed_rows_updated_before_failure);
+        drop(executor);
+        drop(tx);
+        env.storage.clear_shared_buffer().await;
+
+        // Recovery from epoch 2: the downstream is back to its committed rows, and the upstream
+        // sends the changes of epoch 3 again.
+        let mut downstream = committed_downstream;
+        env.storage.start_epoch(epoch4, tables.clone());
+        let (mut tx, mut executor) = build_executor(env.storage.clone(), 1).await;
+        tx.send_barrier(barrier(epoch4, epoch2));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        assert_ne!(downstream, input, "the backfill must resume in the middle");
+        for change in replayed_changes {
+            tx.push_chunk(change);
+        }
+        output_until_pending(&mut executor, &mut downstream).await;
+        env.storage.start_epoch(epoch5, tables.clone());
+        tx.send_barrier(barrier(epoch5, epoch4));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        env.commit_epoch(epoch4).await;
+        env.storage.start_epoch(epoch6, tables.clone());
+        tx.send_barrier(barrier(epoch6, epoch5));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        env.commit_epoch(epoch5).await;
+        assert_eq!(downstream, input);
     }
 }

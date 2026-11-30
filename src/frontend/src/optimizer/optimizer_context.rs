@@ -61,6 +61,22 @@ pub struct OptimizerContext {
     /// Batch materialized view candidates for exact-match rewriting.
     batch_mview_candidates: RefCell<Vec<MaterializedViewCandidate>>,
 
+    /// Whether this context plans a streaming job again without the pruning of the sub-plans
+    /// proven empty, only to report what the pruning saves. The notices to the user are muted.
+    stream_prune_baseline: Cell<bool>,
+    /// Number of rules applied by the pruning of the sub-plans proven empty of a streaming plan.
+    stream_prune_rule_applied: Cell<usize>,
+    /// Whether `NarrowValueAggRule` or `NarrowValuePushRule` applied to the plan: the projections
+    /// that narrow a value below a join are then kept there.
+    values_narrowed: Cell<bool>,
+    /// `batch_push_filters_below_group_topn` / `streaming_push_filters_below_group_topn`, set by
+    /// the pipeline that plans the query: the predicate pushdown moves the conjuncts that read
+    /// only group columns below a top-n per group or a deduplication.
+    filters_below_group_topn: Cell<bool>,
+    /// `streaming_preserve_mv_key`: the distribution key (names of visible columns) that the
+    /// materialized view would have without the plan reductions, kept if still valid.
+    preferred_mv_distribution: RefCell<Option<Vec<String>>>,
+
     /// Last assigned plan node ID.
     last_plan_node_id: Cell<i32>,
     /// Last assigned correlated ID.
@@ -114,6 +130,11 @@ impl OptimizerContext {
             overwrite_options,
             iceberg_snapshot_id_map: RefCell::new(HashMap::new()),
             batch_mview_candidates: RefCell::new(Vec::new()),
+            stream_prune_baseline: Cell::new(false),
+            stream_prune_rule_applied: Cell::new(0),
+            values_narrowed: Cell::new(false),
+            filters_below_group_topn: Cell::new(false),
+            preferred_mv_distribution: RefCell::new(None),
 
             last_plan_node_id: Cell::new(RESERVED_ID_NUM.into()),
             last_correlated_id: Cell::new(0),
@@ -139,6 +160,11 @@ impl OptimizerContext {
             overwrite_options: OverwriteOptions::default(),
             iceberg_snapshot_id_map: RefCell::new(HashMap::new()),
             batch_mview_candidates: RefCell::new(Vec::new()),
+            stream_prune_baseline: Cell::new(false),
+            stream_prune_rule_applied: Cell::new(0),
+            values_narrowed: Cell::new(false),
+            filters_below_group_topn: Cell::new(false),
+            preferred_mv_distribution: RefCell::new(None),
 
             last_plan_node_id: Cell::new(0),
             last_correlated_id: Cell::new(0),
@@ -203,6 +229,69 @@ impl OptimizerContext {
         *self.total_rule_applied.borrow()
     }
 
+    /// Plan without the pruning of the sub-plans proven empty, see `stream_prune_baseline`.
+    pub fn set_stream_prune_baseline(&self) {
+        self.stream_prune_baseline.set(true);
+    }
+
+    pub fn is_stream_prune_baseline(&self) -> bool {
+        self.stream_prune_baseline.get()
+    }
+
+    pub fn add_stream_prune_rule_applied(&self, num: usize) {
+        self.stream_prune_rule_applied
+            .set(self.stream_prune_rule_applied.get() + num);
+    }
+
+    pub fn stream_prune_rule_applied(&self) -> usize {
+        self.stream_prune_rule_applied.get()
+    }
+
+    /// See `values_narrowed`.
+    pub fn set_values_narrowed(&self) {
+        self.values_narrowed.set(true);
+    }
+
+    pub fn values_narrowed(&self) -> bool {
+        self.values_narrowed.get()
+    }
+
+    /// See `filters_below_group_topn`.
+    pub fn set_filters_below_group_topn(&self, enabled: bool) {
+        self.filters_below_group_topn.set(enabled);
+    }
+
+    pub fn filters_below_group_topn(&self) -> bool {
+        self.filters_below_group_topn.get()
+    }
+
+    /// A new context for the same statement, that plans the job again without the plan
+    /// reductions (`stream_prune_baseline`), e.g. to find the key it would have without them.
+    pub fn new_stream_prune_baseline(&self) -> Self {
+        let mut context = Self::new(
+            HandlerArgs {
+                session: self.session_ctx.clone(),
+                sql: self.sql.clone(),
+                normalized_sql: self.normalized_sql.clone(),
+                with_options: self.with_options.clone(),
+            },
+            ExplainOptions::default(),
+        );
+        // The options of the `WITH` clause that `new` would have extracted are already extracted.
+        context.overwrite_options = self.overwrite_options.clone();
+        context.set_stream_prune_baseline();
+        context
+    }
+
+    /// See `preferred_mv_distribution`.
+    pub fn set_preferred_mv_distribution(&self, columns: Vec<String>) {
+        *self.preferred_mv_distribution.borrow_mut() = Some(columns);
+    }
+
+    pub fn preferred_mv_distribution(&self) -> Option<Vec<String>> {
+        self.preferred_mv_distribution.borrow().clone()
+    }
+
     pub fn is_explain_verbose(&self) -> bool {
         self.explain_options.verbose
     }
@@ -228,6 +317,10 @@ impl OptimizerContext {
     }
 
     pub fn warn_to_user(&self, str: impl Into<String>) {
+        if self.is_stream_prune_baseline() {
+            // Already sent while planning the job itself.
+            return;
+        }
         self.session_ctx().notice_to_user(str);
     }
 

@@ -166,8 +166,8 @@ impl HopWindowExecutor {
         let window_end_col_index = child.schema().len() + 1;
         #[for_await]
         for data_chunk in child.execute() {
-            let data_chunk = data_chunk?;
-            assert!(data_chunk.is_vis_compacted());
+            // The output reuses the input columns with a full visibility: drop the invisible rows.
+            let data_chunk = data_chunk?.compact_vis();
             let len = data_chunk.cardinality();
             for i in 0..units {
                 let window_start_col = if output_indices.contains(&window_start_col_index) {
@@ -426,5 +426,60 @@ mod tests {
                     .replace('^', "2022-02-02T"),
             )
         );
+    }
+
+    /// Rows hidden by the visibility of their chunk are not part of the input.
+    #[tokio::test]
+    async fn test_invisible_input_rows() {
+        let schema = Schema::new(vec![
+            Field::unnamed(DataType::Int64),
+            Field::unnamed(DataType::Int64),
+            Field::with_name(DataType::Timestamp, "created_at"),
+        ]);
+        let chunk = DataChunk::from_pretty(
+            &"I I TS
+              1 1 ^10:00:00
+              2 3 ^10:05:00 D
+              3 2 ^10:14:00
+              4 1 ^10:22:00 D"
+                .replace('^', "2022-02-02T"),
+        );
+        assert!(!chunk.is_vis_compacted());
+        let window_slide = Interval::from_minutes(15);
+        let window_size = Interval::from_minutes(30);
+
+        let mut outputs = vec![];
+        for chunk in [chunk.clone().compact_vis(), chunk] {
+            let mut mock_executor = MockExecutor::new(schema.clone());
+            mock_executor.add(chunk);
+            let (window_start_exprs, window_end_exprs) = make_hop_window_expression(
+                DataType::Timestamp,
+                2,
+                window_size,
+                window_slide,
+                Interval::from_minutes(0),
+            )
+            .unwrap();
+            let executor = Box::new(HopWindowExecutor::new(
+                Box::new(mock_executor),
+                schema.clone(),
+                window_slide,
+                window_size,
+                "test".to_owned(),
+                window_start_exprs,
+                window_end_exprs,
+                (0..3 + 2).collect_vec(),
+            ));
+            let output: Vec<DataChunk> = executor
+                .execute()
+                .map(|chunk| chunk.unwrap().compact_vis())
+                .collect()
+                .await;
+            outputs.push(output);
+        }
+        // Each of the two visible rows belongs to two windows.
+        let cardinality: usize = outputs[0].iter().map(|chunk| chunk.cardinality()).sum();
+        assert_eq!(cardinality, 4);
+        assert_eq!(outputs[0], outputs[1]);
     }
 }

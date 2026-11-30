@@ -231,4 +231,8 @@ impl AggregateFunction for ApproxPercentile {
         }
         Ok(AggregateState::Any(Box::new(state)))
     }
+
+    fn encoded_state_type(&self) -> DataType {
+        DataType::Bytea
+    }
 }

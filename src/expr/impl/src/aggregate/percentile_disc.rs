@@ -158,4 +158,28 @@ impl AggregateFunction for PercentileDisc {
             },
         )
     }
+
+    /// The state is encoded as the list of the values, so that the batch hash aggregation can
+    /// spill it.
+    fn encode_state(&self, state: &AggregateState) -> Result<Datum> {
+        let values = &state.downcast_ref::<State>().0;
+        let list = ListValue::from_datum_iter(&self.return_type, values.iter().map(Some));
+        Ok(Some(list.into()))
+    }
+
+    fn decode_state(&self, datum: Datum) -> Result<AggregateState> {
+        let mut state = State::default();
+        if let Some(datum) = datum {
+            let list = datum.into_list();
+            state.0.reserve_exact(list.len());
+            for value in list.iter().flatten() {
+                state.0.push(value.into_scalar_impl());
+            }
+        }
+        Ok(AggregateState::Any(Box::new(state)))
+    }
+
+    fn encoded_state_type(&self) -> DataType {
+        DataType::list(self.return_type.clone())
+    }
 }

@@ -34,6 +34,9 @@ message TaskInfoResponse {
   TaskStatus task_status = 2;
   // Optional error message for failed task.
   string error_message = 3;
+  // Cardinality feedback: the rows output by the counted plan nodes of the task, sent with the
+  // final status of the task (finished, failed, aborted or cancelled).
+  repeated batch_plan.OperatorCardinality cardinalities = 4;
 }
 
 message CreateTaskRequest {
@@ -43,6 +46,56 @@ message CreateTaskRequest {
   reserved 3;
   map<string, string> tracing_context = 4;
   plan_common.ExprContext expr_context = 5;
+  // Number of instances of spillable operators (hash agg, hash join, sort) in the whole query,
+  // over all stages and tasks. Used to split the memory of the query among them. 0 if unknown.
+  uint32 spillable_operator_instances = 6;
+  // `batch_spill_on_memory_wait`: an operator that cannot spill and waits for memory asks the
+  // spillable operators of the query to spill.
+  bool spill_on_memory_wait = 7;
+  // `batch_compact_shuffle_output`: a hash shuffle sends each output chunks of its own rows
+  // instead of slices of the input chunks.
+  bool compact_shuffle_output = 8;
+  // `batch_exchange_buffer_max_mb`, in bytes: the bytes that the output channels of the task may
+  // hold at most. 0: no bound beyond their number of chunks.
+  uint64 exchange_buffer_max_bytes = 9;
+}
+
+message GetBatchLimitsRequest {}
+
+// The memory limits that a compute node applies to batch queries. Frontends use them to choose
+// the parallelism of a query.
+message GetBatchLimitsResponse {
+  // False when the node does not bound the memory of batch queries.
+  bool limited = 1;
+  // What a single query may use on the node.
+  uint64 query_memory_bytes = 2;
+  // What a single query may use on the node when it cannot run within `query_memory_bytes`
+  // even without parallelism.
+  uint64 query_memory_max_bytes = 3;
+  // The least memory that each spillable operator (hash agg, hash join, sort) needs.
+  uint64 spillable_operator_min_memory_bytes = 4;
+}
+
+// Asks a compute node to admit a batch query before the frontend picks the snapshot that the
+// query reads: the query waits here for the memory that it reserves on the node, and only then
+// starts to depend on the versions that the node keeps.
+message AdmitQueryRequest {
+  string query_id = 1;
+  // Number of spillable operators (hash agg, hash join, sort) that the query runs, summed over
+  // all its stages and tasks.
+  uint32 spillable_operator_instances = 2;
+  // See `CreateTaskRequest.spill_on_memory_wait`.
+  bool spill_on_memory_wait = 3;
+  // `batch_admission_by_estimate`: memory reserved on top of the pool of the spillable
+  // operators, estimated from the exchange buffers and scans of the query. 0 for none.
+  uint64 extra_reservation_bytes = 4;
+}
+
+// Sent once, when the query is admitted. The stream then stays open, and the node keeps the
+// reservation of the query, until the frontend drops it.
+message AdmitQueryResponse {
+  // How long the query waited for its turn on the node.
+  uint64 queued_ms = 1;
 }
 
 message CancelTaskRequest {
@@ -59,6 +112,10 @@ message GetTaskInfoRequest {
 
 message GetDataResponse {
   data.DataChunk record_batch = 2;
+  // Cardinality feedback, in local execution mode only (`Execute`): after the last chunk, a
+  // response without `record_batch` carries the rows output by the counted plan nodes of the
+  // plan.
+  repeated batch_plan.OperatorCardinality cardinalities = 3;
 }
 
 message FastInsertRequest {
@@ -141,6 +198,8 @@ message ExecuteRequest {
 
 service TaskService {
   rpc CreateTask(CreateTaskRequest) returns (stream TaskInfoResponse);
+  rpc GetBatchLimits(GetBatchLimitsRequest) returns (GetBatchLimitsResponse);
+  rpc AdmitQuery(AdmitQueryRequest) returns (stream AdmitQueryResponse);
   // Cancel an already-died (self execution-failure, previous aborted, completed) task will still succeed.
   rpc CancelTask(CancelTaskRequest) returns (CancelTaskResponse);
   rpc Execute(ExecuteRequest) returns (stream GetDataResponse);
@@ -152,6 +211,8 @@ service TaskService {
 
 message GetDataRequest {
   batch_plan.TaskOutputId task_output_id = 1;
+  // See `ExchangeSource.wait_for_producer`. When false, a missing producer task fails at once.
+  bool wait_for_producer = 2;
 }
 
 // The structure for permit-based back-pressure.

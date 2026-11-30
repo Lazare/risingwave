@@ -245,3 +245,66 @@ async fn test_late_register_barrier_sender() -> StreamResult<()> {
 
     Ok(())
 }
+
+async fn check_stalled_barriers(
+    test_env: &LocalBarrierTestEnv,
+    now: std::time::Instant,
+) -> Vec<BarrierStallWarning> {
+    test_env
+        .actor_op_tx
+        .send_and_await(|result_sender| LocalActorOperation::CheckStalledBarriers {
+            now,
+            result_sender,
+        })
+        .await
+        .unwrap()
+}
+
+/// A barrier that an actor does not collect for `barrier_stall_warn_threshold_secs` (120 s by
+/// default) is reported with this actor, then again at growing intervals until it is collected.
+#[tokio::test]
+async fn test_stalled_barrier_warning() -> StreamResult<()> {
+    let test_env = LocalBarrierTestEnv::for_test().await;
+    let manager = &test_env.local_barrier_manager;
+
+    let collecting_actor: ActorId = 233.into();
+    let stalled_actor: ActorId = 234.into();
+    let barrier = Barrier::new_test_barrier(test_epoch(2));
+    test_env.inject_barrier(&barrier, [collecting_actor, stalled_actor]);
+    test_env.flush_all_events().await;
+    let start = std::time::Instant::now();
+    let at = |secs: u64| start + std::time::Duration::from_secs(secs);
+
+    let mut collecting_rx = manager.subscribe_barrier(collecting_actor);
+    let mut stalled_rx = manager.subscribe_barrier(stalled_actor);
+    let received = collecting_rx.recv().await.unwrap();
+    manager.collect(collecting_actor, &received);
+    test_env.flush_all_events().await;
+
+    assert!(check_stalled_barriers(&test_env, at(60)).await.is_empty());
+
+    let warnings = check_stalled_barriers(&test_env, at(130)).await;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = &warnings[0];
+    assert_eq!(warning.partial_graph_id, crate::task::TEST_PARTIAL_GRAPH_ID);
+    assert_eq!(warning.prev_epoch, barrier.epoch.prev);
+    assert_eq!(warning.curr_epoch, barrier.epoch.curr);
+    assert_eq!(warning.warning, 1);
+    assert_eq!(warning.remaining_actor_count, 1);
+    assert_eq!(warning.printed_actors, vec![stalled_actor]);
+    assert!(warning.stalled_for >= std::time::Duration::from_secs(130));
+
+    // The next warning comes twice the threshold after the barrier was issued.
+    assert!(check_stalled_barriers(&test_env, at(200)).await.is_empty());
+    let warnings = check_stalled_barriers(&test_env, at(250)).await;
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].warning, 2);
+
+    // The stalled actor collects the barrier: nothing is reported any more.
+    let received = stalled_rx.recv().await.unwrap();
+    manager.collect(stalled_actor, &received);
+    test_env.flush_all_events().await;
+    assert!(check_stalled_barriers(&test_env, at(1000)).await.is_empty());
+
+    Ok(())
+}

@@ -136,4 +136,29 @@ impl AggregateFunction for PercentileCont {
             },
         )
     }
+
+    /// The state is encoded as the list of the values, so that the batch hash aggregation can
+    /// spill it.
+    fn encode_state(&self, state: &AggregateState) -> Result<Datum> {
+        let values = &state.downcast_ref::<State>().0;
+        Ok(Some(
+            ListValue::from_iter(values.iter().map(|v| F64::from(*v))).into(),
+        ))
+    }
+
+    fn decode_state(&self, datum: Datum) -> Result<AggregateState> {
+        let mut state = State::default();
+        if let Some(datum) = datum {
+            let list = datum.into_list();
+            state.0.reserve_exact(list.len());
+            for value in list.iter().flatten() {
+                state.0.push(value.into_float64().into());
+            }
+        }
+        Ok(AggregateState::Any(Box::new(state)))
+    }
+
+    fn encoded_state_type(&self) -> DataType {
+        DataType::list(DataType::Float64)
+    }
 }

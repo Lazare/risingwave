@@ -37,6 +37,27 @@ pub struct BatchSeqScan {
     scan_ranges: Vec<ScanRange>,
     limit: Option<u64>,
     as_of: Option<AsOf>,
+    /// The relation of the logical scan it comes from, for the cardinality feedback learning
+    /// (`optimizer::cardinality_learning`).
+    learning_leaf: Option<LearningLeaf>,
+    /// No operator uses the order of the scan (`optimizer::batch_scan_order`): it may read its
+    /// vnodes in any order.
+    order_unused: bool,
+}
+
+/// The relation of the logical scan that a [`BatchSeqScan`] comes from, for the cardinality
+/// feedback learning (`optimizer::cardinality_learning`): the planner splits the predicate of the
+/// logical scan into key ranges and a filter right above the batch scan, and both are learned as
+/// one relation, keyed as during planning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LearningLeaf {
+    /// The key of the table and predicate of the logical scan (`cardinality_learning::leaf_key`).
+    pub key: u64,
+    /// Whether the logical scan has a predicate.
+    pub filtered: bool,
+    /// Whether a filter right above the batch scan applies the part of the predicate that the
+    /// key ranges do not.
+    pub remainder: bool,
 }
 
 impl BatchSeqScan {
@@ -91,7 +112,30 @@ impl BatchSeqScan {
             scan_ranges,
             limit,
             as_of,
+            learning_leaf: None,
+            order_unused: false,
         }
+    }
+
+    /// No operator uses the order of the scan: it may read its vnodes in any order.
+    pub fn with_order_unused(mut self) -> Self {
+        self.order_unused = true;
+        self
+    }
+
+    pub fn order_unused(&self) -> bool {
+        self.order_unused
+    }
+
+    /// The same scan, from the logical scan described by `leaf`.
+    pub fn with_learning_leaf(mut self, leaf: Option<LearningLeaf>) -> Self {
+        self.learning_leaf = leaf;
+        self
+    }
+
+    /// The relation of the logical scan it comes from, if known.
+    pub fn learning_leaf(&self) -> Option<LearningLeaf> {
+        self.learning_leaf
     }
 
     pub fn new(core: generic::TableScan, scan_ranges: Vec<ScanRange>, limit: Option<u64>) -> Self {
@@ -136,6 +180,7 @@ impl BatchSeqScan {
             self.scan_ranges.clone(),
             self.limit,
         )
+        .with_learning_leaf(self.learning_leaf)
     }
 
     /// Get a reference to the batch seq scan's logical.
@@ -198,6 +243,8 @@ impl ToDistributedBatch for BatchSeqScan {
 
 impl TryToBatchPb for BatchSeqScan {
     fn try_to_batch_prost_body(&self) -> SchedulerResult<NodeBody> {
+        let ctx = self.base.ctx();
+        let config = ctx.session_ctx().config();
         Ok(NodeBody::RowSeqScan(RowSeqScanNode {
             table_desc: Some(self.core.table_catalog.table_desc().try_to_protobuf()?),
             column_ids: self
@@ -209,9 +256,15 @@ impl TryToBatchPb for BatchSeqScan {
             scan_ranges: self.scan_ranges.iter().map(|r| r.to_protobuf()).collect(),
             // To be filled by the scheduler.
             vnode_bitmap: None,
-            ordered: !self.order().is_any(),
+            ordered: !self.order().is_any() && !self.order_unused,
             limit: *self.limit(),
             query_epoch: to_batch_query_epoch(&self.as_of)?,
+            // Memory of the storage reads of the scan.
+            prefetch_budget_bytes: (config.batch_scan_prefetch_budget_mb() as u64) << 20,
+            prefetch_within_query_limit: config.batch_scan_prefetch_within_query_limit(),
+            release_prefetch_after_ms: config.batch_scan_release_prefetch_after_ms(),
+            max_open_vnode_iterators: config.batch_scan_max_open_vnode_iterators(),
+            adaptive_vnode_iterators: config.batch_scan_adaptive_vnode_iterators(),
         }))
     }
 }
@@ -233,6 +286,7 @@ impl ToLocalBatch for BatchSeqScan {
             self.scan_ranges.clone(),
             self.limit,
         )
+        .with_learning_leaf(self.learning_leaf)
         .into())
     }
 }
@@ -245,7 +299,9 @@ impl ExprRewritable<Batch> for BatchSeqScan {
     fn rewrite_exprs(&self, r: &mut dyn ExprRewriter) -> PlanRef {
         let mut core = self.core.clone();
         core.rewrite_exprs(r);
-        Self::new(core, self.scan_ranges.clone(), self.limit).into()
+        Self::new(core, self.scan_ranges.clone(), self.limit)
+            .with_learning_leaf(self.learning_leaf)
+            .into()
     }
 }
 

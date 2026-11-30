@@ -65,6 +65,13 @@ pub struct SinkExecutor<F: LogStoreFactory> {
     chunk_size: usize,
     input_data_types: Vec<DataType>,
     non_append_only_behavior: Option<NonAppendOnlyBehavior>,
+    /// Whether an append-only sink with `ignore_delete` (`force_append_only`) buffers all chunks
+    /// between two barriers and only emits the net changes of the epoch. Enabled by the
+    /// `force_compaction` option.
+    ///
+    /// Without it, a row inserted and then retracted within the same epoch is still sent to the
+    /// downstream, since only its `DELETE` is dropped.
+    compact_before_ignore_delete: bool,
     rate_limit: Option<u32>,
 }
 
@@ -298,15 +305,16 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
             assert_eq!(sink_input_schema.data_types(), info.schema.data_types());
         }
 
+        let force_compaction = sink_param
+            .properties
+            .get(SINK_USER_FORCE_COMPACTION)
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
         let non_append_only_behavior = if !sink_param.sink_type.is_append_only() {
             let stream_key = &info.stream_key;
             let pk_specified_and_matched = (sink_param.downstream_pk.as_ref())
                 .is_some_and(|downstream_pk| stream_key.iter().all(|i| downstream_pk.contains(i)));
-            let force_compaction = sink_param
-                .properties
-                .get(SINK_USER_FORCE_COMPACTION)
-                .map(|v| v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false);
             Some(NonAppendOnlyBehavior {
                 pk_specified_and_matched,
                 force_compaction,
@@ -315,10 +323,16 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
             None
         };
 
+        // For a real append-only input there is nothing to compact, so only buffer when the sink
+        // drops the retractions of a non-append-only input.
+        let compact_before_ignore_delete =
+            sink_param.sink_type.is_append_only() && sink_param.ignore_delete && force_compaction;
+
         tracing::info!(
             sink_id = %sink_param.sink_id,
             actor_id = %actor_context.id,
             ?non_append_only_behavior,
+            compact_before_ignore_delete,
             "Sink executor info"
         );
 
@@ -334,6 +348,7 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
             chunk_size,
             input_data_types,
             non_append_only_behavior,
+            compact_before_ignore_delete,
             rate_limit,
         })
     }
@@ -350,15 +365,7 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
             fragment_id,
         );
 
-        let input_is_upsert = self.input.stream_kind() == StreamKind::Upsert;
-        // When processing upsert stream, we need to tolerate the inconsistency (mismatched `DELETE`
-        // and `INSERT` pairs) when compacting input chunks with derived stream key.
-        let input_compact_ib = if input_is_upsert {
-            InconsistencyBehavior::Tolerate
-        } else {
-            InconsistencyBehavior::Panic
-        };
-
+        let input_kind = self.input.stream_kind();
         let input = self.input.execute();
 
         let input = input.inspect_ok(move |msg| {
@@ -374,10 +381,10 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
             stream_key,
             self.chunk_size,
             self.input_data_types,
-            input_compact_ib,
-            input_is_upsert,
+            input_kind,
             self.sink_param.downstream_pk.clone(),
             self.non_append_only_behavior,
+            self.compact_before_ignore_delete,
             metrics.sink_chunk_buffer_size,
             self.sink_param
                 .properties
@@ -597,10 +604,10 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
         stream_key: StreamKey,
         chunk_size: usize,
         input_data_types: Vec<DataType>,
-        input_compact_ib: InconsistencyBehavior,
-        input_is_upsert: bool,
+        input_kind: StreamKind,
         downstream_pk: Option<Vec<usize>>,
         non_append_only_behavior: Option<NonAppendOnlyBehavior>,
+        compact_before_ignore_delete: bool,
         sink_chunk_buffer_size_metrics: LabelGuardedIntGauge,
         preserve_row_level_changes: bool,
         skip_compact: bool,
@@ -633,16 +640,20 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
                         let mut delete_chunks = vec![];
                         let mut insert_chunks = vec![];
 
-                        let compactor = StreamChunkCompactor::new(stream_key.clone(), chunks);
-                        let compacted = if downstream_pk.is_some() && !input_is_upsert {
-                            compactor.into_compacted_chunks_inline::<{ output_kind::RETRACT }>(
-                                input_compact_ib,
-                            )
-                        } else {
-                            dispatch_output_kind!(sink_type, KIND, {
-                                compactor.into_compacted_chunks_inline::<KIND>(input_compact_ib)
-                            })
-                        };
+                        let compactor =
+                            StreamChunkCompactor::new(stream_key.clone(), chunks, input_kind);
+                        let compacted =
+                            if downstream_pk.is_some() && input_kind != StreamKind::Upsert {
+                                compactor.into_compacted_chunks_inline::<{ output_kind::RETRACT }>(
+                                    InconsistencyBehavior::Panic,
+                                )
+                            } else {
+                                dispatch_output_kind!(sink_type, KIND, {
+                                    compactor.into_compacted_chunks_inline::<KIND>(
+                                        InconsistencyBehavior::Panic,
+                                    )
+                                })
+                            };
                         for c in compacted {
                             let chunk = force_delete_only(c.clone());
                             if chunk.cardinality() > 0 {
@@ -666,8 +677,10 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
                                 .into_iter()
                                 .chain(insert_chunks.into_iter())
                                 .collect();
+                            // With a downstream pk, the first stage retains retract updates,
+                            // so this stage has the same input semantics as the original stream.
                             let chunks = dispatch_output_kind!(sink_type, KIND, {
-                                StreamChunkCompactor::new(downstream_pk.clone(), chunks)
+                                StreamChunkCompactor::new(downstream_pk.clone(), chunks, input_kind)
                                     .into_compacted_chunks_reconstructed::<KIND>(
                                         chunk_size,
                                         input_data_types.clone(),
@@ -712,6 +725,49 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
                     }
                 }
             }
+        } else if compact_before_ignore_delete {
+            // Append-only sink over a non-append-only input, with `force_compaction`: buffer the
+            // chunks of the entire epoch and compact them based on the **stream key**, so that only
+            // the net change of each row survives. A row inserted and then retracted between two
+            // consecutive barriers is thus not emitted at all. The remaining `DELETE`s are then
+            // dropped and `UPDATE`s converted into `INSERT`s, as for any `ignore_delete` sink.
+            assert_matches!(sink_type, SinkType::AppendOnly);
+
+            let mut chunk_buffer = EstimatedVec::new();
+            let mut watermark: Option<super::Watermark> = None;
+            #[for_await]
+            for msg in input {
+                match msg? {
+                    Message::Watermark(w) => watermark = Some(w),
+                    Message::Chunk(c) => {
+                        chunk_buffer.push(c);
+                        sink_chunk_buffer_size_metrics.set(chunk_buffer.estimated_size() as i64);
+                    }
+                    Message::Barrier(barrier) => {
+                        let chunks = mem::take(&mut chunk_buffer).into_inner();
+                        sink_chunk_buffer_size_metrics.set(0);
+
+                        // Upsert input keeps the final operation of each stream key, which
+                        // never reports an inconsistency.
+                        let compacted =
+                            StreamChunkCompactor::new(stream_key.clone(), chunks, input_kind)
+                                .into_compacted_chunks_inline::<{ output_kind::RETRACT }>(
+                                    InconsistencyBehavior::Panic,
+                                );
+                        for c in compacted {
+                            let c = force_append_only(c);
+                            if c.cardinality() > 0 {
+                                yield Message::Chunk(c);
+                            }
+                        }
+
+                        if let Some(w) = mem::take(&mut watermark) {
+                            yield Message::Watermark(w)
+                        }
+                        yield Message::Barrier(barrier);
+                    }
+                }
+            }
         } else {
             // In this branch, we don't need to reorder records, either because the stream key matches
             // the downstream pk, or the sink is append-only.
@@ -738,6 +794,7 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
                                     compact_chunk_inline::<KIND>(
                                         chunk,
                                         downstream_pk,
+                                        input_kind,
                                         // When compacting based on user provided primary key, we should never panic
                                         // on inconsistency in case the user provided primary key is not unique.
                                         InconsistencyBehavior::Warn,
@@ -822,6 +879,12 @@ impl<F: LogStoreFactory> SinkExecutor<F> {
                         compact_chunk_inline::<KIND>(
                             chunk,
                             downstream_pk,
+                            // Writer-side compaction has already converted updates for upsert sinks.
+                            if sink_param.sink_type == SinkType::Upsert {
+                                StreamKind::Upsert
+                            } else {
+                                StreamKind::Retract
+                            },
                             // When compacting based on user provided primary key, we should never panic
                             // on inconsistency in case the user provided primary key is not unique.
                             InconsistencyBehavior::Warn,
@@ -1976,6 +2039,67 @@ mod test {
         executor.next().await.unwrap().unwrap();
     }
 
+    #[tokio::test]
+    async fn test_upsert_input_retains_delete() {
+        use risingwave_common::array::StreamChunkTestExt;
+
+        for force_compaction in [false, true] {
+            for separate_chunks in [false, true] {
+                let mut input = vec![
+                    Message::Barrier(Barrier::new_test_barrier(test_epoch(1))),
+                    Message::Chunk(StreamChunk::from_pretty("I I\n+ 1 10")),
+                    Message::Barrier(Barrier::new_test_barrier(test_epoch(2))),
+                ];
+                if separate_chunks {
+                    input.push(Message::Chunk(StreamChunk::from_pretty("I I\n+ 1 20")));
+                    input.push(Message::Chunk(StreamChunk::from_pretty("I I\n- 1 .")));
+                } else {
+                    input.push(Message::Chunk(StreamChunk::from_pretty(
+                        "I I\n+ 1 20\n- 1 .",
+                    )));
+                }
+                input.push(Message::Barrier(Barrier::new_test_barrier(test_epoch(3))));
+                let ctx = ActorContext::for_test(0);
+                let metrics =
+                    ctx.streaming_metrics
+                        .new_sink_exec_metrics(0.into(), ctx.id, ctx.fragment_id);
+                let output = SinkExecutor::<BoundedInMemLogStoreFactory>::process_msg(
+                    futures::stream::iter(input.into_iter().map(Ok)),
+                    SinkType::Upsert,
+                    vec![0],
+                    1024,
+                    vec![DataType::Int64; 2],
+                    StreamKind::Upsert,
+                    Some(vec![0]),
+                    Some(NonAppendOnlyBehavior {
+                        pk_specified_and_matched: true,
+                        force_compaction,
+                    }),
+                    false,
+                    metrics.sink_chunk_buffer_size,
+                    false,
+                    false,
+                )
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap();
+                let chunks = output
+                    .into_iter()
+                    .filter_map(|msg| match msg {
+                        Message::Chunk(chunk) if chunk.cardinality() > 0 => Some(chunk),
+                        _ => None,
+                    })
+                    .collect_vec();
+                let expected = if separate_chunks && !force_compaction {
+                    StreamChunk::from_pretty("I I\n+ 1 10\n+ 1 20\n- 1 .")
+                } else {
+                    StreamChunk::from_pretty("I I\n+ 1 10\n- 1 .")
+                };
+                assert_eq!(StreamChunk::concat(chunks), expected);
+            }
+        }
+    }
+
     /// Runs a sink executor over `Int64` columns and returns the output chunks.
     async fn run_sink_executor(
         properties: BTreeMap<String, String>,
@@ -2015,6 +2139,7 @@ mod test {
             },
             MockSource::with_messages(input).boxed(),
         );
+        let ignore_delete = properties.contains_key("force_append_only");
         let sink_param = SinkParam {
             sink_id: 0.into(),
             sink_name: "test".into(),
@@ -2022,7 +2147,7 @@ mod test {
             columns: columns.iter().map(|col| col.column_desc.clone()).collect(),
             downstream_pk: Some(downstream_pk),
             sink_type,
-            ignore_delete: false,
+            ignore_delete,
             format_desc: None,
             db_name: "test".into(),
             sink_from_name: "test".into(),
@@ -2261,6 +2386,105 @@ mod test {
                 StreamChunk::from_pretty(
                     " I I I I
                     + 1 1 8 10",
+                ),
+            ]
+        );
+    }
+
+    /// The changes of an epoch, on stream key `(0)`: one row is inserted and retracted, one is
+    /// inserted and updated, one is only inserted, and an existing one is deleted.
+    fn force_append_only_input() -> Vec<Message> {
+        use risingwave_common::array::StreamChunkTestExt;
+
+        vec![
+            Message::Barrier(Barrier::new_test_barrier(test_epoch(1))),
+            Message::Chunk(StreamChunk::from_pretty(
+                " I I
+                + 1 10
+                + 2 20",
+            )),
+            Message::Chunk(StreamChunk::from_pretty(
+                "  I I
+                -  1 10
+                U- 2 20
+                U+ 2 21
+                +  3 30
+                -  4 40",
+            )),
+            Message::Barrier(Barrier::new_test_barrier(test_epoch(2))),
+            // A retraction in a later epoch cannot cancel a row that is already emitted.
+            Message::Chunk(StreamChunk::from_pretty(
+                " I I
+                - 3 30",
+            )),
+            Message::Barrier(Barrier::new_test_barrier(test_epoch(3))),
+        ]
+    }
+
+    /// With `force_compaction`, a `force_append_only` sink only emits the net inserts of an epoch.
+    #[tokio::test]
+    async fn test_force_append_only_with_force_compaction() {
+        use risingwave_common::array::StreamChunkTestExt;
+
+        let output = run_sink_executor(
+            maplit::btreemap! {
+                "connector".into() => "blackhole".into(),
+                "type".into() => "append-only".into(),
+                "force_append_only".into() => "true".into(),
+                "force_compaction".into() => "true".into()
+            },
+            SinkType::AppendOnly,
+            StreamKind::Retract,
+            vec![0],
+            vec![0],
+            force_append_only_input(),
+        )
+        .await;
+
+        assert_eq!(
+            output,
+            vec![StreamChunk::from_pretty(
+                " I I
+                    + 2 21
+                    + 3 30",
+            ),]
+        );
+    }
+
+    /// Without `force_compaction`, every insert is emitted as it comes.
+    #[tokio::test]
+    async fn test_force_append_only_without_force_compaction() {
+        use risingwave_common::array::StreamChunkTestExt;
+
+        let output = run_sink_executor(
+            maplit::btreemap! {
+                "connector".into() => "blackhole".into(),
+                "type".into() => "append-only".into(),
+                "force_append_only".into() => "true".into()
+            },
+            SinkType::AppendOnly,
+            StreamKind::Retract,
+            vec![0],
+            vec![0],
+            force_append_only_input(),
+        )
+        .await;
+
+        assert_eq!(
+            output
+                .into_iter()
+                .filter(|c| c.cardinality() > 0)
+                .collect_vec(),
+            vec![
+                StreamChunk::from_pretty(
+                    " I I
+                    + 1 10
+                    + 2 20",
+                ),
+                StreamChunk::from_pretty(
+                    " I I
+                    + 2 21
+                    + 3 30",
                 ),
             ]
         );

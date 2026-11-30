@@ -1,0 +1,180 @@
+# A sink group (Postgres sinks sharing a connection) with a `last` sink that receives data
+# continuously. A new member of the group is created with snapshot backfill over a table whose
+# backfill takes a while: the `last` sink must keep writing during the creation (the new member
+# joins the ordering only once it has caught up), the graph must keep checkpointing, and the
+# creation must complete.
+#
+# Needs a Postgres server reachable with the PG* environment variables (PGHOST, PGPORT, PGUSER,
+# PGPASSWORD), whose user can create databases.
+
+control substitution on
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_group_creating WITH (FORCE)"
+
+system ok
+PGDATABASE=postgres psql -c "CREATE DATABASE sink_group_creating"
+
+system ok
+PGDATABASE=sink_group_creating psql -c "CREATE TABLE parent (id INT PRIMARY KEY, v INT); CREATE TABLE marker (id INT PRIMARY KEY, v INT); CREATE TABLE child (id INT, v INT);"
+
+statement ok
+drop sink if exists sg_child;
+
+statement ok
+drop sink if exists sg_marker;
+
+statement ok
+drop sink if exists sg_parent;
+
+statement ok
+drop materialized view if exists sg_count;
+
+statement ok
+drop table if exists sg_t1;
+
+statement ok
+drop table if exists sg_t2;
+
+statement ok
+drop connection if exists sg_conn;
+
+statement ok
+CREATE CONNECTION sg_conn WITH (
+    type = 'postgres',
+    host = '${PGHOST:localhost}',
+    port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}',
+    password = '${PGPASSWORD:}',
+    database = 'sink_group_creating'
+);
+
+# Continuous data, about 10 rows per second.
+statement ok
+CREATE TABLE sg_t1 (id INT PRIMARY KEY, v INT) WITH (
+    connector = 'datagen',
+    fields.id.kind = 'sequence',
+    fields.id.start = '1',
+    fields.id.end = '100000000',
+    fields.v.kind = 'random',
+    fields.v.min = '0',
+    fields.v.max = '1000',
+    datagen.rows.per.second = '10'
+) FORMAT PLAIN ENCODE JSON;
+
+statement ok
+CREATE MATERIALIZED VIEW sg_count AS SELECT count(*) AS c FROM sg_t1;
+
+statement ok
+CREATE SINK sg_parent FROM sg_t1 WITH (
+    connector = 'postgres', connection = sg_conn, table = 'parent',
+    type = 'upsert', primary_key = 'id'
+);
+
+# A `last` sink must be decoupled: without a log store, its wait would hold the barriers.
+statement ok
+SET sink_decouple = false;
+
+statement error requires sink_decouple to be enabled
+CREATE SINK sg_marker FROM sg_t1 WITH (
+    connector = 'postgres', connection = sg_conn, table = 'marker',
+    type = 'upsert', primary_key = 'id', sink_order = 'last'
+);
+
+statement ok
+SET sink_decouple = default;
+
+statement ok
+CREATE SINK sg_marker FROM sg_t1 WITH (
+    connector = 'postgres', connection = sg_conn, table = 'marker',
+    type = 'upsert', primary_key = 'id', sink_order = 'last'
+);
+
+statement ok
+CREATE TABLE sg_t2 (id INT, v INT) APPEND ONLY;
+
+statement ok
+INSERT INTO sg_t2 SELECT g, g FROM generate_series(1, 40000) g;
+
+statement ok
+FLUSH;
+
+# The `last` sink writes.
+system ok retry 20 backoff 1s
+test "$(PGDATABASE=sink_group_creating psql -tAc 'SELECT count(*) FROM marker')" -gt 0
+
+# The new member, created in the background with a slow snapshot backfill.
+statement ok
+SET streaming_use_snapshot_backfill = true;
+
+statement ok
+SET background_ddl = true;
+
+statement ok
+SET backfill_rate_limit = 100;
+
+statement ok
+CREATE SINK sg_child FROM sg_t2 WITH (
+    connector = 'postgres', connection = sg_conn, table = 'child', type = 'append-only'
+);
+
+statement ok
+SET background_ddl = false;
+
+statement ok
+SET backfill_rate_limit = default;
+
+# While the new member is being created, the `last` sink keeps writing and the materialized view
+# keeps updating (the graph keeps checkpointing).
+system ok
+m0=$(PGDATABASE=sink_group_creating psql -tAc 'SELECT count(*) FROM marker')
+c0=$(psql -h "$SLT_HOST" -p "$SLT_PORT" -d "$SLT_DB" -U root -tAc 'SELECT c FROM sg_count')
+sleep 15
+m1=$(PGDATABASE=sink_group_creating psql -tAc 'SELECT count(*) FROM marker')
+c1=$(psql -h "$SLT_HOST" -p "$SLT_PORT" -d "$SLT_DB" -U root -tAc 'SELECT c FROM sg_count')
+creating=$(psql -h "$SLT_HOST" -p "$SLT_PORT" -d "$SLT_DB" -U root -tAc 'SELECT count(*) FROM rw_catalog.rw_ddl_progress')
+echo "marker $m0 -> $m1, view $c0 -> $c1, jobs being created: $creating"
+test "$creating" -gt 0 && test "$m1" -gt "$m0" && test "$c1" -gt "$c0"
+
+# The creation completes.
+statement ok
+WAIT;
+
+system ok retry 30 backoff 1s
+test "$(PGDATABASE=sink_group_creating psql -tAc 'SELECT count(*) FROM child')" -eq 40000
+
+# Stop the data: once the sinks have drained their logs, the `last` sink has written everything.
+statement ok
+ALTER TABLE sg_t1 SET SOURCE_RATE_LIMIT = 0;
+
+statement ok
+FLUSH;
+
+system ok retry 30 backoff 1s
+n=$(psql -h "$SLT_HOST" -p "$SLT_PORT" -d "$SLT_DB" -U root -tAc 'SELECT c FROM sg_count')
+test "$(PGDATABASE=sink_group_creating psql -tAc 'SELECT count(*) FROM parent')" -eq "$n"
+test "$(PGDATABASE=sink_group_creating psql -tAc 'SELECT count(*) FROM marker')" -eq "$n"
+
+statement ok
+drop sink sg_child;
+
+statement ok
+drop sink sg_marker;
+
+statement ok
+drop sink sg_parent;
+
+statement ok
+drop materialized view sg_count;
+
+statement ok
+drop table sg_t1;
+
+statement ok
+drop table sg_t2;
+
+statement ok
+drop connection sg_conn;
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_group_creating WITH (FORCE)"

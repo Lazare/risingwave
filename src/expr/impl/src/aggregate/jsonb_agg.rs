@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use risingwave_common::types::{Datum, JsonbVal};
+use risingwave_common::types::{Datum, JsonbVal, Scalar};
 use risingwave_common_estimate_size::EstimateSize;
-use risingwave_expr::aggregate::AggStateDyn;
+use risingwave_expr::aggregate::{AggStateDyn, AggStateEncoding};
 use risingwave_expr::expr::Context;
 use risingwave_expr::{ExprError, Result, aggregate};
 
@@ -60,6 +60,24 @@ impl EstimateSize for JsonbArrayState {
 
 impl AggStateDyn for JsonbArrayState {}
 
+/// The state is encoded as the array of the values aggregated so far, the result.
+impl AggStateEncoding for JsonbArrayState {
+    fn encode(&self, _: &Context) -> Result<Datum> {
+        Ok(self.into())
+    }
+
+    fn decode(datum: Datum, _: &Context) -> Result<Self> {
+        let mut state = Self::default();
+        if let Some(datum) = datum {
+            let array = datum.as_jsonb().as_scalar_ref();
+            for value in array.array_elements().map_err(invalid_state)? {
+                state.0.add_value(value.into());
+            }
+        }
+        Ok(state)
+    }
+}
+
 /// Creates an initial state.
 impl Default for JsonbArrayState {
     fn default() -> Self {
@@ -90,6 +108,30 @@ impl EstimateSize for JsonbObjectState {
 }
 
 impl AggStateDyn for JsonbObjectState {}
+
+/// The state is encoded as the object of the pairs aggregated so far, the result. A key added
+/// after the decoding replaces the same key of the decoded object, as it does without encoding.
+impl AggStateEncoding for JsonbObjectState {
+    fn encode(&self, _: &Context) -> Result<Datum> {
+        Ok(self.into())
+    }
+
+    fn decode(datum: Datum, _: &Context) -> Result<Self> {
+        let mut state = Self::default();
+        if let Some(datum) = datum {
+            let object = datum.as_jsonb().as_scalar_ref();
+            for (key, value) in object.object_key_values().map_err(invalid_state)? {
+                state.0.add_string(key);
+                state.0.add_value(value.into());
+            }
+        }
+        Ok(state)
+    }
+}
+
+fn invalid_state(error: String) -> ExprError {
+    ExprError::InvalidState(error)
+}
 
 /// Creates an initial state.
 impl Default for JsonbObjectState {

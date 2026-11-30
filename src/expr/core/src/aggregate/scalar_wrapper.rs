@@ -87,14 +87,25 @@ impl AggregateFunction for ScalarWrapper {
         Ok(output.to_datum())
     }
 
-    /// Encode the state into a datum that can be stored in state table.
-    fn encode_state(&self, _state: &AggregateState) -> Result<Datum> {
-        panic!("should not store state in state table")
+    /// Encodes the state as the list of the values aggregated so far, so that the batch hash
+    /// aggregation can spill it to disk.
+    fn encode_state(&self, state: &AggregateState) -> Result<Datum> {
+        let state = &state.downcast_ref::<State>().0;
+        Ok(Some(ListValue::new(state.clone().finish()).into()))
     }
 
-    /// Decode the state from a datum in state table.
-    fn decode_state(&self, _datum: Datum) -> Result<AggregateState> {
-        panic!("should not store state in state table")
+    fn decode_state(&self, datum: Datum) -> Result<AggregateState> {
+        let mut builder = self.arg_type.create_array_builder(0);
+        if let Some(datum) = datum {
+            for value in datum.into_list().iter() {
+                builder.append(value);
+            }
+        }
+        Ok(AggregateState::Any(Box::new(State(builder))))
+    }
+
+    fn encoded_state_type(&self) -> DataType {
+        DataType::list(self.arg_type.clone())
     }
 }
 
@@ -109,3 +120,41 @@ impl EstimateSize for State {
 }
 
 impl AggStateDyn for State {}
+
+#[cfg(test)]
+mod tests {
+    use risingwave_common::array::{I32Array, Op};
+
+    use super::*;
+    use crate::expr::InputRefExpression;
+
+    /// The state is encoded and decoded, as the batch hash aggregation does when it spills.
+    #[tokio::test]
+    async fn encode_and_decode_state() {
+        // The wrapped scalar function returns the list of the aggregated values.
+        let list_type = DataType::list(DataType::Int32);
+        let agg = ScalarWrapper::new(
+            DataType::Int32,
+            Box::new(InputRefExpression::new(list_type.clone(), 0)).into(),
+        );
+        let chunk = |values: &[Option<i32>]| {
+            StreamChunk::new(
+                vec![Op::Insert; values.len()],
+                vec![I32Array::from_iter(values.iter().copied()).into_ref()],
+            )
+        };
+
+        let mut state = agg.create_state().unwrap();
+        agg.update(&mut state, &chunk(&[Some(1), None]))
+            .await
+            .unwrap();
+        let encoded = agg.encode_state(&state).unwrap();
+        let mut builder = agg.encoded_state_type().create_array_builder(1);
+        builder.append(&encoded);
+        let mut state = agg.decode_state(builder.finish().datum_at(0)).unwrap();
+        agg.update(&mut state, &chunk(&[Some(3)])).await.unwrap();
+
+        let expected = ListValue::from_iter([Some(1), None, Some(3)]);
+        assert_eq!(agg.get_result(&state).await.unwrap(), Some(expected.into()));
+    }
+}

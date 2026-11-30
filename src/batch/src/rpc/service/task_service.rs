@@ -25,21 +25,23 @@ use risingwave_dml::error::DmlError;
 use risingwave_pb::batch_plan::TaskOutputId;
 use risingwave_pb::task_service::task_service_server::TaskService;
 use risingwave_pb::task_service::{
-    CancelTaskRequest, CancelTaskResponse, CreateTaskRequest, ExecuteRequest, FastInsertRequest,
-    FastInsertResponse, GetDataResponse, IngestDmlAckResponse, IngestDmlInitRequest,
-    IngestDmlInitResponse, IngestDmlPayloadRequest, IngestDmlRequest, IngestDmlResponse,
-    TaskInfoResponse, fast_insert_response, ingest_dml_request, ingest_dml_response,
+    AdmitQueryRequest, AdmitQueryResponse, CancelTaskRequest, CancelTaskResponse,
+    CreateTaskRequest, ExecuteRequest, FastInsertRequest, FastInsertResponse,
+    GetBatchLimitsRequest, GetBatchLimitsResponse, GetDataResponse, IngestDmlAckResponse,
+    IngestDmlInitRequest, IngestDmlInitResponse, IngestDmlPayloadRequest, IngestDmlRequest,
+    IngestDmlResponse, TaskInfoResponse, fast_insert_response, ingest_dml_request,
+    ingest_dml_response,
 };
 use thiserror_ext::AsReport;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 
 use crate::error::BatchError;
-use crate::executor::{FastInsertExecutor, inject_optional_row_id_column};
+use crate::executor::{CardinalityCounters, FastInsertExecutor, inject_optional_row_id_column};
 use crate::rpc::service::exchange::GrpcExchangeWriter;
 use crate::task::{
-    BatchEnvironment, BatchManager, BatchTaskExecution, ComputeNodeContext, StateReporter,
-    TASK_STATUS_BUFFER_SIZE,
+    BatchEnvironment, BatchManager, BatchTaskExecution, ComputeNodeContext, ExchangeSettings,
+    StateReporter, TASK_STATUS_BUFFER_SIZE,
 };
 
 #[derive(Clone)]
@@ -60,6 +62,7 @@ pub type IngestDmlResponseResult = Result<IngestDmlResponse, Status>;
 
 #[async_trait::async_trait]
 impl TaskService for BatchServiceImpl {
+    type AdmitQueryStream = ReceiverStream<Result<AdmitQueryResponse, Status>>;
     type CreateTaskStream = ReceiverStream<TaskInfoResponseResult>;
     type ExecuteStream = ReceiverStream<GetDataResponseResult>;
     type IngestDmlStream = ReceiverStream<IngestDmlResponseResult>;
@@ -76,16 +79,33 @@ impl TaskService for BatchServiceImpl {
             plan,
             tracing_context,
             expr_context,
+            spillable_operator_instances,
+            spill_on_memory_wait,
+            compact_shuffle_output,
+            exchange_buffer_max_bytes,
         } = request.into_inner();
+        let task_id = task_id.expect("no task id found");
 
         let (state_tx, state_rx) = tokio::sync::mpsc::channel(TASK_STATUS_BUFFER_SIZE);
         let state_reporter = StateReporter::new_with_dist_sender(state_tx);
+        let plan = plan.expect("no plan found");
+        let cardinality_counters = CardinalityCounters::for_plan(plan.root.as_ref());
         let res = self
             .mgr
             .fire_task(
-                task_id.as_ref().expect("no task id found"),
-                plan.expect("no plan found").clone(),
-                ComputeNodeContext::create(self.env.clone()),
+                &task_id,
+                plan,
+                ComputeNodeContext::create(
+                    self.env.clone(),
+                    &task_id.query_id,
+                    spillable_operator_instances,
+                    spill_on_memory_wait,
+                    cardinality_counters,
+                    ExchangeSettings {
+                        compact_shuffle: compact_shuffle_output,
+                        buffer_limit_bytes: exchange_buffer_max_bytes,
+                    },
+                ),
                 state_reporter,
                 TracingContext::from_protobuf(&tracing_context),
                 expr_context.expect("no expression context found"),
@@ -105,6 +125,48 @@ impl TaskService for BatchServiceImpl {
                 Err(e.into())
             }
         }
+    }
+
+    async fn get_batch_limits(
+        &self,
+        _request: Request<GetBatchLimitsRequest>,
+    ) -> Result<Response<GetBatchLimitsResponse>, Status> {
+        Ok(Response::new(self.mgr.query_memory_limits().to_protobuf()))
+    }
+
+    async fn admit_query(
+        &self,
+        request: Request<AdmitQueryRequest>,
+    ) -> Result<Response<Self::AdmitQueryStream>, Status> {
+        let AdmitQueryRequest {
+            query_id,
+            spillable_operator_instances,
+            spill_on_memory_wait,
+            extra_reservation_bytes,
+        } = request.into_inner();
+        let query_memory = self.mgr.query_memory_with_extra(
+            &query_id,
+            spillable_operator_instances,
+            spill_on_memory_wait,
+            extra_reservation_bytes,
+        );
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        self.mgr.runtime().spawn(async move {
+            let start = std::time::Instant::now();
+            // The frontend gives up on the query, or ends it, by dropping the stream.
+            let guard = tokio::select! {
+                guard = query_memory.admit() => guard,
+                _ = tx.closed() => return,
+            };
+            let queued_ms = start.elapsed().as_millis() as u64;
+            // The reservation of the query is kept until the frontend drops the stream, so that
+            // the query does not queue again between two of its stages.
+            if tx.send(Ok(AdmitQueryResponse { queued_ms })).await.is_ok() {
+                tx.closed().await;
+            }
+            drop(guard);
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
     }
 
     async fn cancel_task(
@@ -251,7 +313,17 @@ impl BatchServiceImpl {
         let tracing_context = TracingContext::from_protobuf(&tracing_context);
         let expr_context = expr_context.expect("no expression context found");
 
-        let context = ComputeNodeContext::create(env.clone());
+        // The local execution mode does not tell how many spillable operators the query runs:
+        // only the limit of the query applies.
+        let cardinality_counters = CardinalityCounters::for_plan(plan.root.as_ref());
+        let context = ComputeNodeContext::create(
+            env.clone(),
+            &task_id.query_id,
+            0,
+            false,
+            cardinality_counters.clone(),
+            ExchangeSettings::default(),
+        );
         trace!(
             "local execute request: plan:{:?} with task id:{:?}",
             plan, task_id
@@ -295,7 +367,17 @@ impl BatchServiceImpl {
         // Always spawn a task and do not block current function.
         mgr.runtime().spawn(async move {
             match output.take_data(&mut writer).await {
-                Ok(_) => Ok(()),
+                // Cardinality feedback: after the last chunk, the rows counted by the task.
+                Ok(_) => match cardinality_counters {
+                    Some(counters) => {
+                        tx.send(Ok(GetDataResponse {
+                            record_batch: None,
+                            cardinalities: counters.to_protobuf(),
+                        }))
+                        .await
+                    }
+                    None => Ok(()),
+                },
                 Err(e) => tx.send(Err(e.into())).await,
             }
         });

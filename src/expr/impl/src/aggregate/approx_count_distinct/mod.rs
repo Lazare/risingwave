@@ -200,6 +200,10 @@ impl AggregateFunction for AppendOnlyApproxCountDistinct {
             initial_count: 0,
         })))
     }
+
+    fn encoded_state_type(&self) -> DataType {
+        DataType::list(DataType::Int64)
+    }
 }
 
 /// Approximates the count of non-null rows using a modified version of the `HyperLogLog` algorithm.

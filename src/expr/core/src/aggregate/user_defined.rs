@@ -117,6 +117,11 @@ impl AggregateFunction for UserDefinedAggregateFunction {
         let state = UdfArrowConvert::default().to_array(self.state_field.data_type(), &array)?;
         Ok(AggregateState::Any(Box::new(State(state))))
     }
+
+    /// The state is encoded as the binary of the UDF runtime, see `decode_state`.
+    fn encoded_state_type(&self) -> DataType {
+        DataType::Bytea
+    }
 }
 
 // In arrow-udf, aggregate state is represented as an `ArrayRef`.

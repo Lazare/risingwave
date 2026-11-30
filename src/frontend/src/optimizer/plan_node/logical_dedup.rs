@@ -26,6 +26,7 @@ use super::{
 };
 use crate::error::Result;
 use crate::optimizer::plan_node::expr_visitable::ExprVisitable;
+use crate::optimizer::plan_node::logical_union::input_to_stream_for_required_dist;
 use crate::optimizer::property::{Order, RequiredDist};
 use crate::utils::Condition;
 
@@ -84,6 +85,17 @@ impl PredicatePushdown for LogicalDedup {
         predicate: Condition,
         ctx: &mut PredicatePushdownContext,
     ) -> PlanRef {
+        // `batch_push_filters_below_group_topn`, `streaming_push_filters_below_group_topn`: the
+        // conjuncts that read only deduplicated columns keep or remove whole groups.
+        if self.ctx().filters_below_group_topn() {
+            let (kept, pushed) = crate::optimizer::rule::split_group_key_conjuncts(
+                predicate,
+                self.dedup_cols(),
+                self.schema(),
+                false,
+            );
+            return gen_filter_and_pushdown(self, kept, pushed, ctx);
+        }
         gen_filter_and_pushdown(self, predicate, Condition::true_cond(), ctx)
     }
 }
@@ -109,9 +121,10 @@ impl ToStream for LogicalDedup {
     ) -> Result<crate::optimizer::plan_node::StreamPlanRef> {
         use super::stream::prelude::*;
 
-        let input = self.input().to_stream(ctx)?;
-        let input = RequiredDist::hash_shard(self.dedup_cols())
-            .streaming_enforce_if_not_satisfies(input)?;
+        let required = RequiredDist::hash_shard(self.dedup_cols());
+        // `streaming_distributed_union`: a union below is asked for the dedup key directly.
+        let input = input_to_stream_for_required_dist(&self.input(), &required, ctx)?;
+        let input = required.streaming_enforce_if_not_satisfies(input)?;
         if input.append_only() {
             // `LogicalDedup` is transformed to `StreamDedup` only when the input is append-only.
             let core = self.core.clone_with_input(input);

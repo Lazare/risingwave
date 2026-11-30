@@ -79,6 +79,10 @@ impl ExecutorBuilder for LocalityProviderBuilder {
             params.executor_stats.clone(),
             params.config.developer.chunk_size,
             params.actor_context.fragment_id,
+            params
+                .config
+                .developer
+                .locality_provider_upstream_buffer_max_bytes,
         );
 
         Ok((params.info, exec).into())

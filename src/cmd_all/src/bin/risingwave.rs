@@ -35,6 +35,27 @@ use tracing::Level;
 
 risingwave_common::enable_jemalloc!();
 
+/// The default options of jemalloc, read at its start (the variable `MALLOC_CONF` is applied after
+/// them and overrides them). Memory freed by one thread stays in the arena of that thread, as dirty
+/// pages counted in the RSS, until the arena decays it, which by default only happens when the
+/// arena is used again, after ten seconds: under concurrent batch queries that allocate and free
+/// gigabytes of chunks, the RSS kept up to several hundred megabytes more than what was in use. A
+/// background thread purges the dirty pages of every arena after one second instead.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[unsafe(no_mangle)]
+#[allow(non_upper_case_globals)]
+static malloc_conf: JemallocConf =
+    JemallocConf(c"background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0".as_ptr());
+
+/// A C string of the options of jemalloc (`const char *malloc_conf`).
+#[cfg(all(unix, not(target_os = "macos")))]
+#[repr(transparent)]
+struct JemallocConf(*const std::ffi::c_char);
+
+// SAFETY: the pointer is to a static string that is never written.
+#[cfg(all(unix, not(target_os = "macos")))]
+unsafe impl Sync for JemallocConf {}
+
 const BINARY_NAME: &str = "risingwave";
 const VERSION: &str = {
     const GIT_SHA: &str = {

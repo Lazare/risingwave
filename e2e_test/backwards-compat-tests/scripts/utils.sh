@@ -203,41 +203,45 @@ seed_hummock_stale_table_ids() {
 
   # Target the exact L0 SSTs that contain either table id. This avoids depending
   # on the default manual selector deciding that there is enough data to compact.
+  #
+  # The group is looked up again at each attempt, right before the trigger: the merge
+  # above keeps the group with the lower table ids (not necessarily the live one), and
+  # the periodic merge of the meta node may remove a group at any time. A trigger on a
+  # removed group does nothing, and `risectl` does not expose a reliable shell exit
+  # status for "no task picked", so the test verifies success by observing the
+  # resulting SST metadata, and triggers again until it does.
+  local target_compaction_group_id
   local target_sst_ids
-  target_sst_ids=$(run_sql_scalar "
-    SELECT string_agg(sstable_id::varchar, ',' ORDER BY sub_level_id, sstable_id)
-    FROM rw_catalog.rw_hummock_sstables
-    WHERE compaction_group_id = ${live_compaction_group_id}
-      AND level_id = 0
-      AND (
-        table_ids @> '[${live_table_id}]'::jsonb
-        OR table_ids @> '[${dropped_table_id}]'::jsonb
-      );
-  ")
-  if [[ -z "$target_sst_ids" ]]; then
-    echo "Failed to find L0 SSTs for hummock stale table ids test: live_table_id=${live_table_id}, dropped_table_id=${dropped_table_id}, compaction_group_id=${live_compaction_group_id}"
-    exit 1
-  fi
+  local mixed_sst_count=0
+  for _ in $(seq 1 30); do
+    target_compaction_group_id=$(run_sql_scalar "SELECT compaction_group_id FROM rw_catalog.rw_hummock_sstables WHERE table_ids @> '[${live_table_id}]'::jsonb LIMIT 1;")
+    target_sst_ids=$(run_sql_scalar "
+      SELECT string_agg(sstable_id::varchar, ',' ORDER BY sub_level_id, sstable_id)
+      FROM rw_catalog.rw_hummock_sstables
+      WHERE compaction_group_id = ${target_compaction_group_id:-0}
+        AND level_id = 0
+        AND (
+          table_ids @> '[${live_table_id}]'::jsonb
+          OR table_ids @> '[${dropped_table_id}]'::jsonb
+        );
+    ")
+    if [[ -n "$target_sst_ids" ]]; then
+      run_risectl hummock trigger-manual-compaction \
+        --compaction-group-id "$target_compaction_group_id" \
+        --level 0 \
+        --sst-ids "$target_sst_ids"
+    fi
 
-  # `risectl` does not expose a reliable shell exit status for "no task picked",
-  # so the test verifies success by observing the resulting SST metadata below.
-  run_risectl hummock trigger-manual-compaction \
-    --compaction-group-id "$live_compaction_group_id" \
-    --level 0 \
-    --sst-ids "$target_sst_ids"
-
-  # Fail closed unless the current Hummock version really contains an SST whose
-  # metadata references both the live table and the table that will be dropped.
-  local mixed_sst_count
-  for _ in $(seq 1 60); do
+    # Fail closed unless the current Hummock version really contains an SST whose
+    # metadata references both the live table and the table that will be dropped.
     mixed_sst_count=$(run_sql_scalar "SELECT count(*) FROM rw_catalog.rw_hummock_sstables WHERE table_ids @> '[${live_table_id}]'::jsonb AND table_ids @> '[${dropped_table_id}]'::jsonb;")
     if [[ "$mixed_sst_count" != "0" ]]; then
       break
     fi
-    sleep 1
+    sleep 2
   done
   if [[ "$mixed_sst_count" == "0" ]]; then
-    echo "Failed to build mixed-table SST for hummock stale table ids test"
+    echo "Failed to build mixed-table SST for hummock stale table ids test: live_table_id=${live_table_id}, dropped_table_id=${dropped_table_id}, compaction_group_id=${target_compaction_group_id}, l0_ssts=${target_sst_ids}"
     exit 1
   fi
 

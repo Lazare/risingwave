@@ -1,0 +1,137 @@
+# Tests for `batch_push_filters_below_group_topn` and `streaming_push_filters_below_group_topn`
+# (predicate pushdown of `LogicalTopN` and `LogicalDedup`): the conjuncts of a filter above a top-n
+# per group or a deduplication that read only columns of its group key (of types whose equal values
+# are identical, without impure function or `now()`) go below it, and on down.
+- id: tables
+  sql: |
+    create table ea (id int primary key, k int, ts bigint, doc jsonb, g int);
+    create table eb (id int primary key, k int, ts bigint, doc jsonb, g int);
+    create table ev (id int primary key, k varchar, ts bigint, doc jsonb);
+    create table en (id int primary key, k numeric, ts bigint);
+    create table et (id int primary key, k timestamptz, ts bigint);
+    create view va as select k, last_value(doc order by ts) as doc, max(ts) as ts from ea group by k;
+    create view vb as select k, last_value(doc order by ts) as doc, max(ts) as ts from eb group by k;
+    create view vu as select distinct on (k) * from (select * from va union all select * from vb) s
+      order by k, ts desc;
+    create view vv as select distinct on (k) k, ts, doc from ev order by k, ts desc;
+    create view vd as select distinct on (k) k, ts from ea;
+    create view vn as select distinct on (k) k, ts from en order by k, ts desc;
+  expected_outputs: []
+- id: setup
+  sql: |
+    set batch_push_filters_below_group_topn = true;
+    set streaming_push_filters_below_group_topn = true;
+  expected_outputs: []
+
+# The variables are off by default: nothing changes.
+- name: off by default
+  before: [tables]
+  sql: |
+    select k, ts from vv where k like 'a%';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+
+# Rewritten.
+- name: a filter on the group key of a top-n per group goes into the scan
+  before: [tables, setup]
+  sql: |
+    select k, ts from vv where k like 'a%';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a filter on the group key above a top-n over a union of aggregations
+  before: [tables, setup]
+  sql: |
+    select k, ts, doc->>'c' as c from vu where 'p:' || k::varchar like 'p:1%';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: only the conjuncts on the group key move
+  before: [tables, setup]
+  sql: |
+    select k, ts from vu where k > 2 and ts > 3 and k is not null;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a NULL group key
+  before: [tables, setup]
+  sql: |
+    select k, ts from vu where k is null;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: row_number per partition
+  before: [tables, setup]
+  sql: |
+    select k, ts from (select k, ts, row_number() over (partition by k order by ts desc) as rn from ea) s
+      where rn <= 2 and k % 2 = 0;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a group key of two columns, a conjunct reading both
+  before: [tables, setup]
+  sql: |
+    select k, g, ts from (select distinct on (k, g) k, g, ts from ea order by k, g, ts desc) s
+      where k + g > 3;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: deduplication
+  before: [tables, setup]
+  sql: |
+    select k from vd where k <> 4;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: a filter that the join above puts on the group key
+  before: [tables, setup]
+  sql: |
+    select vv.k, ev.id from vv join ev on vv.k = ev.k where ev.k = 'x';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+
+# Kept.
+- name: with an offset - a conjunct that may fail on the partition key goes below the window before the window becomes a top-n (upstream), the top-n itself only takes conjuncts that cannot fail
+  before: [tables, setup]
+  sql: |
+    select k, ts from (select k, ts from (select k, ts, row_number() over (partition by k
+      order by ts desc) as rn from ev) s where rn between 2 and 3) s2 where k::int > 5 and k > 'a';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: kept - a conjunct on a column that is not in the group key
+  before: [tables, setup]
+  sql: |
+    select k, ts from vu where ts > 10;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: kept - a group key whose equal values may differ (numeric)
+  before: [tables, setup]
+  sql: |
+    select k, ts from vn where k::varchar = '1.00';
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: kept - an impure function
+  before: [tables, setup]
+  sql: |
+    select k, ts from vu where k > random() * 10;
+  expected_outputs:
+  - batch_plan
+- name: kept - a top-n without group
+  before: [tables, setup]
+  sql: |
+    select k, ts from (select k, ts from ea order by ts desc limit 3) s where k = 1;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: kept - now() on the group key of a streaming job
+  before: [tables, setup]
+  sql: |
+    select k, ts from (select distinct on (k) k, ts from et order by k, ts desc) s
+      where k > now() - interval '1 day';
+  expected_outputs:
+  - stream_plan

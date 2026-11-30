@@ -1,0 +1,310 @@
+# Tests for `batch_simplify_null_join_keys` (`NullKeyJoinRule`): a join whose condition compares
+# with `=` a column known to be `NULL` in every row of one of its inputs matches nothing.
+- id: setup_off
+  sql: |
+    create table a (id int primary key, bk int, x int);
+    create table b (id int primary key, k int, label varchar);
+  expected_outputs: []
+- id: setup
+  sql: |
+    set batch_simplify_null_join_keys = true;
+    create table a (id int primary key, bk int, x int);
+    create table b (id int primary key, k int, label varchar);
+    create table c (id int primary key, kb bigint, v int);
+    create table e (p int primary key, u int, w int);
+    create view v as select a.id, a.x, b.k as b_k, b.label from a join b on a.bk = b.k;
+  expected_outputs: []
+
+# The variable is off by default: nothing changes.
+- name: off by default - inner join on a key known to be null is kept
+  before: [setup_off]
+  sql: |
+    select a.id, b.label from a join b on a.bk = b.k where b.k is null;
+  expected_outputs:
+  - batch_plan
+
+# Rewritten.
+
+- name: inner join - the key of the right side is null
+  before: [setup]
+  sql: |
+    select a.id, b.label from a join b on a.bk = b.k where b.k is null;
+  expected_outputs:
+  - batch_plan
+- name: inner join - the key of the left side is null
+  before: [setup]
+  sql: |
+    select a.id, b.label from a join b on a.bk = b.k where a.bk is null;
+  expected_outputs:
+  - batch_plan
+- name: inner join in a view, filtered on the joined column
+  before: [setup]
+  sql: |
+    select * from v where b_k is null;
+  expected_outputs:
+  - batch_plan
+- name: inner join - the null key is read through a cast
+  before: [setup]
+  sql: |
+    select a.id, c.v from a join c on a.bk = c.kb where a.bk is null;
+  expected_outputs:
+  - batch_plan
+- name: inner join - a null literal of a projection
+  before: [setup]
+  sql: |
+    select a.id, s.label from a join (select null::int as k, label from b) s on a.bk = s.k;
+  expected_outputs:
+  - batch_plan
+- name: count over an inner join that matches nothing
+  before: [setup]
+  sql: |
+    select count(*) as n from a join b on a.bk = b.k where b.k is null;
+  expected_outputs:
+  - batch_plan
+- name: left join - the key of the right side is null
+  before: [setup]
+  sql: |
+    select a.id, a.x, b.label from a left join (select * from b where k is null) b on a.bk = b.k;
+  expected_outputs:
+  - batch_plan
+- name: left join - an extra conjunct does not matter
+  before: [setup]
+  sql: |
+    select a.id, b.label from a left join (select * from b where k is null) b
+      on a.bk = b.k and a.x > b.id;
+  expected_outputs:
+  - batch_plan
+- name: right join - the key of the left side is null
+  before: [setup]
+  sql: |
+    select a.x, b.id, b.label from (select * from a where bk is null) a right join b on a.bk = b.k;
+  expected_outputs:
+  - batch_plan
+- name: semi join - the key of the right side is null
+  before: [setup]
+  sql: |
+    select a.id from a where a.bk in (select k from b where k is null);
+  expected_outputs:
+  - batch_plan
+- name: semi join - the key of the left side is null
+  before: [setup]
+  sql: |
+    select a.id from a where a.bk is null and exists (select 1 from b where b.k = a.bk);
+  expected_outputs:
+  - batch_plan
+- name: anti join - the key of the right side is null, every left row is kept
+  before: [setup]
+  sql: |
+    select a.id from a where not exists (select 1 from b where b.k = a.bk and b.k is null);
+  expected_outputs:
+  - batch_plan
+- name: scan predicate mapped through the output columns of the scan
+  before: [setup]
+  sql: |
+    select a.id, s.label from a join (select label, k from b where k is null) s on a.bk = s.k;
+  expected_outputs:
+  - batch_plan
+- name: only the join on the null key is removed
+  before: [setup]
+  sql: |
+    select a.id, b.label, c.v
+    from a left join (select * from b where k is null) b on a.bk = b.k
+    join c on a.id = c.id;
+  expected_outputs:
+  - batch_plan
+
+# Rewritten: the null key on the preserved side of an outer join, through unions and joins.
+
+- name: left join - the key of the left (preserved) side is null, the right side is not read
+  before: [setup]
+  sql: |
+    select a.id, b.label from (select * from a where bk is null) a left join b on a.bk = b.k;
+  expected_outputs:
+  - batch_plan
+- name: left join - the preserved side is a union of branches, each with a null key
+  before: [setup]
+  sql: |
+    select u.id, r.lab
+    from (select id, bk from a where bk is null union all select id, k from b where k is null) u
+    left join (select k, max(label) as lab from b group by k) r on u.bk = r.k;
+  expected_outputs:
+  - batch_plan
+- name: left join - a union branch with a null literal key
+  before: [setup]
+  sql: |
+    select u.id, b.label
+    from (select id, null::int as bk from a union all select id, k from b where k is null) u
+    left join b on u.bk = b.k;
+  expected_outputs:
+  - batch_plan
+- name: left join - the null key comes through an inner join and a top-n below the preserved side
+  before: [setup]
+  sql: |
+    select x.id, c.v
+    from (
+      select id, bk from (
+        select a.id, a.bk, row_number() over (partition by a.id order by b.id) as rn
+        from a join b on a.id = b.id where a.bk is null
+      ) t where rn = 1
+    ) x
+    left join c on x.bk = c.kb;
+  expected_outputs:
+  - batch_plan
+- name: right join - the key of the right (preserved) side is null
+  before: [setup]
+  sql: |
+    select a.x, b.id, b.label from a right join (select * from b where k is null) b on a.bk = b.k;
+  expected_outputs:
+  - batch_plan
+- name: anti join - the key of the left side is null, every left row is kept
+  before: [setup]
+  sql: |
+    select a.id from a where a.bk is null and not exists (select 1 from b where b.k = a.bk);
+  expected_outputs:
+  - batch_plan
+- name: full join - the key of one side is null, both sides are padded
+  before: [setup]
+  sql: |
+    select a.id, b.label from a full join (select * from b where k is null) b on a.bk = b.k;
+  expected_outputs:
+  - batch_plan
+
+# Kept.
+
+- name: kept - the null fact is in only one branch of the union
+  before: [setup]
+  sql: |
+    select u.id, b.label
+    from (select id, bk from a where bk is null union all select id, k from b) u
+    left join b on u.bk = b.k;
+  expected_outputs:
+  - batch_plan
+- name: kept - is not distinct from with a null key on the preserved side
+  before: [setup]
+  sql: |
+    select u.id, b.label
+    from (select id, bk from a where bk is null union all select id, k from b where k is null) u
+    left join b on u.bk is not distinct from b.k;
+  expected_outputs:
+  - batch_plan
+
+- name: kept - is not distinct from matches nulls
+  before: [setup]
+  sql: |
+    select a.id, b.label from a join b on a.bk is not distinct from b.k where b.k is null;
+  expected_outputs:
+  - batch_plan
+- name: kept - the null column is not in the condition
+  before: [setup]
+  sql: |
+    select a.id, b.label from a join b on a.bk = b.k where b.label is null;
+  expected_outputs:
+  - batch_plan
+- name: kept - the null column of the scan predicate is not output (mapping of the scan columns)
+  before: [setup]
+  sql: |
+    select a.id, e.p from a join e on a.bk = e.w where e.u is null;
+  expected_outputs:
+  - batch_plan
+- name: kept - the null column of the scan predicate is not output, single output column
+  before: [setup]
+  sql: |
+    select a.id from a join e on a.bk = e.w where e.u is null;
+  expected_outputs:
+  - batch_plan
+- name: kept - is null above a left join on its optional side (anti join pattern)
+  before: [setup]
+  sql: |
+    select a.id from a left join b on a.bk = b.k where b.k is null;
+  expected_outputs:
+  - batch_plan
+- name: kept - the key is inside an expression other than a cast
+  before: [setup]
+  sql: |
+    select a.id, b.label from a join b on coalesce(a.bk, 0) = b.k where a.bk is null;
+  expected_outputs:
+  - batch_plan
+- name: rewritten - comparison other than equality with a column known to be null (`<` is null too)
+  before: [setup]
+  sql: |
+    select a.id, b.label from a join b on a.id = b.id and a.bk < b.k where b.k is null;
+  expected_outputs:
+  - batch_plan
+- name: not in over a subquery of null keys - planned as an anti join on `=`, rewritten like one
+  before: [setup]
+  sql: |
+    select a.id from a where a.bk not in (select k from b where k is null);
+  expected_outputs:
+  - batch_plan
+- name: off by default - not in over a subquery of null keys
+  before: [setup_off]
+  sql: |
+    select a.id from a where a.bk not in (select k from b where k is null);
+  expected_outputs:
+  - batch_plan
+  - logical_plan
+  - optimized_logical_plan_for_batch
+
+# Expressions of columns known to be `NULL` (added on 2026-11-28): a projection or a join condition
+# that computes a value from them. A left join whose optional side matches nothing pads its
+# columns with `NULL`, and a second join on an expression of a padded column matches nothing too
+# (the shape of a `not_null` test over a view of chained left joins).
+- id: setup_expr
+  sql: |
+    set batch_simplify_null_join_keys = true;
+    create table a (id int primary key, bk int, x int);
+    create table b (id int primary key, k int, label varchar);
+    create table e (p int primary key, u int, w int);
+    create view ej as select p, u, w, jsonb_build_object('w', w) as doc from e;
+    create view chain as select a.id, a.bk, b.label from a
+      left join ej on a.bk = ej.p left join b on (ej.doc->>'w')::int = b.k;
+  expected_outputs: []
+- id: setup_expr_off
+  sql: |
+    create table a (id int primary key, bk int, x int);
+    create table b (id int primary key, k int, label varchar);
+    create table e (p int primary key, u int, w int);
+    create view ej as select p, u, w, jsonb_build_object('w', w) as doc from e;
+    create view chain as select a.id, a.bk, b.label from a
+      left join ej on a.bk = ej.p left join b on (ej.doc->>'w')::int = b.k;
+  expected_outputs: []
+- name: off by default - left join on an expression of a padded column
+  before: [setup_expr_off]
+  sql: |
+    select * from chain where bk is null;
+  expected_outputs:
+  - batch_plan
+- name: left join on a jsonb field of a padded column, through a view
+  before: [setup_expr]
+  sql: |
+    select * from chain where bk is null;
+  expected_outputs:
+  - batch_plan
+- name: left join on a strict expression of a padded column and another column
+  before: [setup_expr]
+  sql: |
+    select a.id, b.label from a left join e on a.bk = e.p left join b on e.w + a.x = b.k
+    where a.bk is null;
+  expected_outputs:
+  - batch_plan
+- name: inner join with a comparison other than equality on a column known to be null
+  before: [setup_expr]
+  sql: |
+    select a.id, b.label from (select * from a where x is null) a join b on a.bk = b.k and b.id > a.x;
+  expected_outputs:
+  - batch_plan
+- name: kept - coalesce of a padded column can match
+  before: [setup_expr]
+  sql: |
+    select a.id, b.label from a left join e on a.bk = e.p left join b on coalesce(e.w, 0) = b.k
+    where a.bk is null;
+  expected_outputs:
+  - batch_plan
+- name: kept - an expression that is not null when its column is null
+  before: [setup_expr]
+  sql: |
+    select a.id, b.label from a left join e on a.bk = e.p
+    left join b on case when jsonb_build_object('w', e.w)->>'w' is null then 1 else 0 end = b.k
+    where a.bk is null;
+  expected_outputs:
+  - batch_plan

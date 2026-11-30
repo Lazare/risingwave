@@ -15,19 +15,23 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use risingwave_common::array::StreamChunk;
+use risingwave_common::array::{ListValue, StreamChunk, StructValue};
 use risingwave_common::bitmap::BitmapBuilder;
 use risingwave_common::row::{OwnedRow, Row};
-use risingwave_common::types::{DataType, Datum};
+use risingwave_common::types::{
+    DataType, Datum, ListType, ScalarImpl, ScalarRefImpl, StructType, ToOwnedDatum,
+};
 use risingwave_common_estimate_size::EstimateSize;
-use risingwave_expr::Result;
 use risingwave_expr::aggregate::{
     AggStateDyn, AggregateFunction, AggregateState, BoxedAggregateFunction,
 };
+use risingwave_expr::{ExprError, Result};
 
 /// `Distinct` is a wrapper of `Aggregator` that only keeps distinct rows.
 pub struct Distinct {
     inner: BoxedAggregateFunction,
+    /// Type of the encoded state: `struct<inner state, list of struct<arguments...>>`.
+    encoded_state_type: DataType,
 }
 
 /// The intermediate state for distinct aggregation.
@@ -51,8 +55,24 @@ impl EstimateSize for State {
 impl AggStateDyn for State {}
 
 impl Distinct {
-    pub fn new(inner: BoxedAggregateFunction) -> Self {
-        Self { inner }
+    pub fn new(arg_types: Vec<DataType>, inner: BoxedAggregateFunction) -> Self {
+        let row_type = DataType::from(StructType::unnamed(arg_types));
+        let encoded_state_type =
+            StructType::unnamed([inner.encoded_state_type(), ListType::new(row_type).into()])
+                .into();
+        Self {
+            inner,
+            encoded_state_type,
+        }
+    }
+
+    fn encoded_row_type(&self) -> &DataType {
+        self.encoded_state_type
+            .as_struct()
+            .types()
+            .nth(1)
+            .unwrap()
+            .as_list_elem()
     }
 }
 
@@ -103,6 +123,49 @@ impl AggregateFunction for Distinct {
     async fn get_result(&self, state: &AggregateState) -> Result<Datum> {
         let state = state.downcast_ref::<State>();
         self.inner.get_result(&state.inner).await
+    }
+
+    /// Encodes the state of the inner function and the distinct rows, so that the batch hash
+    /// aggregation can spill the state to disk.
+    fn encode_state(&self, state: &AggregateState) -> Result<Datum> {
+        let state = state.downcast_ref::<State>();
+        let inner = self.inner.encode_state(&state.inner)?;
+        let rows = state.exists.iter().map(|row| {
+            let fields = row.iter().map(|datum| datum.to_owned_datum()).collect();
+            Some(ScalarImpl::Struct(StructValue::new(fields)))
+        });
+        let rows = ListValue::from_datum_iter(self.encoded_row_type(), rows);
+        Ok(Some(
+            StructValue::new(vec![inner, Some(rows.into())]).into(),
+        ))
+    }
+
+    fn decode_state(&self, datum: Datum) -> Result<AggregateState> {
+        let Some(ScalarImpl::Struct(state)) = datum else {
+            return Err(ExprError::InvalidState("expect a struct".into()));
+        };
+        let [inner, Some(ScalarImpl::List(rows))] = state.fields() else {
+            return Err(ExprError::InvalidState("expect a state and a list".into()));
+        };
+        let mut exists = HashSet::with_capacity(rows.len());
+        let mut exists_estimated_heap_size = 0;
+        for row in rows.iter() {
+            let Some(ScalarRefImpl::Struct(row)) = row else {
+                return Err(ExprError::InvalidState("expect a struct".into()));
+            };
+            let row = OwnedRow::new(row.iter_fields_ref().map(|d| d.to_owned_datum()).collect());
+            exists_estimated_heap_size += row.estimated_heap_size();
+            exists.insert(row);
+        }
+        Ok(AggregateState::Any(Box::new(State {
+            inner: self.inner.decode_state(inner.clone())?,
+            exists,
+            exists_estimated_heap_size,
+        })))
+    }
+
+    fn encoded_state_type(&self) -> DataType {
+        self.encoded_state_type.clone()
     }
 }
 

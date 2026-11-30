@@ -25,7 +25,6 @@ use risingwave_common::hash::{
     ExpandedWorkerSlotMapping, HashKey, HashKeyDispatcher, VirtualNode, VnodeCountCompat,
     WorkerSlotId,
 };
-use risingwave_common::memory::MemoryContext;
 use risingwave_common::types::{DataType, Datum};
 use risingwave_common::util::chunk_coalesce::DataChunkBuilder;
 use risingwave_common::util::iter_util::ZipEqFast;
@@ -48,7 +47,7 @@ use crate::executor::{
     BoxedDataChunkStream, BoxedExecutor, BoxedExecutorBuilder, DummyExecutor, Executor,
     ExecutorBuilder, JoinType, LookupJoinBase,
 };
-use crate::task::{BatchTaskContext, ShutdownToken, TaskId};
+use crate::task::{BatchTaskContext, ExecutorMemory, ShutdownToken, TaskId};
 
 /// Inner side executor builder for the `LocalLookupJoinExecutor`
 struct InnerSideExecutorBuilder {
@@ -112,6 +111,12 @@ impl InnerSideExecutorBuilder {
             vnode_bitmap: Some(vnode_bitmap.finish().to_protobuf()),
             limit: None,
             query_epoch: Some(self.query_epoch),
+            // The inner side of a lookup join reads with the defaults.
+            prefetch_budget_bytes: 0,
+            prefetch_within_query_limit: false,
+            release_prefetch_after_ms: 0,
+            max_open_vnode_iterators: 0,
+            adaptive_vnode_iterators: false,
         });
 
         Ok(row_seq_scan_node)
@@ -130,6 +135,7 @@ impl InnerSideExecutorBuilder {
                     children: vec![],
                     identity: "SeqScan".to_owned(),
                     node_body: Some(self.create_row_seq_scan_node(id)?),
+                    cardinality_feedback_id: None,
                 }),
                 exchange_info: Some(ExchangeInfo {
                     mode: DistributionMode::Single as i32,
@@ -154,6 +160,7 @@ impl InnerSideExecutorBuilder {
             }),
             host: Some(worker.host.as_ref().unwrap().clone()),
             local_execute_plan: Some(Plan(local_execute_plan)),
+            wait_for_producer: false,
         };
 
         Ok(prost_exchange_source)
@@ -229,6 +236,7 @@ impl LookupExecutorBuilder for InnerSideExecutorBuilder {
             children: vec![],
             identity: "LocalLookupJoinExchangeExecutor".to_owned(),
             node_body: Some(exchange_node),
+            cardinality_feedback_id: None,
         };
 
         let task_id = self.task_id.clone();
@@ -431,7 +439,7 @@ impl BoxedExecutorBuilder for LocalLookupJoinExecutorBuilder {
             asof_desc,
             identity: identity.clone(),
             shutdown_rx: source.shutdown_rx().clone(),
-            mem_ctx: source.context().create_executor_mem_context(&identity),
+            memory: source.context().create_executor_memory(&identity),
         }
         .dispatch())
     }
@@ -455,7 +463,7 @@ struct LocalLookupJoinExecutorArgs<B: LookupExecutorBuilder> {
     asof_desc: Option<AsOfDesc>,
     identity: String,
     shutdown_rx: ShutdownToken,
-    mem_ctx: MemoryContext,
+    memory: ExecutorMemory,
 }
 
 impl<B: LookupExecutorBuilder> HashKeyDispatcher for LocalLookupJoinExecutorArgs<B> {
@@ -480,7 +488,8 @@ impl<B: LookupExecutorBuilder> HashKeyDispatcher for LocalLookupJoinExecutorArgs
             asof_desc: self.asof_desc,
             identity: self.identity,
             shutdown_rx: self.shutdown_rx,
-            mem_ctx: self.mem_ctx,
+            mem_ctx: self.memory.meter(),
+            memory: self.memory,
             _phantom: PhantomData,
         }))
     }
@@ -584,7 +593,7 @@ mod tests {
             asof_desc: None,
             identity: "TestLookupJoinExecutor".to_owned(),
             shutdown_rx: ShutdownToken::empty(),
-            mem_ctx: MemoryContext::none(),
+            memory: MemoryContext::none().into(),
         }
         .dispatch()
     }

@@ -54,6 +54,10 @@ struct IssuedState {
     pub remaining_actors: BTreeSet<ActorId>,
 
     pub barrier_inflight_latency: HistogramTimer,
+
+    /// When the barrier was issued on this node, see
+    /// [`PartialGraphManagedBarrierState::oldest_uncollected_barrier`].
+    pub issued_at: Instant,
 }
 
 impl Debug for IssuedState {
@@ -83,11 +87,26 @@ enum ManagedBarrierStateInner {
     },
 }
 
+/// Tables that started the epoch opened by the latest barrier.
+#[derive(Debug)]
+struct PrevBarrierTableIds {
+    epoch: EpochPair,
+    /// Tables grouped by the set of epochs they started since the last checkpoint. Without
+    /// selective barriers there is a single group. With selective barriers, the tables that wake
+    /// up at a non-checkpoint barrier form a new group, since they did not start the previous
+    /// epochs of the other tables. The uploader syncs each group separately.
+    groups: Vec<HashSet<TableId>>,
+    /// Whether the latest barrier was a checkpoint (or the initial barrier), i.e. every epoch
+    /// before the one it opened is synced.
+    synced: bool,
+}
+
 #[derive(Debug)]
 struct BarrierState {
     barrier: Barrier,
-    /// Only be `Some(_)` when `barrier.kind` is `Checkpoint`
-    table_ids: Option<HashSet<TableId>>,
+    /// Only be `Some(_)` when `barrier.kind` is `Checkpoint`: the groups of tables to sync, see
+    /// [`PrevBarrierTableIds::groups`].
+    table_ids: Option<Vec<HashSet<TableId>>>,
     inner: ManagedBarrierStateInner,
 }
 
@@ -296,7 +315,7 @@ pub(crate) struct PartialGraphManagedBarrierState {
     /// The key is `prev_epoch`, and the first value is `curr_epoch`
     epoch_barrier_state_map: BTreeMap<u64, BarrierState>,
 
-    prev_barrier_table_ids: Option<(EpochPair, HashSet<TableId>)>,
+    prev_barrier_table_ids: Option<PrevBarrierTableIds>,
 
     /// Record the progress updates of creating mviews for each epoch of concurrent checkpoints.
     ///
@@ -409,6 +428,34 @@ impl PartialGraphManagedBarrierState {
     pub(super) fn is_empty(&self) -> bool {
         self.epoch_barrier_state_map.is_empty()
     }
+
+    /// The oldest barrier that some actors of this node have not collected yet. The barriers are
+    /// completed in epoch order, so the partial graph waits for these actors.
+    pub(super) fn oldest_uncollected_barrier(&self) -> Option<UncollectedBarrier<'_>> {
+        self.epoch_barrier_state_map
+            .values()
+            .find_map(|state| match &state.inner {
+                // A barrier that all actors collected but that is not marked as such yet does not
+                // hold the partial graph.
+                ManagedBarrierStateInner::Issued(issued) if !issued.remaining_actors.is_empty() => {
+                    Some(UncollectedBarrier {
+                        barrier: &state.barrier,
+                        issued_at: issued.issued_at,
+                        remaining_actors: &issued.remaining_actors,
+                    })
+                }
+                ManagedBarrierStateInner::Issued(_)
+                | ManagedBarrierStateInner::AllCollected { .. } => None,
+            })
+    }
+}
+
+/// See [`PartialGraphManagedBarrierState::oldest_uncollected_barrier`].
+pub(super) struct UncollectedBarrier<'a> {
+    pub barrier: &'a Barrier,
+    pub issued_at: Instant,
+    /// The actors of this node that have not collected the barrier.
+    pub remaining_actors: &'a BTreeSet<ActorId>,
 }
 
 pub(crate) struct SuspendedPartialGraphState {
@@ -591,6 +638,11 @@ pub(super) enum ManagedBarrierStateEvent {
         upstream_partial_graph_id: PartialGraphId,
         tx: permit::Sender,
     },
+    /// Selective barriers: a fragment holds input data and waits for a barrier.
+    PendingInput {
+        partial_graph_id: PartialGraphId,
+        fragment_id: FragmentId,
+    },
 }
 
 impl ManagedBarrierState {
@@ -726,6 +778,16 @@ impl PartialGraphState {
     }
 }
 
+/// Whether the partial graph is the one of a job being created with snapshot backfill, rather
+/// than the graph of a database.
+///
+/// HACK: the partial graph ID encoding is owned by meta (`to_partial_graph_id`: the database in
+/// the high 32 bits, the creating job or `u32::MAX` in the low 32 bits) and intentionally not
+/// exposed to compute nodes, which decode it locally like for the metrics label above.
+fn is_creating_job_graph(partial_graph_id: PartialGraphId) -> bool {
+    partial_graph_id.as_raw_id() as u32 != u32::MAX
+}
+
 impl PartialGraphState {
     pub(super) fn transform_to_issued(
         &mut self,
@@ -773,12 +835,18 @@ impl PartialGraphState {
                     let _ = new_output_request_tx.send(request);
                 }
             }
+            // The actor belongs to a job being created: it is added by its first barrier (a
+            // recovery rebuilds actors without adding them), or it runs in the partial graph of
+            // a job created with snapshot backfill (also after a recovery).
+            let is_job_being_created =
+                barrier.is_newly_added(actor_id) || is_creating_job_graph(self.partial_graph_id);
             let (join_handle, monitor_join_handle) = self.actor_manager.spawn_actor(
                 actor,
                 fragment_id,
                 node,
                 self.local_barrier_manager.clone(),
                 new_output_request_rx,
+                is_job_being_created,
             );
             assert!(
                 self.actor_states
@@ -1004,6 +1072,12 @@ impl PartialGraphState {
                     self.report_iceberg_pk_index_sink_metadata(
                         epoch, sink_id, actor_id, role, metadata,
                     );
+                }
+                LocalBarrierEvent::ReportPendingInput { fragment_id } => {
+                    return Poll::Ready(ManagedBarrierStateEvent::PendingInput {
+                        partial_graph_id: self.partial_graph_id,
+                        fragment_id,
+                    });
                 }
             }
         }
@@ -1367,7 +1441,8 @@ impl PartialGraphManagedBarrierState {
 
 pub(crate) struct BarrierToComplete {
     pub barrier: Barrier,
-    pub table_ids: Option<HashSet<TableId>>,
+    /// Groups of tables to sync, each synced separately by the uploader.
+    pub table_ids: Option<Vec<HashSet<TableId>>>,
     pub create_mview_progress: Vec<PbCreateMviewProgress>,
     pub list_finished_source_ids: Vec<PbListFinishedSource>,
     pub load_finished_source_ids: Vec<PbLoadFinishedSource>,
@@ -1434,11 +1509,20 @@ impl PartialGraphManagedBarrierState {
     ) {
         let timer = self.barrier_inflight_latency.start_timer();
 
-        if let Some(hummock) = self.state_store.as_hummock() {
-            hummock.start_epoch(barrier.epoch.curr, table_ids.clone());
-        }
+        let hummock = self.state_store.as_hummock();
+        let is_checkpoint = barrier.kind.is_checkpoint();
+        // Tables fall asleep only at a periodic barrier that leaves fragments asleep. A barrier
+        // with a mutation (e.g. dropping jobs) is delivered to every fragment, and the tables it
+        // removes have sealed the previous epoch and must be synced.
+        let may_sleep = barrier
+            .selective
+            .as_ref()
+            .is_some_and(|info| !info.sleeping_fragments.is_empty() && barrier.mutation.is_none());
 
-        let table_ids = match barrier.kind {
+        // Groups of tables that start the new epoch. The uploader requires the tables synced
+        // together to have started the same epochs since their last sync, so each group is
+        // started separately.
+        let (table_ids_to_sync, curr_groups) = match barrier.kind {
             BarrierKind::Unspecified => {
                 unreachable!()
             }
@@ -1449,33 +1533,104 @@ impl PartialGraphManagedBarrierState {
                     self.prev_barrier_table_ids
                 );
                 info!(epoch = ?barrier.epoch, "initialize at Initial barrier");
-                self.prev_barrier_table_ids = Some((barrier.epoch, table_ids));
-                None
+                (None, vec![table_ids])
             }
-            BarrierKind::Barrier => {
-                if let Some((prev_epoch, prev_table_ids)) = self.prev_barrier_table_ids.as_mut() {
-                    assert_eq!(prev_epoch.curr, barrier.epoch.prev);
-                    assert_eq!(prev_table_ids, &table_ids);
-                    *prev_epoch = barrier.epoch;
-                } else {
-                    info!(epoch = ?barrier.epoch, "initialize at non-checkpoint barrier");
-                    self.prev_barrier_table_ids = Some((barrier.epoch, table_ids));
+            BarrierKind::Barrier | BarrierKind::Checkpoint => {
+                match self.prev_barrier_table_ids.take() {
+                    Some(prev) if prev.epoch.curr == barrier.epoch.prev => {
+                        let mut groups = prev.groups;
+                        if barrier.selective.is_some() {
+                            if may_sleep {
+                                // Tables that started the previous epoch but do not receive
+                                // this barrier fall asleep: their actors will not seal the
+                                // previous epoch, which is empty for them. Abandon it and do
+                                // not sync them.
+                                let asleep: HashSet<TableId> = groups
+                                    .iter()
+                                    .flatten()
+                                    .filter(|table_id| !table_ids.contains(*table_id))
+                                    .copied()
+                                    .collect();
+                                if !asleep.is_empty() {
+                                    // Meta lets a table fall asleep only right after a
+                                    // checkpoint, when everything the table wrote is synced.
+                                    assert!(
+                                        prev.synced,
+                                        "tables {:?} fall asleep at {:?} with unsynced epochs",
+                                        asleep, barrier.epoch
+                                    );
+                                    for group in &mut groups {
+                                        group.retain(|table_id| !asleep.contains(table_id));
+                                    }
+                                    if let Some(hummock) = hummock {
+                                        hummock.abandon_epoch(prev.epoch.curr, asleep);
+                                    }
+                                }
+                            }
+                        } else if !is_checkpoint {
+                            assert!(groups.len() <= 1, "{:?}", groups);
+                            assert_eq!(
+                                groups.first().cloned().unwrap_or_default(),
+                                table_ids,
+                                "table ids changed at non-checkpoint barrier {:?}",
+                                barrier.epoch
+                            );
+                        }
+                        if is_checkpoint {
+                            // Everything started so far is synced by this barrier: the tables
+                            // start the new epoch as a single group again.
+                            (Some(groups), vec![table_ids])
+                        } else {
+                            // Tables waking up at this barrier did not start the previous
+                            // epochs of the other tables: they form a new group.
+                            let waking: HashSet<TableId> = table_ids
+                                .iter()
+                                .filter(|table_id| {
+                                    !groups.iter().any(|group| group.contains(*table_id))
+                                })
+                                .copied()
+                                .collect();
+                            groups.push(waking);
+                            (None, groups)
+                        }
+                    }
+                    _ if is_checkpoint => {
+                        debug!(epoch = ?barrier.epoch, "reinitialize at Checkpoint barrier");
+                        (Some(vec![]), vec![table_ids])
+                    }
+                    None => {
+                        info!(epoch = ?barrier.epoch, "initialize at non-checkpoint barrier");
+                        (None, vec![table_ids])
+                    }
+                    Some(prev) => {
+                        panic!(
+                            "non-checkpoint barrier {:?} does not follow the previous barrier {:?}",
+                            barrier.epoch, prev.epoch
+                        )
+                    }
                 }
-                None
             }
-            BarrierKind::Checkpoint => Some(
-                if let Some((prev_epoch, prev_table_ids)) = self
-                    .prev_barrier_table_ids
-                    .replace((barrier.epoch, table_ids))
-                    && prev_epoch.curr == barrier.epoch.prev
-                {
-                    prev_table_ids
-                } else {
-                    debug!(epoch = ?barrier.epoch, "reinitialize at Checkpoint barrier");
-                    HashSet::new()
-                },
-            ),
         };
+        let curr_groups: Vec<_> = curr_groups
+            .into_iter()
+            .filter(|group| !group.is_empty())
+            .collect();
+        if let Some(hummock) = hummock {
+            for group in &curr_groups {
+                hummock.start_epoch(barrier.epoch.curr, group.clone());
+            }
+        }
+        self.prev_barrier_table_ids = Some(PrevBarrierTableIds {
+            epoch: barrier.epoch,
+            groups: curr_groups,
+            synced: is_checkpoint || matches!(barrier.kind, BarrierKind::Initial),
+        });
+        let table_ids = table_ids_to_sync.map(|groups| {
+            groups
+                .into_iter()
+                .filter(|group| !group.is_empty())
+                .collect()
+        });
 
         if let Some(&mut BarrierState { ref inner, .. }) =
             self.epoch_barrier_state_map.get_mut(&barrier.epoch.prev)
@@ -1495,6 +1650,7 @@ impl PartialGraphManagedBarrierState {
                 inner: ManagedBarrierStateInner::Issued(IssuedState {
                     remaining_actors: BTreeSet::from_iter(actor_ids_to_collect),
                     barrier_inflight_latency: timer,
+                    issued_at: Instant::now(),
                 }),
                 table_ids,
             },
@@ -1514,10 +1670,14 @@ impl PartialGraphManagedBarrierState {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::sync::Arc;
 
+    use risingwave_common::catalog::TableId;
     use risingwave_common::util::epoch::test_epoch;
+    use risingwave_pb::id::FragmentId;
+    use risingwave_pb::stream_plan::barrier::BarrierKind;
 
-    use crate::executor::Barrier;
+    use crate::executor::{Barrier, SelectiveBarrierInfo};
     use crate::task::barrier_worker::managed_state::PartialGraphManagedBarrierState;
 
     #[tokio::test]
@@ -1568,6 +1728,80 @@ mod tests {
             test_epoch(2)
         );
         assert!(managed_barrier_state.epoch_barrier_state_map.is_empty());
+    }
+
+    /// A selective barrier that leaves some fragment asleep.
+    fn selective_barrier(epoch: u64, is_checkpoint: bool) -> Barrier {
+        let mut barrier = Barrier::new_test_barrier(test_epoch(epoch));
+        if !is_checkpoint {
+            barrier.kind = BarrierKind::Barrier;
+        }
+        barrier.selective = Some(Arc::new(SelectiveBarrierInfo {
+            sleeping_fragments: HashSet::from([FragmentId::new(1)]),
+            ..Default::default()
+        }));
+        barrier
+    }
+
+    fn tables(ids: &[u32]) -> HashSet<TableId> {
+        ids.iter().map(|id| TableId::new(*id)).collect()
+    }
+
+    /// Selective barriers with `checkpoint_frequency > 1`: tables that wake up between two
+    /// checkpoints are synced as separate groups.
+    #[tokio::test]
+    async fn test_selective_table_groups_between_checkpoints() {
+        let mut state = PartialGraphManagedBarrierState::for_test();
+        let mut issue = |epoch: u64, is_checkpoint: bool, table_ids: &[u32]| {
+            let barrier = selective_barrier(epoch, is_checkpoint);
+            state.transform_to_issued(&barrier, [], tables(table_ids));
+            let barrier_state = state
+                .epoch_barrier_state_map
+                .remove(&barrier.epoch.prev)
+                .unwrap();
+            let groups = state
+                .prev_barrier_table_ids
+                .as_ref()
+                .unwrap()
+                .groups
+                .clone();
+            (barrier_state.table_ids, groups)
+        };
+
+        // Checkpoint: nothing to sync at the first barrier.
+        let (to_sync, groups) = issue(1, true, &[1, 2, 3]);
+        assert_eq!(to_sync, Some(vec![]));
+        assert_eq!(groups, vec![tables(&[1, 2, 3])]);
+        // Right after the checkpoint, tables 2 and 3 fall asleep.
+        let (to_sync, groups) = issue(2, false, &[1]);
+        assert_eq!(to_sync, None);
+        assert_eq!(groups, vec![tables(&[1])]);
+        // Table 2 wakes up at a non-checkpoint barrier: it forms a new group.
+        let (to_sync, groups) = issue(3, false, &[1, 2]);
+        assert_eq!(to_sync, None);
+        assert_eq!(groups, vec![tables(&[1]), tables(&[2])]);
+        let (to_sync, groups) = issue(4, false, &[1, 2]);
+        assert_eq!(to_sync, None);
+        assert_eq!(groups, vec![tables(&[1]), tables(&[2])]);
+        // Checkpoint: the two groups are synced, table 3 wakes up and is not synced. All tables
+        // start the new epoch as one group.
+        let (to_sync, groups) = issue(5, true, &[1, 2, 3]);
+        assert_eq!(to_sync, Some(vec![tables(&[1]), tables(&[2])]));
+        assert_eq!(groups, vec![tables(&[1, 2, 3])]);
+        // Checkpoint right after a checkpoint: table 1 falls asleep and is not synced.
+        let (to_sync, groups) = issue(6, true, &[2, 3]);
+        assert_eq!(to_sync, Some(vec![tables(&[2, 3])]));
+        assert_eq!(groups, vec![tables(&[2, 3])]);
+    }
+
+    /// A table must not fall asleep while it may hold unsynced data.
+    #[tokio::test]
+    #[should_panic(expected = "fall asleep")]
+    async fn test_selective_table_cannot_sleep_between_checkpoints() {
+        let mut state = PartialGraphManagedBarrierState::for_test();
+        state.transform_to_issued(&selective_barrier(1, true), [], tables(&[1, 2]));
+        state.transform_to_issued(&selective_barrier(2, false), [], tables(&[1, 2]));
+        state.transform_to_issued(&selective_barrier(3, false), [], tables(&[1]));
     }
 
     #[tokio::test]
@@ -1621,5 +1855,49 @@ mod tests {
             test_epoch(2)
         );
         assert!(managed_barrier_state.epoch_barrier_state_map.is_empty());
+    }
+
+    fn actors(ids: &[u32]) -> std::collections::BTreeSet<crate::task::ActorId> {
+        ids.iter()
+            .map(|id| crate::task::ActorId::new(*id))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn test_oldest_uncollected_barrier() {
+        let mut state = PartialGraphManagedBarrierState::for_test();
+        assert!(state.oldest_uncollected_barrier().is_none());
+
+        let barrier1 = Barrier::new_test_barrier(test_epoch(1));
+        let barrier2 = Barrier::new_test_barrier(test_epoch(2));
+        state.transform_to_issued(&barrier1, [1.into(), 2.into()], HashSet::new());
+        state.transform_to_issued(&barrier2, [1.into(), 2.into()], HashSet::new());
+
+        let oldest = state.oldest_uncollected_barrier().unwrap();
+        assert_eq!(oldest.barrier.epoch, barrier1.epoch);
+        assert_eq!(oldest.remaining_actors, &actors(&[1, 2]));
+
+        // Actor 1 collects both barriers: the first barrier waits for actor 2 only.
+        state.collect(1, barrier1.epoch);
+        state.collect(1, barrier2.epoch);
+        let oldest = state.oldest_uncollected_barrier().unwrap();
+        assert_eq!(oldest.barrier.epoch, barrier1.epoch);
+        assert_eq!(oldest.remaining_actors, &actors(&[2]));
+        let issued_at = oldest.issued_at;
+
+        // Actor 2 collects the first barrier: the second one is now the oldest, issued later.
+        state.collect(2, barrier1.epoch);
+        let oldest = state.oldest_uncollected_barrier().unwrap();
+        assert_eq!(oldest.barrier.epoch, barrier2.epoch);
+        assert_eq!(oldest.remaining_actors, &actors(&[2]));
+        assert!(oldest.issued_at >= issued_at);
+
+        // Once the first barrier is collected by all actors, it no longer counts, whether it is
+        // already marked as collected or not.
+        assert_eq!(state.pop_next_completed_epoch().await, test_epoch(0));
+        state.collect(2, barrier2.epoch);
+        assert!(state.oldest_uncollected_barrier().is_none());
+        assert_eq!(state.pop_next_completed_epoch().await, test_epoch(1));
+        assert!(state.oldest_uncollected_barrier().is_none());
     }
 }

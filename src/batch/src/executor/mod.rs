@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod cardinality;
 mod fast_insert;
 mod managed;
+// Batch spool (`batch_share_identical_subplans`).
+mod spool_registry;
 pub mod test_utils;
 
 use std::future::Future;
@@ -21,6 +24,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use async_recursion::async_recursion;
+pub use cardinality::*;
 pub use fast_insert::*;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -29,6 +33,7 @@ use risingwave_common::array::DataChunk;
 use risingwave_common::catalog::Schema;
 use risingwave_pb::batch_plan::PlanNode;
 use risingwave_pb::batch_plan::plan_node::NodeBodyDiscriminants;
+pub use spool_registry::*;
 use thiserror_ext::AsReport;
 
 use crate::error::Result;
@@ -78,6 +83,8 @@ pub struct ExecutorBuilder<'a> {
     pub task_id: &'a TaskId,
     context: Arc<dyn BatchTaskContext>,
     shutdown_rx: ShutdownToken,
+    /// The spools of the plan fragment, shared by the builders of all its nodes.
+    spools: Arc<SpoolRegistry>,
 }
 
 impl<'a> ExecutorBuilder<'a> {
@@ -92,17 +99,19 @@ impl<'a> ExecutorBuilder<'a> {
             task_id,
             context,
             shutdown_rx,
+            spools: Arc::new(SpoolRegistry::default()),
         }
     }
 
     #[must_use]
     pub fn clone_for_plan(&self, plan_node: &'a PlanNode) -> Self {
-        ExecutorBuilder::new(
+        ExecutorBuilder {
             plan_node,
-            self.task_id,
-            self.context.clone(),
-            self.shutdown_rx.clone(),
-        )
+            task_id: self.task_id,
+            context: self.context.clone(),
+            shutdown_rx: self.shutdown_rx.clone(),
+            spools: self.spools.clone(),
+        }
     }
 
     pub fn plan_node(&self) -> &PlanNode {
@@ -115,6 +124,11 @@ impl<'a> ExecutorBuilder<'a> {
 
     pub fn shutdown_rx(&self) -> &ShutdownToken {
         &self.shutdown_rx
+    }
+
+    /// The spools of the plan fragment that this node belongs to.
+    pub fn spools(&self) -> &SpoolRegistry {
+        &self.spools
     }
 }
 
@@ -188,7 +202,17 @@ impl ExecutorBuilder<'_> {
             })?
             .builder;
 
-        let real_executor = builder(self, inputs).await?;
+        let mut real_executor = builder(self, inputs).await?;
+
+        // Cardinality feedback: count the rows output by the marked nodes.
+        if let Some(node_id) = self.plan_node.cardinality_feedback_id
+            && let Some(counters) = self.context.cardinality_counters()
+        {
+            real_executor = Box::new(CountingExecutor::new(
+                real_executor,
+                counters.register(node_id),
+            ));
+        }
 
         Ok(Box::new(ManagedExecutor::new(
             real_executor,

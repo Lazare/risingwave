@@ -981,6 +981,7 @@ impl dyn BatchPlanNode {
                     "".into()
                 },
                 node_body,
+                cardinality_feedback_id: None,
             })
         })
     }
@@ -1025,6 +1026,7 @@ mod batch_hash_join;
 mod batch_hop_window;
 mod batch_insert;
 mod batch_limit;
+mod batch_limit_distinct;
 mod batch_log_seq_scan;
 mod batch_lookup_join;
 mod batch_max_one_row;
@@ -1135,6 +1137,9 @@ mod logical_iceberg_scan;
 mod logical_postgres_query;
 
 mod batch_vector_search;
+// Batch spool (`batch_share_identical_subplans`).
+mod batch_spool;
+pub use batch_spool::BatchSpool;
 mod logical_mysql_query;
 mod logical_vector_search;
 mod logical_vector_search_lookup_join;
@@ -1161,6 +1166,7 @@ pub use batch_iceberg_scan::BatchIcebergScan;
 pub use batch_insert::BatchInsert;
 pub use batch_kafka_scan::BatchKafkaScan;
 pub use batch_limit::BatchLimit;
+pub use batch_limit_distinct::BatchLimitDistinct;
 pub use batch_log_seq_scan::BatchLogSeqScan;
 pub use batch_lookup_join::BatchLookupJoin;
 pub use batch_max_one_row::BatchMaxOneRow;
@@ -1170,7 +1176,7 @@ pub use batch_over_window::BatchOverWindow;
 pub use batch_postgres_query::BatchPostgresQuery;
 pub use batch_project::BatchProject;
 pub use batch_project_set::BatchProjectSet;
-pub use batch_seq_scan::BatchSeqScan;
+pub use batch_seq_scan::{BatchSeqScan, LearningLeaf};
 pub use batch_simple_agg::BatchSimpleAgg;
 pub use batch_sort::BatchSort;
 pub use batch_sort_agg::BatchSortAgg;
@@ -1201,6 +1207,7 @@ pub use logical_iceberg_scan::LogicalIcebergScan;
 pub use logical_insert::LogicalInsert;
 pub use logical_intersect::LogicalIntersect;
 pub use logical_join::LogicalJoin;
+pub(crate) use logical_join::respects_column_equality;
 pub use logical_kafka_scan::LogicalKafkaScan;
 pub use logical_limit::LogicalLimit;
 pub use logical_locality_provider::LogicalLocalityProvider;
@@ -1360,6 +1367,7 @@ macro_rules! for_all_plan_nodes {
             , { Batch, Sort }
             , { Batch, Exchange }
             , { Batch, Limit }
+            , { Batch, LimitDistinct }
             , { Batch, TopN }
             , { Batch, HopWindow }
             , { Batch, TableFunction }
@@ -1379,6 +1387,7 @@ macro_rules! for_all_plan_nodes {
             , { Batch, MySqlQuery }
             , { Batch, GetChannelDeltaStats }
             , { Batch, VectorSearch }
+            , { Batch, Spool }
             , { Stream, Project }
             , { Stream, Filter }
             , { Stream, TableScan }

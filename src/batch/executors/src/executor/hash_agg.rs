@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::hash::BuildHasher;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -46,6 +45,7 @@ use crate::monitor::BatchSpillMetrics;
 use crate::spill::spill_op::SpillBackend::Disk;
 use crate::spill::spill_op::{
     DEFAULT_SPILL_PARTITION_NUM, SPILL_AT_LEAST_MEMORY, SpillBackend, SpillBuildHasher, SpillOp,
+    SpillWriter, average_row_bytes, spill_partition_buffer_full, write_spill_chunk,
 };
 use crate::task::{ShutdownToken, TaskId};
 
@@ -171,7 +171,9 @@ impl BoxedExecutorBuilder for HashAggExecutorBuilder {
             source.task_id.clone(),
             identity.clone(),
             source.context().get_config().developer.chunk_size,
-            source.context().create_executor_mem_context(identity),
+            source
+                .context()
+                .create_spillable_executor_mem_context(identity),
             if source.context().get_config().enable_spill {
                 Some(Disk)
             } else {
@@ -305,9 +307,9 @@ impl<K: HashKey + Send + Sync> Executor for HashAggExecutor<K> {
 pub struct AggSpillManager {
     op: SpillOp,
     partition_num: usize,
-    agg_state_writers: Vec<opendal::Writer>,
+    agg_state_writers: Vec<SpillWriter>,
     agg_state_chunk_builder: Vec<DataChunkBuilder>,
-    input_writers: Vec<opendal::Writer>,
+    input_writers: Vec<SpillWriter>,
     input_chunk_builders: Vec<DataChunkBuilder>,
     spill_build_hasher: SpillBuildHasher,
     group_key_types: Vec<DataType>,
@@ -354,6 +356,7 @@ impl AggSpillManager {
     }
 
     async fn init_writers(&mut self) -> Result<()> {
+        self.op.reserve_files(self.partition_num * 2).await?;
         for i in 0..self.partition_num {
             let agg_state_partition_file_name = format!("agg-state-p{}", i);
             let w = self.op.writer_with(&agg_state_partition_file_name).await?;
@@ -394,6 +397,7 @@ impl AggSpillManager {
     }
 
     async fn write_input_chunk(&mut self, chunk: DataChunk, hash_codes: Vec<u64>) -> Result<()> {
+        let row_bytes = average_row_bytes(&chunk);
         let (columns, vis) = chunk.into_parts_v2();
         for partition in 0..self.partition_num {
             let new_vis = vis.clone()
@@ -412,6 +416,17 @@ impl AggSpillManager {
                     .inc_by((buf.len() + len_bytes.len()) as u64);
                 self.input_writers[partition].write(len_bytes).await?;
                 self.input_writers[partition].write(buf).await?;
+            }
+            let builder = &mut self.input_chunk_builders[partition];
+            if spill_partition_buffer_full(builder.buffered_count(), row_bytes, self.partition_num)
+                && let Some(output_chunk) = builder.consume_all()
+            {
+                write_spill_chunk(
+                    &mut self.input_writers[partition],
+                    output_chunk,
+                    &self.spill_metrics,
+                )
+                .await?;
             }
         }
         Ok(())
@@ -505,12 +520,18 @@ impl<K: HashKey + Send + Sync> HashAggExecutor<K> {
             self.mem_context.global_allocator(),
         );
 
-        if let Some(init_agg_state_executor) = self.init_agg_state_executor {
-            // `init_agg_state_executor` exists which means this is a sub `HashAggExecutor` used to consume spilling data.
-            // The spilled agg states by its parent executor need to be recovered first.
-            let mut init_agg_state_stream = init_agg_state_executor.execute();
+        // Memory of the agg states that the memory context refused to count: it must not be
+        // released from the context when the states are spilled.
+        let mut untracked_memory_usage = 0;
+
+        // `init_agg_state_executor` exists which means this is a sub `HashAggExecutor` used to consume spilling data.
+        // The spilled agg states by its parent executor need to be recovered first.
+        let mut init_agg_state_stream = self.init_agg_state_executor.map(|e| e.execute());
+        // Whether some spilled agg states are left in `init_agg_state_stream`.
+        let mut init_agg_state_remaining = false;
+        if let Some(init_agg_state_stream) = &mut init_agg_state_stream {
             #[for_await]
-            for chunk in &mut init_agg_state_stream {
+            for chunk in init_agg_state_stream {
                 let chunk = chunk?;
                 let group_key_indices = (0..self.group_key_columns.len()).collect_vec();
                 let keys = K::build_many(&group_key_indices, &chunk);
@@ -531,56 +552,71 @@ impl<K: HashKey + Send + Sync> HashAggExecutor<K> {
                     groups.try_insert(key, agg_states).unwrap();
                 }
 
-                if !self.mem_context.add(memory_usage_diff) && check_memory {
-                    warn!(
-                        "not enough memory to load one partition agg state after spill which is not a normal case, so keep going"
-                    );
+                if !self.mem_context.add(memory_usage_diff) {
+                    untracked_memory_usage += memory_usage_diff;
+                    if check_memory {
+                        if self.spill_backend.is_some() {
+                            // The agg states of this partition do not fit in memory: spill again
+                            // what is loaded, the states left in the stream and the input.
+                            need_to_spill = true;
+                            init_agg_state_remaining = true;
+                            break;
+                        }
+                        warn!(
+                            "not enough memory to load one partition agg state after spill which is not a normal case, so keep going"
+                        );
+                    }
                 }
             }
         }
 
         let mut input_stream = self.child.execute();
-        // consume all chunks to compute the agg result
-        #[for_await]
-        for chunk in &mut input_stream {
-            let chunk = StreamChunk::from(chunk?);
-            let keys = K::build_many(self.group_key_columns.as_slice(), &chunk);
-            let mut memory_usage_diff = 0;
-            for (row_id, key) in keys
-                .into_iter()
-                .enumerate()
-                .filter_by_bitmap(chunk.visibility())
-            {
-                let mut new_group = false;
-                let states = match groups.entry(key) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        new_group = true;
-                        let states = self
-                            .aggs
-                            .iter()
-                            .map(|agg| agg.create_state())
-                            .try_collect()?;
-                        entry.insert(states)
-                    }
-                };
+        // consume all chunks to compute the agg result, unless the agg states already do not fit
+        if !need_to_spill {
+            #[for_await]
+            for chunk in &mut input_stream {
+                let chunk = StreamChunk::from(chunk?);
+                let keys = K::build_many(self.group_key_columns.as_slice(), &chunk);
+                let mut memory_usage_diff = 0;
+                for (row_id, key) in keys
+                    .into_iter()
+                    .enumerate()
+                    .filter_by_bitmap(chunk.visibility())
+                {
+                    let mut new_group = false;
+                    let states = match groups.entry(key) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            new_group = true;
+                            let states = self
+                                .aggs
+                                .iter()
+                                .map(|agg| agg.create_state())
+                                .try_collect()?;
+                            entry.insert(states)
+                        }
+                    };
 
-                // TODO: currently not a vectorized implementation
-                for (agg, state) in self.aggs.iter().zip_eq_fast(states) {
-                    if !new_group {
-                        memory_usage_diff -= state.estimated_size() as i64;
+                    // TODO: currently not a vectorized implementation
+                    for (agg, state) in self.aggs.iter().zip_eq_fast(states) {
+                        if !new_group {
+                            memory_usage_diff -= state.estimated_size() as i64;
+                        }
+                        agg.update_range(state, &chunk, row_id..row_id + 1).await?;
+                        memory_usage_diff += state.estimated_size() as i64;
                     }
-                    agg.update_range(state, &chunk, row_id..row_id + 1).await?;
-                    memory_usage_diff += state.estimated_size() as i64;
                 }
-            }
-            // update memory usage
-            if !self.mem_context.add(memory_usage_diff) && check_memory {
-                if self.spill_backend.is_some() {
-                    need_to_spill = true;
-                    break;
-                } else {
-                    Err(BatchError::OutOfMemory(self.mem_context.mem_limit()))?;
+                // update memory usage
+                if !self.mem_context.add(memory_usage_diff) {
+                    untracked_memory_usage += memory_usage_diff;
+                    if check_memory {
+                        if self.spill_backend.is_some() {
+                            need_to_spill = true;
+                            break;
+                        } else {
+                            Err(BatchError::OutOfMemory(self.mem_context.mem_limit()))?;
+                        }
+                    }
                 }
             }
         }
@@ -602,7 +638,10 @@ impl<K: HashKey + Send + Sync> HashAggExecutor<K> {
                 &self.identity,
                 DEFAULT_SPILL_PARTITION_NUM,
                 self.group_key_types.clone(),
-                self.aggs.iter().map(|agg| agg.return_type()).collect(),
+                self.aggs
+                    .iter()
+                    .map(|agg| agg.encoded_state_type())
+                    .collect(),
                 child_schema.data_types(),
                 self.chunk_size,
                 self.spill_metrics.clone(),
@@ -615,19 +654,51 @@ impl<K: HashKey + Send + Sync> HashAggExecutor<K> {
                 let key_row = key.deserialize(&self.group_key_types)?;
                 let mut agg_datums = vec![];
                 for (agg, state) in self.aggs.iter().zip_eq_fast(states) {
-                    let encode_state = agg.encode_state(&state)?;
+                    // Every aggregate function and wrapper that a hash aggregation holds should
+                    // encode its state. Otherwise, the query fails as it would without spilling.
+                    let encode_state = agg.encode_state(&state).map_err(|error| {
+                        anyhow::Error::from(error).context(format!(
+                            "not enough memory to run this query, batch memory limit is {} bytes, \
+                             and the hash aggregation cannot spill its state to disk",
+                            self.mem_context.mem_limit()
+                        ))
+                    })?;
                     memory_usage_diff -= state.estimated_size() as i64;
                     agg_datums.push(encode_state);
                 }
                 let agg_state_row = OwnedRow::from_iter(agg_datums.into_iter());
-                let hash_code = agg_spill_manager.spill_build_hasher.hash_one(key);
+                // The partition must be the one that the input rows of this group are spilled to,
+                // so hash the group key values the same way as `get_hash_values` does below.
+                let hash_code = key_row.hash(agg_spill_manager.spill_build_hasher).value();
                 agg_spill_manager
                     .write_agg_state_row(key_row.chain(agg_state_row), hash_code)
                     .await?;
             }
 
-            // Release memory occupied by agg hash map.
-            self.mem_context.add(memory_usage_diff);
+            // Spill the agg states of the parent executor that were not loaded.
+            if init_agg_state_remaining
+                && let Some(init_agg_state_stream) = &mut init_agg_state_stream
+            {
+                let group_key_indices = (0..self.group_key_columns.len()).collect_vec();
+                #[for_await]
+                for chunk in init_agg_state_stream {
+                    let chunk: DataChunk = chunk?;
+                    let hash_codes = chunk
+                        .get_hash_values(&group_key_indices, agg_spill_manager.spill_build_hasher);
+                    for (row_id, hash_code) in hash_codes.into_iter().enumerate() {
+                        let (row, visible) = chunk.row_at(row_id);
+                        if visible {
+                            agg_spill_manager
+                                .write_agg_state_row(row, hash_code.value())
+                                .await?;
+                        }
+                    }
+                }
+            }
+
+            // Release memory occupied by agg hash map, except the part that was never counted.
+            self.mem_context
+                .add(memory_usage_diff + untracked_memory_usage);
 
             // Spill input chunks.
             #[for_await]
@@ -752,6 +823,7 @@ mod tests {
     use risingwave_common::metrics::LabelGuardedIntGauge;
     use risingwave_common::test_prelude::DataChunkTestExt;
     use risingwave_common::util::sort_util::{ColumnOrder, OrderType};
+    use risingwave_pb::common::PbColumnOrder;
     use risingwave_pb::data::PbDataType;
     use risingwave_pb::data::data_type::TypeName;
     use risingwave_pb::expr::agg_call::PbKind as PbAggKind;
@@ -1155,5 +1227,414 @@ mod tests {
 
         let expect_exec = create_order_by_executor(expect_exec);
         diff_executor_output(actual_exec, expect_exec).await;
+    }
+
+    /// An aggregate function with `ORDER BY` keeps rows in its state, which must be spilled too.
+    #[tokio::test]
+    async fn test_spill_hash_agg_with_order_by() {
+        let schema = Schema::new(vec![
+            Field::unnamed(DataType::Int32),
+            Field::unnamed(DataType::Int32),
+            Field::unnamed(DataType::Int32),
+        ]);
+        // The first chunk fills the hash table and triggers the spill, the second one is spilled
+        // as input.
+        let mut src_exec = MockExecutor::new(schema.clone());
+        src_exec.add(DataChunk::from_pretty(
+            "i i i
+             0 5 10
+             1 3 20
+             0 7 30
+             1 1 40",
+        ));
+        src_exec.add(DataChunk::from_pretty(
+            "i i i
+             0 6 50
+             1 9 60
+             2 4 70
+             0 2 80",
+        ));
+
+        let int32 = || PbDataType {
+            type_name: TypeName::Int32 as i32,
+            ..Default::default()
+        };
+        let agg_call = |kind: PbAggKind| AggCall {
+            kind: kind as i32,
+            args: vec![InputRef {
+                index: 2,
+                r#type: Some(int32()),
+            }],
+            return_type: Some(int32()),
+            distinct: false,
+            order_by: vec![PbColumnOrder {
+                column_index: 1,
+                order_type: Some(OrderType::ascending().to_protobuf()),
+            }],
+            filter: None,
+            direct_args: vec![],
+            udf: None,
+            scalar: None,
+        };
+
+        let agg_prost = HashAggNode {
+            group_key: vec![0],
+            agg_calls: vec![
+                agg_call(PbAggKind::FirstValue),
+                agg_call(PbAggKind::LastValue),
+            ],
+        };
+
+        let mem_context =
+            MemoryContext::new_with_mem_limit(None, LabelGuardedIntGauge::test_int_gauge::<4>(), 0);
+        let actual_exec = HashAggExecutorBuilder::deserialize(
+            &agg_prost,
+            Box::new(src_exec),
+            TaskId::default(),
+            "HashAggExecutor".to_owned(),
+            CHUNK_SIZE,
+            mem_context.clone(),
+            Some(SpillBackend::Memory),
+            BatchSpillMetrics::for_test(),
+            ShutdownToken::empty(),
+        )
+        .unwrap();
+
+        let actual_exec = create_order_by_executor(actual_exec);
+
+        let expect_exec = Box::new(MockExecutor::with_chunk(
+            DataChunk::from_pretty(
+                "i i  i
+                 0 80 30
+                 1 40 60
+                 2 70 70",
+            ),
+            schema,
+        ));
+
+        let expect_exec = create_order_by_executor(expect_exec);
+        diff_executor_output(actual_exec, expect_exec).await;
+    }
+
+    /// The agg states spilled to one partition do not fit in memory when the sub executor loads
+    /// them back: they must be spilled again instead of being kept in memory without being
+    /// counted.
+    #[tokio::test]
+    async fn test_spill_hash_agg_respill_when_loading_states() {
+        use risingwave_common::array::{Array, I64Array, Utf8Array};
+
+        // Large agg states, so that each spill partition exceeds `SPILL_AT_LEAST_MEMORY` and the
+        // sub executors check the memory.
+        const GROUPS: usize = 3000;
+        const VALUE_LEN: usize = 10 * 1024;
+        let chunk = |value: &str| {
+            let keys = I64Array::from_iter((0..GROUPS).map(|i| Some(i as i64)));
+            let value = value.repeat(VALUE_LEN);
+            let values = Utf8Array::from_iter(std::iter::repeat_n(value.as_str(), GROUPS));
+            DataChunk::new(vec![keys.into_ref(), values.into_ref()], GROUPS)
+        };
+        let schema = Schema::new(vec![
+            Field::unnamed(DataType::Int64),
+            Field::unnamed(DataType::Varchar),
+        ]);
+        // The first chunk fills the hash table and triggers the spill of the agg states, the
+        // second one is spilled as input.
+        let mut src_exec = MockExecutor::new(schema);
+        src_exec.add(chunk("a"));
+        src_exec.add(chunk("b"));
+
+        let varchar = || PbDataType {
+            type_name: TypeName::Varchar as i32,
+            ..Default::default()
+        };
+        let agg_call = AggCall {
+            kind: PbAggKind::Max as i32,
+            args: vec![InputRef {
+                index: 1,
+                r#type: Some(varchar()),
+            }],
+            return_type: Some(varchar()),
+            distinct: false,
+            order_by: vec![],
+            filter: None,
+            direct_args: vec![],
+            udf: None,
+            scalar: None,
+        };
+        let agg_prost = HashAggNode {
+            group_key: vec![0],
+            agg_calls: vec![agg_call],
+        };
+
+        let mem_context = MemoryContext::new_with_mem_limit(
+            None,
+            LabelGuardedIntGauge::test_int_gauge::<4>(),
+            // Less than the agg states of one spill partition (about 1.5 MB).
+            SPILL_AT_LEAST_MEMORY,
+        );
+        let spill_metrics = BatchSpillMetrics::for_test();
+        let actual_exec = HashAggExecutorBuilder::deserialize(
+            &agg_prost,
+            Box::new(src_exec),
+            TaskId::default(),
+            "HashAggExecutor".to_owned(),
+            CHUNK_SIZE,
+            mem_context.clone(),
+            Some(SpillBackend::Memory),
+            spill_metrics.clone(),
+            ShutdownToken::empty(),
+        )
+        .unwrap();
+
+        let mut groups = std::collections::HashSet::new();
+        #[for_await]
+        for chunk in actual_exec.execute() {
+            let chunk = chunk.unwrap();
+            for row in chunk.rows() {
+                let key = row.datum_at(0).unwrap().into_int64();
+                let max = row.datum_at(1).unwrap().into_utf8();
+                assert!(max.len() == VALUE_LEN && max.starts_with('b'));
+                assert!(groups.insert(key), "a group came out twice");
+            }
+        }
+        assert_eq!(groups.len(), GROUPS);
+        // The values are written once (the first chunk as agg states, the second one as input),
+        // then again when the agg states of each partition are spilled a second time.
+        let spilled_once = (2 * GROUPS * VALUE_LEN) as u64;
+        let spilled = spill_metrics.batch_spill_write_bytes.get();
+        assert!(spilled > spilled_once * 3 / 2, "spilled {spilled} bytes");
+    }
+
+    /// The spilled state of a group and its input rows that arrive after the spill must be
+    /// merged into a single group.
+    #[tokio::test]
+    async fn test_spill_hash_agg_with_remaining_input() {
+        let int32 = || PbDataType {
+            type_name: TypeName::Int32 as i32,
+            ..Default::default()
+        };
+        let mut src_exec = MockExecutor::new(Schema::new(vec![
+            Field::unnamed(DataType::Int32),
+            Field::unnamed(DataType::Int32),
+        ]));
+        // The first chunk fills the hash table and triggers the spill, the second one is spilled
+        // as input.
+        src_exec.add(DataChunk::from_pretty(
+            "i i
+             0 10
+             1 20
+             0 30
+             1 40",
+        ));
+        src_exec.add(DataChunk::from_pretty(
+            "i i
+             0 50
+             1 60
+             2 70
+             0 80",
+        ));
+
+        let agg_call = AggCall {
+            kind: PbAggKind::Sum as i32,
+            args: vec![InputRef {
+                index: 1,
+                r#type: Some(int32()),
+            }],
+            return_type: Some(PbDataType {
+                type_name: TypeName::Int64 as i32,
+                ..Default::default()
+            }),
+            distinct: false,
+            order_by: vec![],
+            filter: None,
+            direct_args: vec![],
+            udf: None,
+            scalar: None,
+        };
+
+        let agg_prost = HashAggNode {
+            group_key: vec![0],
+            agg_calls: vec![agg_call],
+        };
+
+        let mem_context =
+            MemoryContext::new_with_mem_limit(None, LabelGuardedIntGauge::test_int_gauge::<4>(), 0);
+        let actual_exec = HashAggExecutorBuilder::deserialize(
+            &agg_prost,
+            Box::new(src_exec),
+            TaskId::default(),
+            "HashAggExecutor".to_owned(),
+            CHUNK_SIZE,
+            mem_context.clone(),
+            Some(SpillBackend::Memory),
+            BatchSpillMetrics::for_test(),
+            ShutdownToken::empty(),
+        )
+        .unwrap();
+
+        let actual_exec = create_order_by_executor(actual_exec);
+
+        let expect_exec = Box::new(MockExecutor::with_chunk(
+            DataChunk::from_pretty(
+                "i I
+                 0 170
+                 1 120
+                 2 70",
+            ),
+            Schema::new(vec![
+                Field::unnamed(DataType::Int32),
+                Field::unnamed(DataType::Int64),
+            ]),
+        ));
+
+        let expect_exec = create_order_by_executor(expect_exec);
+        diff_executor_output(actual_exec, expect_exec).await;
+    }
+
+    /// Runs a hash aggregation grouped by the first column, with every state spilled to memory
+    /// or without spilling, and returns its output rows ordered by group key.
+    async fn run_hash_agg(
+        aggs: Vec<BoxedAggregateFunction>,
+        input: &[DataChunk],
+        input_schema: &Schema,
+        spill: bool,
+    ) -> Vec<OwnedRow> {
+        let mut src_exec = MockExecutor::new(input_schema.clone());
+        for chunk in input {
+            src_exec.add(chunk.clone());
+        }
+        let group_key_types = vec![input_schema.fields[0].data_type.clone()];
+        let fields = (group_key_types.iter().cloned())
+            .chain(aggs.iter().map(|agg| agg.return_type()))
+            .map(Field::unnamed)
+            .collect();
+        // The metrics are global: check that this run writes to the spill files.
+        let spill_metrics = BatchSpillMetrics::for_test();
+        let spilled_before = spill_metrics.batch_spill_write_bytes.get();
+        let builder = HashAggExecutorBuilder {
+            aggs,
+            group_key_columns: vec![0],
+            group_key_types,
+            child: Box::new(src_exec),
+            schema: Schema { fields },
+            task_id: TaskId::default(),
+            identity: "HashAggExecutor".to_owned(),
+            chunk_size: CHUNK_SIZE,
+            mem_context: MemoryContext::new_with_mem_limit(
+                None,
+                LabelGuardedIntGauge::test_int_gauge::<4>(),
+                if spill { 0 } else { u64::MAX },
+            ),
+            spill_backend: spill.then_some(SpillBackend::Memory),
+            spill_metrics: spill_metrics.clone(),
+            shutdown_rx: ShutdownToken::empty(),
+        };
+        let mut rows = vec![];
+        #[for_await]
+        for chunk in builder.dispatch().execute() {
+            rows.extend(chunk.unwrap().rows().map(|row| row.to_owned_row()));
+        }
+        rows.sort_by_key(|row| row.datum_at(0).map(|key| key.into_int32()));
+        if spill {
+            assert!(spill_metrics.batch_spill_write_bytes.get() > spilled_before);
+        }
+        rows
+    }
+
+    /// Every kind of aggregate function and wrapper that a batch hash aggregation may hold gives
+    /// the same result when its states are spilled to disk. A wrapper that did not forward the
+    /// encoding to the function it wraps failed with "cannot encode state".
+    #[tokio::test]
+    async fn test_spill_hash_agg_each_kind() {
+        use risingwave_common::types::ScalarImpl;
+        use risingwave_expr::aggregate::AggCall;
+        use risingwave_expr::expr::{LiteralExpression, build_from_pretty};
+
+        let input_schema = Schema::new(vec![
+            Field::unnamed(DataType::Int32),
+            Field::unnamed(DataType::Int32),
+            Field::unnamed(DataType::Int32),
+            Field::unnamed(DataType::Varchar),
+            Field::unnamed(DataType::Float64),
+        ]);
+        // The first chunk fills the hash table and triggers the spill, so that its states are
+        // decoded then updated with the rows of the second one.
+        let input = [
+            DataChunk::from_pretty(
+                "i i i T F
+                 0 5 3 a 1.5
+                 1 3 1 b 2.5
+                 0 . 2 c .
+                 1 3 4 b 0.5
+                 2 7 0 d 3.0",
+            ),
+            DataChunk::from_pretty(
+                "i i i T F
+                 0 5 6 e 4.0
+                 1 9 5 b 1.0
+                 2 . 9 f .
+                 3 1 1 g 2.0
+                 0 8 7 h 0.25",
+            ),
+        ];
+        let direct_args = |args: &[f64]| {
+            (args.iter())
+                .map(|v| {
+                    LiteralExpression::new(
+                        DataType::Float64,
+                        Some(ScalarImpl::Float64((*v).into())),
+                    )
+                })
+                .collect()
+        };
+        let filter = || build_from_pretty("(greater_than:boolean $1:int4 4:int4)");
+        let calls = [
+            AggCall::from_pretty("(count:int8 $1:int4)"),
+            AggCall::from_pretty("(sum:int8 $1:int4)"),
+            AggCall::from_pretty("(max:varchar $3:varchar)"),
+            AggCall::from_pretty("(bit_xor:int4 $1:int4)"),
+            AggCall::from_pretty("(internal_last_seen_value:int4 $1:int4)"),
+            AggCall::from_pretty("(string_agg:varchar $3:varchar $3:varchar)"),
+            AggCall::from_pretty("(array_agg:int4[] $1:int4)"),
+            AggCall::from_pretty("(jsonb_agg:jsonb $1:int4)"),
+            AggCall::from_pretty("(jsonb_object_agg:jsonb $3:varchar $1:int4)"),
+            AggCall::from_pretty("(first_value:int4 $1:int4)"),
+            AggCall::from_pretty("(approx_count_distinct:int8 $1:int4)"),
+            AggCall {
+                direct_args: direct_args(&[0.5, 0.01]),
+                ..AggCall::from_pretty("(approx_percentile:float8 $4:float8)")
+            },
+            // Ordered aggregates.
+            AggCall::from_pretty("(last_value:int4 $1:int4 orderby $2:asc)"),
+            AggCall::from_pretty("(array_agg:int4[] $1:int4 orderby $2:desc)"),
+            AggCall::from_pretty("(mode:int4 $1:int4 orderby $1:asc)"),
+            AggCall {
+                direct_args: direct_args(&[0.5]),
+                ..AggCall::from_pretty("(percentile_cont:float8 $4:float8 orderby $4:asc)")
+            },
+            AggCall {
+                direct_args: direct_args(&[0.5]),
+                ..AggCall::from_pretty("(percentile_disc:int4 $1:int4 orderby $1:asc)")
+            },
+            // `DISTINCT`, alone and under `ORDER BY`.
+            AggCall::from_pretty("(count:int8 $1:int4 distinct)"),
+            AggCall::from_pretty("(sum:int8 $1:int4 distinct)"),
+            AggCall::from_pretty("(array_agg:int4[] $1:int4 distinct)"),
+            AggCall::from_pretty("(approx_count_distinct:int8 $3:varchar distinct)"),
+            AggCall::from_pretty(
+                "(string_agg:varchar $3:varchar $3:varchar distinct orderby $3:asc)",
+            ),
+            // `FILTER`, over the other wrappers.
+            AggCall::from_pretty("(approx_count_distinct:int8 $1:int4)").with_filter(filter()),
+            AggCall::from_pretty("(count:int8 $1:int4 distinct)").with_filter(filter()),
+            AggCall::from_pretty("(last_value:int4 $1:int4 orderby $2:asc)").with_filter(filter()),
+        ];
+        for call in calls {
+            let name = format!("{call:?}");
+            let build = || vec![build_agg(&call).unwrap()];
+            let expected = run_hash_agg(build(), &input, &input_schema, false).await;
+            let actual = run_hash_agg(build(), &input, &input_schema, true).await;
+            assert_eq!(actual, expected, "{name}");
+        }
     }
 }

@@ -1,0 +1,220 @@
+# A streaming `sum` returns NULL, like the batch query, once all the non-NULL inputs of a group
+# are retracted while the group keeps rows whose input is NULL: for every input type, when the
+# NULLs come from a left join whose matching rows are deleted, and for an aggregation per row over
+# the elements of an array joined back on the key. Complements `null_after_retraction.slt`.
+
+statement ok
+SET RW_IMPLICIT_FLUSH TO true;
+
+# Every input type of `sum`.
+
+statement ok
+create table snr_t (k int, i2 smallint, i4 int, i8 bigint, d decimal, f4 real, f8 double precision, iv interval);
+
+statement ok
+insert into snr_t values
+  (1, 5, 5, 5, 5.5, 2.5, 2.5, interval '5 seconds'),
+  (1, null, null, null, null, null, null, null),
+  (2, 7, 7, 7, 7.5, 1.5, 1.5, interval '7 seconds');
+
+statement ok
+create materialized view snr_types as
+select k, sum(i2) as s2, sum(i4) as s4, sum(i8) as s8, sum(d) as sd, sum(f4) as sf4, sum(f8) as sf8,
+  sum(iv) as siv, count(*) as c
+from snr_t group by k;
+
+statement ok
+create materialized view snr_total as
+select sum(i4) as s4, sum(d) as sd, sum(f8) as sf8, count(*) as c from snr_t where k = 1;
+
+statement ok
+delete from snr_t where i4 = 5;
+
+query IIIRRRTI
+select * from snr_types order by k;
+----
+1 NULL NULL NULL NULL NULL NULL NULL 1
+2 7 7 7 7.5 1.5 1.5 00:00:07 1
+
+query IIIRRRTI
+select k, sum(i2), sum(i4), sum(i8), sum(d), sum(f4), sum(f8), sum(iv), count(*) from snr_t group by k order by k;
+----
+1 NULL NULL NULL NULL NULL NULL NULL 1
+2 7 7 7 7.5 1.5 1.5 00:00:07 1
+
+query IRRI
+select * from snr_total;
+----
+NULL NULL NULL 1
+
+# An update to NULL retracts the last non-NULL input of the group.
+statement ok
+update snr_t set i4 = null, f8 = null where k = 2;
+
+query IIIRRRTI
+select * from snr_types order by k;
+----
+1 NULL NULL NULL NULL NULL NULL NULL 1
+2 7 NULL 7 7.5 1.5 NULL 00:00:07 1
+
+# A non-NULL input comes back.
+statement ok
+insert into snr_t values (1, 3, 3, 3, 3.5, 0.5, 0.5, interval '3 seconds');
+
+query IIIRRRTI
+select * from snr_types order by k;
+----
+1 3 3 3 3.5 0.5 0.5 00:00:03 2
+2 7 NULL 7 7.5 1.5 NULL 00:00:07 1
+
+query IRRI
+select * from snr_total;
+----
+3 3.5 0.5 2
+
+statement ok
+drop materialized view snr_total;
+
+statement ok
+drop materialized view snr_types;
+
+statement ok
+drop table snr_t;
+
+# The NULL inputs come from a left join whose matching rows are deleted.
+
+statement ok
+create table snr_p (id int primary key, g int, ref int);
+
+statement ok
+create table snr_r (id int primary key, v bigint);
+
+statement ok
+insert into snr_p values (1, 1, 10), (2, 1, 11), (3, 2, 20);
+
+statement ok
+insert into snr_r values (10, 4), (11, 6), (20, 8);
+
+statement ok
+create materialized view snr_join as
+select p.g, sum(r.v) as s, count(r.v) as cv, count(*) as c
+from snr_p p left join snr_r r on r.id = p.ref group by p.g;
+
+query IRII
+select * from snr_join order by g;
+----
+1 10 2 2
+2 8 1 1
+
+statement ok
+delete from snr_r;
+
+query IRII
+select * from snr_join order by g;
+----
+1 NULL 0 2
+2 NULL 0 1
+
+query IRII
+select p.g, sum(r.v), count(r.v), count(*) from snr_p p left join snr_r r on r.id = p.ref group by p.g order by p.g;
+----
+1 NULL 0 2
+2 NULL 0 1
+
+statement ok
+insert into snr_r values (11, 6);
+
+query IRII
+select * from snr_join order by g;
+----
+1 6 1 2
+2 NULL 0 1
+
+statement ok
+drop materialized view snr_join;
+
+statement ok
+drop table snr_r;
+
+statement ok
+drop table snr_p;
+
+# An aggregation per row over the elements of an array, joined back on the key.
+
+statement ok
+create table snr_arr (id int primary key, arr int[]);
+
+statement ok
+create table snr_items (id int primary key, v int);
+
+statement ok
+insert into snr_arr values (1, array[1, 2]), (2, array[3]), (3, array[]::int[]);
+
+statement ok
+insert into snr_items values (1, 10), (2, 20), (3, 30);
+
+statement ok
+create materialized view snr_per_row as
+with per_row as (
+  select a.id, sum(i.v) as s, count(i.id) as c
+  from snr_arr a cross join unnest(a.arr) as e(x) left join snr_items i on i.id = e.x
+  group by a.id)
+select a.id, per_row.s, per_row.c from snr_arr a left join per_row on per_row.id = a.id;
+
+query III
+select * from snr_per_row order by id;
+----
+1 30 2
+2 30 1
+3 NULL NULL
+
+statement ok
+delete from snr_items where id in (1, 2);
+
+query III
+select * from snr_per_row order by id;
+----
+1 NULL 0
+2 30 1
+3 NULL NULL
+
+query III
+with per_row as (
+  select a.id, sum(i.v) as s, count(i.id) as c
+  from snr_arr a cross join unnest(a.arr) as e(x) left join snr_items i on i.id = e.x
+  group by a.id)
+select a.id, per_row.s, per_row.c from snr_arr a left join per_row on per_row.id = a.id order by a.id;
+----
+1 NULL 0
+2 30 1
+3 NULL NULL
+
+statement ok
+update snr_arr set arr = array[3] where id = 1;
+
+query III
+select * from snr_per_row order by id;
+----
+1 30 1
+2 30 1
+3 NULL NULL
+
+# The new element has no item.
+statement ok
+update snr_arr set arr = array[2] where id = 1;
+
+query III
+select * from snr_per_row order by id;
+----
+1 NULL 0
+2 30 1
+3 NULL NULL
+
+statement ok
+drop materialized view snr_per_row;
+
+statement ok
+drop table snr_items;
+
+statement ok
+drop table snr_arr;

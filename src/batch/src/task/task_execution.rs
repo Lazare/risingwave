@@ -40,7 +40,11 @@ use crate::executor::{BoxedExecutor, ExecutorBuilder};
 use crate::rpc::service::exchange::ExchangeWriter;
 use crate::rpc::service::task_service::TaskInfoResponseResult;
 use crate::task::BatchTaskContext;
-use crate::task::channel::{ChanReceiverImpl, ChanSenderImpl, create_output_channel};
+use crate::task::channel::{
+    ChanReceiverImpl, ChanSenderImpl, OutputOptions, create_output_channel,
+};
+use crate::task::output_buffer::OutputBuffer;
+use crate::task::query_memory::AdmissionGuard;
 
 // Now we will only at most have 2 status for each status channel. Running -> Failed or Finished.
 pub const TASK_STATUS_BUFFER_SIZE: usize = 2;
@@ -140,6 +144,8 @@ impl TaskOutputId {
 
 pub struct TaskOutput {
     receiver: ChanReceiverImpl,
+    /// Counts the serialized chunks that wait for a remote consumer.
+    buffer: OutputBuffer,
     output_id: TaskOutputId,
     failure: Arc<Mutex<Option<Arc<BatchError>>>>,
 }
@@ -176,11 +182,16 @@ impl TaskOutput {
                         self.output_id,
                         chunk.cardinality()
                     );
+                    // The serialized chunk is counted, and keeps the hold of the chunk on the
+                    // bound of the buffer, until it leaves the stream.
+                    let held = chunk.held().and(self.buffer.count(chunk.kept_bytes()));
                     let pb = chunk.to_protobuf().await;
+                    drop(chunk);
                     let resp = GetDataResponse {
                         record_batch: Some(pb),
+                        cardinalities: vec![],
                     };
-                    writer.write(Ok(resp)).await?;
+                    writer.write_held(Ok(resp), held).await?;
                 }
                 // Reached EOF
                 Ok(None) => {
@@ -311,6 +322,8 @@ pub struct BatchTaskExecution {
 
     /// Sender for sending chunks between different executors.
     sender: ChanSenderImpl,
+    /// Counts the chunks that the task sends while they wait for their consumers.
+    output_buffer: OutputBuffer,
 
     /// Context for task execution
     context: Arc<dyn BatchTaskContext>,
@@ -324,6 +337,11 @@ pub struct BatchTaskExecution {
     shutdown_tx: ShutdownSender,
     shutdown_rx: ShutdownToken,
     heartbeat_join_handle: Mutex<Option<JoinHandle<()>>>,
+
+    /// The memory reservation of the query of the task on this node. Held while the task runs, and
+    /// given back as soon as the task is cancelled or aborted, even when its execution has not
+    /// ended yet (for example while it waits to send to a consumer that is gone).
+    admission: Mutex<Option<AdmissionGuard>>,
 
     /// Registry for await-tree. The task will be registered as a root when spawned,
     /// so that it shows up in the await-tree dump.
@@ -340,10 +358,21 @@ impl BatchTaskExecution {
     ) -> Result<Self> {
         let task_id = TaskId::from(prost_tid);
 
-        let (sender, receivers) = create_output_channel(
-            plan.get_exchange_info()?,
-            context.get_config().developer.output_channel_size,
-        )?;
+        // The chunks that wait in the output channels are counted in the memory of the query.
+        let settings = context.exchange_settings();
+        let config = context.get_config();
+        let output_options = OutputOptions {
+            channel_size: config.developer.output_channel_size,
+            buffer: OutputBuffer::new(
+                context.create_executor_mem_context("task output"),
+                settings.buffer_limit_bytes,
+            ),
+            compact_shuffle_chunk_size: settings
+                .compact_shuffle
+                .then_some(config.developer.chunk_size),
+        };
+        let output_buffer = output_options.buffer.clone();
+        let (sender, receivers) = create_output_channel(plan.get_exchange_info()?, output_options)?;
 
         let mut rts = Vec::new();
         rts.extend(receivers.into_iter().map(Some));
@@ -358,9 +387,11 @@ impl BatchTaskExecution {
             context,
             runtime,
             sender,
+            output_buffer,
             shutdown_tx,
             shutdown_rx,
             heartbeat_join_handle: Mutex::new(None),
+            admission: Mutex::new(None),
             await_tree_reg,
         })
     }
@@ -388,6 +419,22 @@ impl BatchTaskExecution {
             serde_json::to_string_pretty(self.plan.get_root()?).unwrap()
         );
 
+        // Wait for the memory that the query reserves on this node, unless the task is cancelled
+        // in the meantime.
+        // The reservation is held until the execution of the task ends.
+        let admission_guard = match self.context.query_memory() {
+            Some(query_memory) => {
+                let mut shutdown_rx = self.shutdown_rx.clone();
+                tokio::select! {
+                    guard = query_memory.admit() => Some(guard),
+                    _ = shutdown_rx.cancelled() => {
+                        bail!("task {:?} cancelled while waiting for memory", self.task_id);
+                    }
+                }
+            }
+            None => None,
+        };
+
         let exec = expr_context_scope(
             expr_context.clone(),
             ExecutorBuilder::new(
@@ -411,8 +458,11 @@ impl BatchTaskExecution {
             .await?;
 
         // Clone `self` to make compiler happy because of the move block.
+        // The reservation now belongs to the task: `cancel` and `abort` give it back.
+        *self.admission.lock() = admission_guard;
         let t_1 = self.clone();
         let this = self.clone();
+        let releaser = self.clone();
         async fn notify_panic(
             this: &BatchTaskExecution,
             state_tx: Option<&mut StateReporter>,
@@ -436,6 +486,9 @@ impl BatchTaskExecution {
         }
         // Spawn task for real execution.
         let fut = async move {
+            // At the end of the execution, only the memory reservation is given back: the outputs
+            // stay until their consumers take them, which may be after the task has ended.
+            let _release = scopeguard::guard(releaser, |task| task.release_admission());
             trace!("Executing plan [{:?}]", task_id);
             let sender = sender;
             let mut state_tx_1 = state_tx.clone();
@@ -493,11 +546,24 @@ impl BatchTaskExecution {
         self.change_state(task_status);
         // Notify frontend the task status.
         if let Some(reporter) = state_tx {
+            // Cardinality feedback: the final status carries the rows counted by the task.
+            let cardinalities = match task_status {
+                TaskStatus::Finished
+                | TaskStatus::Failed
+                | TaskStatus::Aborted
+                | TaskStatus::Cancelled => self
+                    .context
+                    .cardinality_counters()
+                    .map(|counters| counters.to_protobuf())
+                    .unwrap_or_default(),
+                _ => vec![],
+            };
             reporter
                 .send(TaskInfoResponse {
                     task_id: Some(self.task_id.to_prost()),
                     task_status: task_status.into(),
                     error_message: err_str.unwrap_or("".to_owned()),
+                    cardinalities,
                 })
                 .await
         } else {
@@ -527,6 +593,10 @@ impl BatchTaskExecution {
         let mut data_chunk_stream = root.execute();
         let mut state;
         let mut error = None;
+        // `batch_scan_release_prefetch_after_ms`: the table scans of the task, held back while its
+        // consumers do not read its output. Registered when the executors were built.
+        let scan_reads = self.context.scan_reads();
+        let release_after = scan_reads.as_ref().and_then(|reads| reads.release_delay());
 
         let mut shutdown_rx = self.shutdown_rx.clone();
         loop {
@@ -552,7 +622,41 @@ impl BatchTaskExecution {
                 data_chunk = data_chunk_stream.next()=> {
                     match data_chunk {
                         Some(Ok(data_chunk)) => {
-                            if let Err(e) = sender.send(data_chunk).await {
+                            // A consumer may stop reading without closing the channel: the send
+                            // must not outlive the cancellation of the task.
+                            let mut send = std::pin::pin!(sender.send(data_chunk));
+                            let mut held_back = false;
+                            let sent = loop {
+                                select! {
+                                    biased;
+                                    _ = shutdown_rx.cancelled() => break None,
+                                    sent = &mut send => break Some(sent),
+                                    // The consumers do not read: the scans drop their
+                                    // prefetched blocks until the output moves again.
+                                    _ = tokio::time::sleep(release_after.unwrap_or_default()),
+                                        if release_after.is_some() && !held_back =>
+                                    {
+                                        if let Some(reads) = &scan_reads {
+                                            reads.hold_back();
+                                        }
+                                        held_back = true;
+                                    }
+                                }
+                            };
+                            if held_back && let Some(reads) = &scan_reads {
+                                reads.resume();
+                            }
+                            let Some(sent) = sent else {
+                                state = match self.shutdown_rx.message() {
+                                    ShutdownMsg::Abort(e) => {
+                                        error = Some(BatchError::Aborted(e));
+                                        TaskStatus::Aborted
+                                    }
+                                    _ => TaskStatus::Cancelled,
+                                };
+                                break;
+                            };
+                            if let Err(e) = sent {
                                 match e {
                                     BatchError::SenderError => {
                                         // This is possible since when we have limit executor in parent
@@ -603,7 +707,12 @@ impl BatchTaskExecution {
         let error = error.map(Arc::new);
         self.failure.lock().clone_from(&error);
         let err_str = error.as_ref().map(|e| e.to_report_string());
-        if let Err(e) = sender.close(error).await {
+        let closed = select! {
+            biased;
+            _ = shutdown_rx.cancelled() => Ok(()),
+            closed = sender.close(error) => closed,
+        };
+        if let Err(e) = closed {
             match e {
                 SenderError => {
                     // This is possible since when we have limit executor in parent
@@ -639,12 +748,29 @@ impl BatchTaskExecution {
         } else {
             debug!("The task has already died before this request.")
         }
+        self.release_resources();
     }
 
     pub fn cancel(&self) {
         if !self.shutdown_tx.cancel() {
             debug!("The task has already died before this request.");
         }
+        self.release_resources();
+    }
+
+    /// Gives back the memory reservation of the query.
+    fn release_admission(&self) {
+        let admission = self.admission.lock().take();
+        drop(admission);
+    }
+
+    /// On cancellation: gives back the memory reservation of the query, and drops the outputs
+    /// that no consumer took: a send to one of them, which would wait forever, then fails and the
+    /// execution ends. Never at the normal end of a task: a consumer may take its output later.
+    fn release_resources(&self) {
+        self.release_admission();
+        let receivers: Vec<_> = self.receivers.lock().iter_mut().map(Option::take).collect();
+        drop(receivers);
     }
 
     pub fn get_task_output(&self, output_id: &PbTaskOutputId) -> Result<TaskOutput> {
@@ -660,6 +786,7 @@ impl BatchTaskExecution {
             })?;
         let task_output = TaskOutput {
             receiver,
+            buffer: self.output_buffer.clone(),
             output_id: output_id.try_into()?,
             failure: self.failure.clone(),
         };

@@ -921,9 +921,31 @@ impl FunctionAttr {
             quote! { *state0.as_datum_mut() = state.map(|s| s.into()); }
         };
         let create_state = if custom_state.is_some() {
+            // A custom state is encoded with its `AggStateEncoding` implementation.
             quote! {
                 fn create_state(&self) -> Result<AggregateState> {
                     Ok(AggregateState::Any(Box::<#state_type>::default()))
+                }
+
+                fn encode_state(&self, state: &AggregateState) -> Result<Datum> {
+                    risingwave_expr::aggregate::AggStateEncoding::encode(
+                        state.downcast_ref::<#state_type>(),
+                        &self.context,
+                    )
+                }
+
+                fn decode_state(&self, datum: Datum) -> Result<AggregateState> {
+                    let state = <#state_type as risingwave_expr::aggregate::AggStateEncoding>::decode(
+                        datum,
+                        &self.context,
+                    )?;
+                    Ok(AggregateState::Any(Box::new(state)))
+                }
+
+                fn encoded_state_type(&self) -> DataType {
+                    <#state_type as risingwave_expr::aggregate::AggStateEncoding>::encoded_type(
+                        &self.context,
+                    )
                 }
             }
         } else if let Some(state) = &self.init_state {

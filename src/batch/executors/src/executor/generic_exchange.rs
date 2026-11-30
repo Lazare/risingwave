@@ -89,6 +89,11 @@ impl CreateSource for DefaultCreateSource {
 
         if context.is_local_addr(&peer_addr) && prost_source.local_execute_plan.is_none() {
             trace!("Exchange locally [{:?}]", task_output_id);
+            // The producer of a deferred stage may be created after its consumer
+            // (`batch_phased_stages`); any other missing producer fails at once.
+            if prost_source.wait_for_producer {
+                context.wait_for_local_task(&task_id).await;
+            }
 
             Ok(ExchangeSourceImpl::Local(LocalExchangeSource::create(
                 task_output_id.try_into()?,
@@ -123,14 +128,23 @@ impl CreateSource for DefaultCreateSource {
                 }
             };
 
+            // Cardinality feedback: the plan executed remotely in the local execution mode
+            // reports its counts at the end of its output.
+            let cardinality_counters = if prost_source.local_execute_plan.is_some() {
+                context.cardinality_counters()
+            } else {
+                None
+            };
             Ok(ExchangeSourceImpl::Grpc(
-                GrpcExchangeSource::create(
+                GrpcExchangeSource::create_with_cardinality_counters(
                     self.client_pool
                         .get_by_addr(peer_addr.clone())
                         .await
                         .inspect_err(|_| mask_failed_serving_worker())?,
                     task_output_id.clone(),
                     prost_source.local_execute_plan.clone(),
+                    cardinality_counters,
+                    prost_source.wait_for_producer,
                 )
                 .await
                 .inspect_err(|e| {

@@ -21,16 +21,19 @@ use risingwave_pb::batch_plan::exchange_info::BroadcastInfo;
 use risingwave_pb::batch_plan::*;
 use tokio::sync::mpsc;
 
-use crate::error::BatchError::{Internal, SenderError};
+use crate::error::BatchError::Internal;
 use crate::error::{BatchError, Result as BatchResult, SharedResult};
 use crate::task::channel::{ChanReceiver, ChanReceiverImpl, ChanSender, ChanSenderImpl};
 use crate::task::data_chunk_in_channel::DataChunkInChannel;
+use crate::task::hash_shuffle_channel::{all_outputs_closed, send_end};
+use crate::task::output_buffer::OutputBuffer;
 
 /// `BroadcastSender` sends the same chunk to a number of `BroadcastReceiver`s.
 #[derive(Clone)]
 pub struct BroadcastSender {
     senders: Vec<mpsc::Sender<SharedResult<Option<DataChunkInChannel>>>>,
     broadcast_info: BroadcastInfo,
+    buffer: OutputBuffer,
 }
 
 impl Debug for BroadcastSender {
@@ -43,26 +46,20 @@ impl Debug for BroadcastSender {
 
 impl ChanSender for BroadcastSender {
     async fn send(&mut self, chunk: DataChunk) -> BatchResult<()> {
-        let broadcast_data_chunk = DataChunkInChannel::new(chunk);
+        // Counted once: the copies share the columns of the chunk.
+        let (chunk, held) = self.buffer.hold(chunk).await;
+        let broadcast_data_chunk = DataChunkInChannel::new(chunk, held);
+        // An output whose consumer stopped reading is skipped (see `all_outputs_closed`).
         for sender in &self.senders {
-            sender
-                .send(Ok(Some(broadcast_data_chunk.clone())))
-                .await
-                .map_err(|_| SenderError)?
+            if !sender.is_closed() {
+                let _ = sender.send(Ok(Some(broadcast_data_chunk.clone()))).await;
+            }
         }
-
-        Ok(())
+        all_outputs_closed(&self.senders)
     }
 
     async fn close(self, error: Option<Arc<BatchError>>) -> BatchResult<()> {
-        for sender in self.senders {
-            sender
-                .send(error.clone().map(Err).unwrap_or(Ok(None)))
-                .await
-                .map_err(|_| SenderError)?
-        }
-
-        Ok(())
+        send_end(self.senders, error).await
     }
 }
 
@@ -84,6 +81,7 @@ impl ChanReceiver for BroadcastReceiver {
 pub fn new_broadcast_channel(
     shuffle: &ExchangeInfo,
     output_channel_size: usize,
+    buffer: OutputBuffer,
 ) -> (ChanSenderImpl, Vec<ChanReceiverImpl>) {
     let broadcast_info = match shuffle.distribution {
         Some(exchange_info::Distribution::BroadcastInfo(ref v)) => *v,
@@ -101,6 +99,7 @@ pub fn new_broadcast_channel(
     let channel_sender = ChanSenderImpl::Broadcast(BroadcastSender {
         senders,
         broadcast_info,
+        buffer,
     });
     let channel_receivers = receivers
         .into_iter()

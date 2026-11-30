@@ -50,6 +50,7 @@ use crate::task::{
     PartialGraphId, StreamActorManager, StreamEnvironment, UpDownActorIds,
 };
 pub mod managed_state;
+mod stall_warning;
 #[cfg(test)]
 mod tests;
 
@@ -60,8 +61,8 @@ use risingwave_pb::stream_service::streaming_control_stream_request::{
     InitRequest, Request, ResetPartialGraphsRequest,
 };
 use risingwave_pb::stream_service::streaming_control_stream_response::{
-    InitResponse, ReportPartialGraphFailureResponse, ResetPartialGraphResponse, Response,
-    ShutdownResponse,
+    InitResponse, ReportPartialGraphFailureResponse, ReportPendingInputResponse,
+    ResetPartialGraphResponse, Response, ShutdownResponse,
 };
 use risingwave_pb::stream_service::{
     BarrierCompleteResponse, InjectBarrierRequest, PbScoredError, StreamingControlStreamRequest,
@@ -74,6 +75,7 @@ use crate::executor::monitor::StreamingMetrics;
 use crate::task::barrier_worker::managed_state::{
     ManagedBarrierStateDebugInfo, ManagedBarrierStateEvent, PartialGraphState, PartialGraphStatus,
 };
+use crate::task::barrier_worker::stall_warning::{BarrierStallWarner, EndedStall};
 
 /// If enabled, all actors will be grouped in the same tracing span within one epoch.
 /// Note that this option will significantly increase the overhead of tracing.
@@ -256,6 +258,13 @@ pub(super) enum LocalActorOperation {
     TakePendingNewOutputRequest(ActorId, oneshot::Sender<Vec<(ActorId, NewOutputRequest)>>),
     #[cfg(test)]
     Flush(oneshot::Sender<()>),
+    /// Check the stalled barriers as if it were `now`, see
+    /// [`LocalBarrierWorker::warn_on_stalled_barriers`].
+    #[cfg(test)]
+    CheckStalledBarriers {
+        now: std::time::Instant,
+        result_sender: oneshot::Sender<Vec<BarrierStallWarning>>,
+    },
     InspectState {
         result_sender: oneshot::Sender<String>,
     },
@@ -314,16 +323,73 @@ pub(super) struct LocalBarrierWorker {
     pub(super) actor_manager: Arc<StreamActorManager>,
 
     pub(super) term_id: String,
+
+    stall_warner: BarrierStallWarner,
+}
+
+/// A warning written by [`LocalBarrierWorker::warn_on_stalled_barriers`].
+#[derive(Debug)]
+pub(super) struct BarrierStallWarning {
+    pub partial_graph_id: PartialGraphId,
+    pub prev_epoch: u64,
+    pub curr_epoch: u64,
+    pub kind: BarrierKind,
+    /// Since the barrier was issued on this node.
+    pub stalled_for: std::time::Duration,
+    /// The number of the warning about this barrier, from 1.
+    pub warning: u32,
+    pub remaining_actor_count: usize,
+    /// The first remaining actors, by id.
+    pub printed_actors: Vec<ActorId>,
+    /// The await trees of the first printed actors, see [`stall_warning::render_await_tree`].
+    pub await_trees: String,
+}
+
+impl BarrierStallWarning {
+    fn log(&self, metrics: &StreamingMetrics) {
+        warn!(
+            partial_graph_id = %self.partial_graph_id,
+            prev_epoch = self.prev_epoch,
+            curr_epoch = self.curr_epoch,
+            kind = ?self.kind,
+            stalled_secs = self.stalled_for.as_secs(),
+            warning = self.warning,
+            remaining_actor_count = self.remaining_actor_count,
+            remaining_actors = ?self.printed_actors,
+            jemalloc_allocated_mb = metrics.jemalloc_allocated_bytes.get() >> 20,
+            jemalloc_active_mb = metrics.jemalloc_active_bytes.get() >> 20,
+            lru_eviction_policy = metrics.lru_eviction_policy.get(),
+            lru_watermark_sequence = metrics.lru_watermark_sequence.get(),
+            lru_latest_sequence = metrics.lru_latest_sequence.get(),
+            "barrier not collected by the actors of this node",
+        );
+        // In a separate event: the text format of the logs writes the fields after the message,
+        // which would put them after the trees.
+        warn!(
+            partial_graph_id = %self.partial_graph_id,
+            prev_epoch = self.prev_epoch,
+            "await trees of the first actors that have not collected the barrier:\n{}",
+            self.await_trees,
+        );
+    }
 }
 
 impl LocalBarrierWorker {
     pub(super) fn new(actor_manager: Arc<StreamActorManager>, term_id: String) -> Self {
+        let stall_warner = BarrierStallWarner::new(
+            actor_manager
+                .env
+                .global_config()
+                .developer
+                .barrier_stall_warn_threshold_secs,
+        );
         Self {
             state: Default::default(),
             await_epoch_completed_futures: Default::default(),
             control_stream_handle: ControlStreamHandle::empty(),
             actor_manager,
             term_id,
+            stall_warner,
         }
     }
 
@@ -371,10 +437,111 @@ impl LocalBarrierWorker {
         .await
     }
 
+    /// Writes a warning for each partial graph whose oldest barrier has not been collected by
+    /// the actors of this node for `barrier_stall_warn_threshold_secs`, then again at growing
+    /// intervals: the barrier, the actors that hold it, where the first ones wait (await tree),
+    /// and the memory counters of the node. A stall is otherwise silent: nothing fails, and by
+    /// the time someone looks, the state that explains it is gone. See [`stall_warning`].
+    ///
+    /// Its cost is bounded whatever the number of actors: it reads the first barrier of each
+    /// partial graph, and the await trees of at most a few actors, by key.
+    fn warn_on_stalled_barriers(&mut self, now: std::time::Instant) -> Vec<BarrierStallWarning> {
+        let mut warnings = vec![];
+        let mut oldest_barriers = HashMap::new();
+        for (partial_graph_id, status) in &self.state.partial_graphs {
+            let PartialGraphStatus::Running(graph) = status else {
+                continue;
+            };
+            let Some(oldest) = graph.graph_state.oldest_uncollected_barrier() else {
+                continue;
+            };
+            let barrier = oldest.barrier;
+            oldest_barriers.insert(*partial_graph_id, barrier.epoch.prev);
+            let Some(warning) = self.stall_warner.warning_due(
+                *partial_graph_id,
+                barrier.epoch.prev,
+                oldest.issued_at,
+                now,
+            ) else {
+                continue;
+            };
+
+            let printed_actors = oldest
+                .remaining_actors
+                .iter()
+                .take(stall_warning::MAX_PRINTED_ACTORS)
+                .copied()
+                .collect_vec();
+            let await_trees = match self.actor_manager.await_tree_reg.as_ref() {
+                Some(registry) => printed_actors
+                    .iter()
+                    .take(stall_warning::MAX_PRINTED_AWAIT_TREES)
+                    .map(|actor_id| {
+                        match registry.get(crate::task::await_tree_key::Actor(*actor_id)) {
+                            Some(tree) => stall_warning::render_await_tree(*actor_id, &tree),
+                            None => format!("Actor {actor_id}: no await tree\n"),
+                        }
+                    })
+                    .join(""),
+                None => "await trees are disabled (streaming.async_stack_trace)\n".to_owned(),
+            };
+            let report = BarrierStallWarning {
+                partial_graph_id: *partial_graph_id,
+                prev_epoch: barrier.epoch.prev,
+                curr_epoch: barrier.epoch.curr,
+                kind: barrier.kind,
+                stalled_for: now.saturating_duration_since(oldest.issued_at),
+                warning,
+                remaining_actor_count: oldest.remaining_actors.len(),
+                printed_actors,
+                await_trees,
+            };
+            report.log(&self.actor_manager.streaming_metrics);
+            warnings.push(report);
+        }
+
+        let ended = self.stall_warner.forget_ended(
+            |partial_graph_id, prev_epoch| {
+                oldest_barriers.get(&partial_graph_id) == Some(&prev_epoch)
+            },
+            now,
+        );
+        for EndedStall {
+            partial_graph_id,
+            prev_epoch,
+            duration,
+            warnings,
+        } in ended
+        {
+            warn!(
+                %partial_graph_id,
+                prev_epoch,
+                stalled_secs = duration.as_secs(),
+                warnings,
+                "stalled barrier no longer awaited: its partial graph failed, was reset or removed",
+            );
+        }
+        warnings
+    }
+
     async fn run(mut self, mut actor_op_rx: UnboundedReceiver<LocalActorOperation>) {
+        let mut stall_check = self.stall_warner.check_interval().map(|period| {
+            let mut interval =
+                tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            interval
+        });
         loop {
             select! {
                 biased;
+                _ = async {
+                    match &mut stall_check {
+                        Some(interval) => interval.tick().await,
+                        None => pending().await,
+                    }
+                } => {
+                    self.warn_on_stalled_barriers(std::time::Instant::now());
+                }
                 event = self.state.next_event() => {
                     match event {
                         ManagedBarrierStateEvent::BarrierCollected{
@@ -396,6 +563,17 @@ impl LocalBarrierWorker {
                             for (partial_graph_id, output) in output {
                                 self.ack_partial_graph_reset(partial_graph_id, Some(output));
                             }
+                        }
+                        ManagedBarrierStateEvent::PendingInput {
+                            partial_graph_id,
+                            fragment_id,
+                        } => {
+                            self.control_stream_handle.send_response(Response::ReportPendingInput(
+                                ReportPendingInputResponse {
+                                    partial_graph_id,
+                                    fragment_ids: vec![fragment_id],
+                                },
+                            ));
                         }
                         ManagedBarrierStateEvent::RegisterLocalUpstreamOutput{
                             actor_id,
@@ -617,12 +795,17 @@ impl LocalBarrierWorker {
                         }
                         ManagedBarrierStateEvent::ActorError { .. }
                         | ManagedBarrierStateEvent::PartialGraphsReset { .. }
-                        | ManagedBarrierStateEvent::RegisterLocalUpstreamOutput { .. } => {
+                        | ManagedBarrierStateEvent::RegisterLocalUpstreamOutput { .. }
+                        | ManagedBarrierStateEvent::PendingInput { .. } => {
                             unreachable!()
                         }
                     }
                 }
                 sender.send(()).unwrap()
+            }
+            #[cfg(test)]
+            LocalActorOperation::CheckStalledBarriers { now, result_sender } => {
+                let _ = result_sender.send(self.warn_on_stalled_barriers(now));
             }
             LocalActorOperation::InspectState { result_sender } => {
                 let debug_info = self.to_debug_info();
@@ -715,14 +898,24 @@ fn sync_epoch(
     state_store: &StateStoreImpl,
     barrier_sync_latency: LabelGuardedHistogram,
     prev_epoch: u64,
-    table_ids: HashSet<TableId>,
+    table_id_groups: Vec<HashSet<TableId>>,
 ) -> BoxFuture<'static, StreamResult<SyncResult>> {
     let timer = barrier_sync_latency.start_timer();
 
+    // Each group of tables started the same epochs since its last sync, as required by the
+    // uploader. There are several groups only with selective barriers.
+    let sync_table_epochs = if table_id_groups.is_empty() {
+        vec![(prev_epoch, HashSet::new())]
+    } else {
+        table_id_groups
+            .into_iter()
+            .map(|table_ids| (prev_epoch, table_ids))
+            .collect()
+    };
     let state_store = state_store.clone();
     let future = async move {
         dispatch_state_store!(state_store, hummock, {
-            hummock.sync(vec![(prev_epoch, table_ids)]).await
+            hummock.sync(sync_table_epochs).await
         })
     };
 
@@ -745,6 +938,24 @@ fn sync_epoch(
 
 impl LocalBarrierWorker {
     fn complete_barrier(&mut self, partial_graph_id: PartialGraphId, prev_epoch: u64) {
+        let ended_stall =
+            self.stall_warner
+                .on_collected(partial_graph_id, prev_epoch, std::time::Instant::now());
+        if let Some(EndedStall {
+            partial_graph_id,
+            prev_epoch,
+            duration,
+            warnings,
+        }) = ended_stall
+        {
+            warn!(
+                %partial_graph_id,
+                prev_epoch,
+                stalled_secs = duration.as_secs(),
+                warnings,
+                "stalled barrier collected by the actors of this node",
+            );
+        }
         {
             let Some(graph_state) = self
                 .state

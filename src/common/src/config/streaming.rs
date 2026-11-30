@@ -273,6 +273,11 @@ pub struct StreamingDeveloperConfig {
     #[serde(default = "default::developer::stream_snapshot_iter_rebuild_interval_secs")]
     pub snapshot_iter_rebuild_interval_secs: u64,
 
+    /// The size in bytes of the upstream chunks buffered by a locality provider during its
+    /// backfill above which they are applied without waiting for the next barrier.
+    #[serde(default = "default::developer::stream_locality_provider_upstream_buffer_max_bytes")]
+    pub locality_provider_upstream_buffer_max_bytes: usize,
+
     /// `IcebergListExecutor`: The interval in seconds for Iceberg source to list new files.
     #[serde(default = "default::developer::iceberg_list_interval_sec")]
     pub iceberg_list_interval_sec: u64,
@@ -364,6 +369,13 @@ pub struct StreamingDeveloperConfig {
     /// Set to 0 to disable the limit (unlimited concurrency).
     #[serde(default = "default::developer::max_concurrent_kv_log_store_historical_read")]
     pub max_concurrent_kv_log_store_historical_read: usize,
+
+    /// A compute node writes a warning when a barrier has not been collected by all its actors on
+    /// this node for this many seconds: the epoch, the actors that hold it and where they wait
+    /// (await tree). The warning is repeated at growing intervals while the barrier stays
+    /// uncollected, and a last line says how long the stall lasted. 0 disables the warning.
+    #[serde(default = "default::developer::barrier_stall_warn_threshold_secs")]
+    pub barrier_stall_warn_threshold_secs: u64,
 
     #[serde(default, flatten)]
     #[serde_prefix_all(skip)]

@@ -27,6 +27,8 @@ psql -h db -U postgres -c "DROP DATABASE IF EXISTS sink_test WITH (FORCE)" || tr
 
 echo "--- testing postgres sink"
 risedev slt './e2e_test/sink/postgres_sink.slt'
+risedev slt './e2e_test/sink/bug_fixes/upsert_final_delete_lagging.slt'
+risedev slt './e2e_test/sink/bug_fixes/upsert_final_delete_recovery.slt.serial'
 
 echo "--- Kill cluster"
 risedev ci-kill

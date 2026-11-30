@@ -16,6 +16,7 @@ use std::future::Future;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use std::ops::RangeBounds;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use await_tree::{InstrumentAwait, SpanExt};
@@ -50,6 +51,7 @@ pub use vector_index_reader::VectorIndexReader;
 use crate::StateStore;
 use crate::error::{StorageError, StorageResult};
 use crate::hummock::CachePolicy;
+use crate::hummock::scan_memory::ScanReadMemory;
 use crate::row_serde::row_serde_util::{serialize_pk, serialize_pk_with_vnode};
 use crate::row_serde::value_serde::{ValueRowSerde, ValueRowSerdeNew};
 use crate::row_serde::{ColumnMapping, find_columns_by_ids};
@@ -308,7 +310,21 @@ pub struct BatchTableInner<S: StateStore, SD: ValueRowSerde> {
     table_option: TableOption,
 
     read_prefix_len_hint: usize,
+
+    /// The snapshot of the batch query that reads this table, with its epoch. It is created by
+    /// the first read, or by [`BatchTableInner::pin_batch_query_snapshot`], and kept by the table
+    /// and its clones: it holds the storage version that the query reads, which the node would
+    /// otherwise drop from its recent versions while a long query is still running.
+    batch_query_snapshot: BatchQuerySnapshot<S>,
+
+    /// The memory of the batch scan that reads the table, see [`Self::with_scan_memory`].
+    scan_memory: Option<ScanReadMemory>,
 }
+
+/// The epoch of a batch query and the snapshot that reads a table at this epoch, shared by the
+/// clones of the table.
+type BatchQuerySnapshot<S> =
+    Arc<parking_lot::Mutex<Option<(u64, <S as StateStore>::ReadSnapshot)>>>;
 
 /// `BatchTable` will use [`EitherSerde`] as default so that we can support both versioned and
 /// non-versioned tables with the same type.
@@ -524,11 +540,22 @@ impl<S: StateStore> BatchTableInner<S, EitherSerde> {
             distribution,
             table_option,
             read_prefix_len_hint,
+            batch_query_snapshot: Default::default(),
+            scan_memory: None,
         }
     }
 }
 
 impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
+    /// The reads of the table are those of a batch scan: the blocks that its storage iterators
+    /// hold are charged to `memory`, which also decides whether they may prefetch, and an
+    /// unordered scan keeps at most `max_open_vnode_iterators` vnode iterators open at once, and
+    /// opens more than one only while the memory allows it (`adaptive_vnode_iterators`).
+    pub fn with_scan_memory(mut self, memory: ScanReadMemory) -> Self {
+        self.scan_memory = Some(memory);
+        self
+    }
+
     pub fn pk_serializer(&self) -> &OrderedRowSerde {
         &self.pk_serializer
     }
@@ -563,6 +590,49 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
         self.distribution.vnodes()
     }
 }
+impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
+    /// Returns the snapshot that reads the table at `epoch`. The snapshot of a batch query is
+    /// created once and kept, see `batch_query_snapshot`.
+    async fn read_snapshot(&self, epoch: HummockReadEpoch) -> StorageResult<S::ReadSnapshot> {
+        let batch_query_epoch = match epoch {
+            HummockReadEpoch::BatchQueryCommitted(epoch, _) => Some(epoch),
+            _ => None,
+        };
+        if let Some(epoch) = batch_query_epoch
+            && let Some((kept_epoch, snapshot)) = &*self.batch_query_snapshot.lock()
+            && *kept_epoch == epoch
+        {
+            return Ok(snapshot.clone());
+        }
+        let snapshot = self
+            .store
+            .new_read_snapshot(
+                epoch,
+                NewReadSnapshotOptions {
+                    table_id: self.table_id,
+                    table_option: self.table_option,
+                },
+            )
+            .await?;
+        if let Some(epoch) = batch_query_epoch {
+            *self.batch_query_snapshot.lock() = Some((epoch, snapshot.clone()));
+        }
+        Ok(snapshot)
+    }
+
+    /// Makes the table keep the snapshot of the batch query that reads it at `epoch`, before its
+    /// first read. To be called when the executor that reads the table is built: its first read
+    /// may come long after, once the node no longer keeps the version of the snapshot.
+    ///
+    /// Does nothing for the reads that are not the ones of a batch query on committed data.
+    pub async fn pin_batch_query_snapshot(&self, epoch: HummockReadEpoch) -> StorageResult<()> {
+        if matches!(epoch, HummockReadEpoch::BatchQueryCommitted(_, _)) {
+            self.read_snapshot(epoch).await?;
+        }
+        Ok(())
+    }
+}
+
 /// Point get
 impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
     /// Get a single row by point get
@@ -598,16 +668,7 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
             cache_policy: CachePolicy::Fill(Hint::Normal),
             ..Default::default()
         };
-        let read_snapshot = self
-            .store
-            .new_read_snapshot(
-                wait_epoch,
-                NewReadSnapshotOptions {
-                    table_id: self.table_id,
-                    table_option: self.table_option,
-                },
-            )
-            .await?;
+        let read_snapshot = self.read_snapshot(wait_epoch).await?;
         match read_snapshot
             .on_key_value(serialized_pk, read_options, move |key, value| {
                 let row = self.row_serde.deserialize(value)?;
@@ -762,6 +823,25 @@ mod merge_vnode_stream {
 
 use merge_vnode_stream::*;
 
+/// How often a scan that waits for memory before opening a vnode iterator checks it again.
+const OPEN_VNODE_ITERATOR_RECHECK: Duration = Duration::from_millis(10);
+
+/// Counts one open vnode iterator of a scan until dropped.
+struct OpenVnodeIterator(Arc<AtomicUsize>);
+
+impl OpenVnodeIterator {
+    fn new(open: Arc<AtomicUsize>) -> Self {
+        open.fetch_add(1, Ordering::Relaxed);
+        Self(open)
+    }
+}
+
+impl Drop for OpenVnodeIterator {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 async fn build_vnode_stream<
     R: Send,
     RowSt: Stream<Item = StorageResult<((), R)>> + Send,
@@ -821,18 +901,37 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
             None => self.distribution.vnodes().iter_vnodes().collect_vec(),
         };
 
-        let read_snapshot = self
-            .store
-            .new_read_snapshot(
-                wait_epoch,
-                NewReadSnapshotOptions {
-                    table_id: self.table_id,
-                    table_option: self.table_option,
-                },
-            )
-            .await?;
+        let read_snapshot = self.read_snapshot(wait_epoch).await?;
 
-        build_vnode_stream(
+        // A scan that does not keep the order may read the vnodes a few at a time: at most
+        // `max_open_vnode_iterators`, and, when adaptive, more than one only while the memory of
+        // the query and of the node are under their limits.
+        let (max_open, adaptive) = self.scan_memory.as_ref().map_or((0, false), |memory| {
+            let settings = memory.settings();
+            (
+                settings.max_open_vnode_iterators as usize,
+                settings.adaptive_vnode_iterators,
+            )
+        });
+        if !ordered && vnodes.len() > 1 && (adaptive || (max_open > 0 && vnodes.len() > max_open)) {
+            let max_open = if max_open == 0 {
+                vnodes.len()
+            } else {
+                max_open
+            };
+            return Ok(self
+                .bounded_vnode_stream(
+                    read_snapshot,
+                    prefix_hint,
+                    (start_bound, end_bound),
+                    vnodes,
+                    prefetch_options,
+                    max_open,
+                )
+                .left_stream());
+        }
+
+        let stream = build_vnode_stream(
             |vnode| {
                 self.iter_vnode_with_encoded_key_range(
                     &read_snapshot,
@@ -854,7 +953,77 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
             &vnodes,
             ordered,
         )
-        .await
+        .await?;
+        Ok(stream.right_stream())
+    }
+
+    /// Reads `vnodes` in any order, with at most `max_open` vnode iterators open at once: each
+    /// iterator is opened when a previous one is exhausted, and holds its blocks only while open.
+    ///
+    /// The iterators are opened one after another (each open reads the first blocks of its SSTs,
+    /// which are then charged to the scan). With `adaptive_vnode_iterators`, a scan that has an
+    /// iterator open waits, before it opens another, until the memory of its query and of the node
+    /// are under their limits: over the limits, it reads with one open iterator.
+    fn bounded_vnode_stream(
+        &self,
+        read_snapshot: S::ReadSnapshot,
+        prefix_hint: Option<Bytes>,
+        (start_bound, end_bound): (Bound<Bytes>, Bound<Bytes>),
+        vnodes: Vec<VirtualNode>,
+        prefetch_options: PrefetchOptions,
+        max_open: usize,
+    ) -> impl Stream<Item = StorageResult<OwnedRow>> + Send + 'static + use<S, SD> {
+        let read_contexts = vnodes
+            .into_iter()
+            .map(|vnode| {
+                self.vnode_read_context(
+                    prefix_hint.clone(),
+                    (start_bound.as_ref(), end_bound.as_ref()),
+                    vnode,
+                    prefetch_options,
+                )
+            })
+            .collect_vec();
+        let rows = Arc::new(RowStreamTemplate {
+            mapping: self.mapping.clone(),
+            epoch_idx: self.epoch_idx,
+            row_deserializer: self.row_serde.clone(),
+            output_indices: self.output_indices.clone(),
+            key_output_indices: self.key_output_indices.clone(),
+            value_output_indices: self.value_output_indices.clone(),
+            output_row_in_key_indices: self.output_row_in_key_indices.clone(),
+        });
+        let memory = self.scan_memory.clone();
+        let open = Arc::new(AtomicUsize::new(0));
+        futures::stream::iter(read_contexts)
+            .then(move |(table_key_range, read_options, pk_serializer)| {
+                let read_snapshot = read_snapshot.clone();
+                let rows = rows.clone();
+                let memory = memory.clone();
+                let open = open.clone();
+                async move {
+                    if let Some(memory) = &memory {
+                        let mut waited = false;
+                        while open.load(Ordering::Relaxed) > 0 && !memory.may_open_vnode_iterator()
+                        {
+                            waited = true;
+                            tokio::time::sleep(OPEN_VNODE_ITERATOR_RECHECK).await;
+                        }
+                        if waited {
+                            memory.record_open_wait();
+                        }
+                    }
+                    let guard = OpenVnodeIterator::new(open);
+                    let iter = read_snapshot.iter(table_key_range, read_options).await?;
+                    let stream = rows.row_stream::<(), _>(iter, pk_serializer);
+                    // The guard lives as long as the stream of the vnode.
+                    StorageResult::Ok(Box::pin(stream.map_ok(move |(_, row)| {
+                        let _ = &guard;
+                        row
+                    })))
+                }
+            })
+            .try_flatten_unordered(max_open)
     }
 
     async fn iter_vnode_with_encoded_key_range<K: CopyFromSlice>(
@@ -894,6 +1063,7 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
                     prefix_hint,
                     prefetch_options,
                     cache_policy,
+                    scan_memory: self.scan_memory.clone(),
                 };
                 let pk_serializer = match self.output_row_in_key_indices.is_empty() {
                     true => None,
@@ -924,7 +1094,23 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
         .into_stream::<K>()
     }
 
+    /// Serializes a pk range. A start bound that excludes the largest key leaves nothing to scan,
+    /// which becomes the empty range `[key, key)`.
+    fn serialize_pk_bounds(
+        &self,
+        pk_prefix: impl Row,
+        range_bounds: &impl RangeBounds<OwnedRow>,
+    ) -> (Bound<Bytes>, Bound<Bytes>) {
+        let start_key = self.serialize_pk_bound(&pk_prefix, range_bounds.start_bound(), true);
+        let end_key = self.serialize_pk_bound(&pk_prefix, range_bounds.end_bound(), false);
+        match start_key {
+            Excluded(key) => (Included(key.clone()), Excluded(key)),
+            start_key => (start_key, end_key),
+        }
+    }
+
     // TODO: directly use `prefixed_range`.
+    /// A start bound is only `Excluded` when no key comes after it. See [`Self::serialize_pk_bounds`].
     fn serialize_pk_bound(
         &self,
         pk_prefix: impl Row,
@@ -950,12 +1136,13 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
                 let serialized_key = serialize_pk(&key, &pk_prefix_serializer);
                 if is_start_bound {
                     // Storage doesn't support excluded begin key yet, so transform it to
-                    // included.
-                    // We always serialize a u8 for null of datum which is not equal to '\xff',
-                    // so we can assert that the next_key would never be empty.
+                    // included. There is no next key if a descending key encodes as all 0xff.
                     let next_serialized_key = next_key(&serialized_key);
-                    assert!(!next_serialized_key.is_empty());
-                    Included(Bytes::from(next_serialized_key))
+                    if next_serialized_key.is_empty() {
+                        Excluded(serialized_key)
+                    } else {
+                        Included(Bytes::from(next_serialized_key))
+                    }
                 } else {
                     Excluded(serialized_key)
                 }
@@ -983,8 +1170,7 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
         ordered: bool,
         prefetch_options: PrefetchOptions,
     ) -> StorageResult<impl Stream<Item = StorageResult<OwnedRow>> + Send> {
-        let start_key = self.serialize_pk_bound(&pk_prefix, range_bounds.start_bound(), true);
-        let end_key = self.serialize_pk_bound(&pk_prefix, range_bounds.end_bound(), false);
+        let (start_key, end_key) = self.serialize_pk_bounds(&pk_prefix, &range_bounds);
         assert!(pk_prefix.len() <= self.pk_indices.len());
         let pk_prefix_indices = (0..pk_prefix.len())
             .map(|index| self.pk_indices[index])
@@ -1180,13 +1366,11 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
         }
         .convert_to_range_bounds(self);
 
-        let start_key = if let Some(start_pk) = start_pk {
-            self.start_bound_from_pk(Some(start_pk))
-        } else {
-            self.serialize_pk_bound(pk_prefix, normalized_range_bounds.start_bound(), true)
+        let (start_key, end_key) = self.serialize_pk_bounds(pk_prefix, &normalized_range_bounds);
+        let start_key = match start_pk {
+            Some(start_pk) => self.start_bound_from_pk(Some(start_pk)),
+            None => start_key,
         };
-        let end_key =
-            self.serialize_pk_bound(pk_prefix, normalized_range_bounds.end_bound(), false);
 
         let prefix_hint =
             if self.read_prefix_len_hint != 0 && self.read_prefix_len_hint <= pk_prefix.len() {
@@ -1200,17 +1384,7 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
                 None
             };
 
-        let snapshot = Arc::new(
-            self.store
-                .new_read_snapshot(
-                    epoch,
-                    NewReadSnapshotOptions {
-                        table_id: self.table_id,
-                        table_option: self.table_option,
-                    },
-                )
-                .await?,
-        );
+        let snapshot = Arc::new(self.read_snapshot(epoch).await?);
         let (table_key_range, read_options, pk_serializer) = self.vnode_read_context(
             prefix_hint,
             (start_key.as_ref(), end_key.as_ref()),
@@ -1268,8 +1442,7 @@ impl<S: StateStore, SD: ValueRowSerde> BatchTableInner<S, SD> {
         range_bounds: impl RangeBounds<OwnedRow>,
         pk_prefix: impl Row,
     ) -> StorageResult<impl Stream<Item = StorageResult<ChangeLogRow>> + Send> {
-        let start_key = self.serialize_pk_bound(&pk_prefix, range_bounds.start_bound(), true);
-        let end_key = self.serialize_pk_bound(&pk_prefix, range_bounds.end_bound(), false);
+        let (start_key, end_key) = self.serialize_pk_bounds(&pk_prefix, &range_bounds);
         let vnodes = self.distribution.vnodes().iter_vnodes().collect_vec();
         build_vnode_stream(
             |vnode| {
@@ -1375,6 +1548,39 @@ struct BatchTableInnerIterInner<SI: StateStoreIter, SD: ValueRowSerde> {
 
     /// used for deserializing key part of output row from pk.
     output_row_in_key_indices: Vec<usize>,
+}
+
+/// What turns the iterators of the vnodes of a bounded scan into rows (see
+/// `bounded_vnode_stream`): the fields of [`BatchTableInnerIterInner`] other than its iterator.
+struct RowStreamTemplate<SD: ValueRowSerde> {
+    mapping: Arc<ColumnMapping>,
+    epoch_idx: Option<usize>,
+    row_deserializer: Arc<SD>,
+    output_indices: Vec<usize>,
+    key_output_indices: Option<Vec<usize>>,
+    value_output_indices: Vec<usize>,
+    output_row_in_key_indices: Vec<usize>,
+}
+
+impl<SD: ValueRowSerde> RowStreamTemplate<SD> {
+    fn row_stream<K: CopyFromSlice, SI: StateStoreIter + Send>(
+        &self,
+        iter: SI,
+        pk_serializer: Option<Arc<OrderedRowSerde>>,
+    ) -> impl Stream<Item = StorageResult<(K, OwnedRow)>> + Send + use<K, SI, SD> {
+        BatchTableInnerIterInner {
+            iter,
+            mapping: self.mapping.clone(),
+            epoch_idx: self.epoch_idx,
+            row_deserializer: self.row_deserializer.clone(),
+            pk_serializer,
+            output_indices: self.output_indices.clone(),
+            key_output_indices: self.key_output_indices.clone(),
+            value_output_indices: self.value_output_indices.clone(),
+            output_row_in_key_indices: self.output_row_in_key_indices.clone(),
+        }
+        .into_stream::<K>()
+    }
 }
 
 impl<SI: StateStoreIter, SD: ValueRowSerde> BatchTableInnerIterInner<SI, SD> {

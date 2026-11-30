@@ -60,6 +60,7 @@ use crate::optimizer::plan_node::{
 };
 use crate::optimizer::property::Distribution;
 use crate::scheduler::SchedulerResult;
+use crate::scheduler::batch_limits::{BatchLimits, ParallelismDecision};
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub struct QueryId {
@@ -195,12 +196,68 @@ impl Default for QueryId {
     }
 }
 
+/// Moves the operators of the root stage that hold rows in memory to a compute node.
+///
+/// The root stage of a distributed query runs in the frontend, where the memory limits of batch
+/// queries on compute nodes do not apply. When it contains such operators, an exchange is added
+/// on top of the plan: the operators then run in a stage of their own on a compute node, and the
+/// root stage only forwards their output.
+pub fn move_stateful_operators_out_of_root_stage(plan: PlanRef) -> PlanRef {
+    use BatchPlanNodeType::*;
+
+    /// Visits the nodes of the root stage. Returns `false` when one of them may have to run in
+    /// the frontend.
+    fn visit(node: &PlanRef, stateful: &mut bool) -> bool {
+        match node.node_type() {
+            // The boundary of the root stage.
+            BatchExchange => return true,
+            BatchHashJoin | BatchHashAgg | BatchSort | BatchNestedLoopJoin | BatchTopN
+            | BatchGroupTopN => *stateful = true,
+            // Batch spool (`batch_share_identical_subplans`): the producer keeps the rows of its
+            // sub-plan, a reader has no input.
+            BatchSpool => *stateful = true,
+            BatchSimpleAgg | BatchSortAgg | BatchProject | BatchFilter | BatchLimit
+            | BatchUnion | BatchHopWindow | BatchExpand | BatchProjectSet | BatchOverWindow
+            | BatchMaxOneRow | BatchValues => {}
+            _ => return false,
+        }
+        node.inputs().iter().all(|input| visit(input, stateful))
+    }
+
+    let mut stateful = false;
+    if visit(&plan, &mut stateful) && stateful {
+        let order = crate::optimizer::plan_node::batch::BatchPlanNodeMetadata::order(&plan).clone();
+        crate::optimizer::plan_node::BatchExchange::new(plan, order, Distribution::Single).into()
+    } else {
+        plan
+    }
+}
+
 impl BatchPlanFragmenter {
     pub fn new(
         worker_node_manager: WorkerNodeSelector,
         catalog_reader: CatalogReader,
         batch_parallelism: Option<NonZeroU64>,
         batch_node: PlanRef,
+    ) -> SchedulerResult<Self> {
+        Self::new_with_limits(
+            worker_node_manager,
+            catalog_reader,
+            batch_parallelism,
+            batch_node,
+            None,
+        )
+    }
+
+    /// Same as [`BatchPlanFragmenter::new`], but lowers the parallelism until the spillable
+    /// operators of the query all get their minimum of memory within what a query may use on a
+    /// compute node, and rejects the query when that is impossible even without parallelism.
+    pub fn new_with_limits(
+        worker_node_manager: WorkerNodeSelector,
+        catalog_reader: CatalogReader,
+        batch_parallelism: Option<NonZeroU64>,
+        batch_node: PlanRef,
+        limits: Option<BatchLimits>,
     ) -> SchedulerResult<Self> {
         // if batch_parallelism is None, it means no limit, we will use the available nodes count as
         // parallelism.
@@ -226,7 +283,44 @@ impl BatchPlanFragmenter {
             stage_graph_builder: Some(StageGraphBuilder::new(batch_parallelism)),
             stage_graph: None,
         };
-        plan_fragmenter.split_into_stage(batch_node)?;
+        plan_fragmenter.split_into_stage(batch_node.clone())?;
+
+        let Some(limits) = limits else {
+            return Ok(plan_fragmenter);
+        };
+        let initial_parallelism = plan_fragmenter.batch_parallelism;
+        loop {
+            let parallelism = plan_fragmenter.batch_parallelism;
+            let instances = plan_fragmenter
+                .stage_graph
+                .as_ref()
+                .unwrap()
+                .spillable_operator_instances();
+            match limits.decide(parallelism, instances) {
+                ParallelismDecision::Keep => break,
+                ParallelismDecision::Lower(lower) => {
+                    plan_fragmenter.batch_parallelism = lower;
+                    plan_fragmenter.next_stage_id = 0.into();
+                    plan_fragmenter.stage_graph_builder = Some(StageGraphBuilder::new(lower));
+                    plan_fragmenter.stage_graph = None;
+                    plan_fragmenter.split_into_stage(batch_node.clone())?;
+                }
+                ParallelismDecision::Reject { needed, allowed } => {
+                    return Err(SchedulerError::QueryNeedsTooMuchMemory(
+                        needed >> 20,
+                        allowed >> 20,
+                    ));
+                }
+            }
+        }
+        if plan_fragmenter.batch_parallelism != initial_parallelism {
+            tracing::info!(
+                query_id = plan_fragmenter.query_id.id,
+                from = initial_parallelism,
+                to = plan_fragmenter.batch_parallelism,
+                "lowered the parallelism of a batch query to fit its memory limit"
+            );
+        }
         Ok(plan_fragmenter)
     }
 
@@ -258,9 +352,32 @@ pub struct Query {
     /// Query id should always be unique.
     pub query_id: QueryId,
     pub stage_graph: StageGraph,
+    /// The operators counted by the cardinality feedback (`batch_cardinality_feedback`), if any.
+    pub cardinality_feedback:
+        Option<std::sync::Arc<crate::scheduler::cardinality_feedback::QueryCardinalityFeedback>>,
+    /// `batch_spill_on_memory_wait`: on the compute nodes, an operator that cannot spill and
+    /// waits for memory asks the spillable operators of the query to spill.
+    pub spill_on_memory_wait: bool,
+    /// `batch_compact_shuffle_output`: hash exchanges send each consumer chunks of its own rows.
+    pub compact_shuffle_output: bool,
+    /// `batch_exchange_buffer_max_mb`, in bytes: what the output channels of a task may hold at
+    /// most, 0 for no bound beyond their number of chunks.
+    pub exchange_buffer_max_bytes: u64,
+    /// `batch_phased_stages`: the stages feeding the probe side of a hash join start once its
+    /// build side has finished, and the stages whose consumers have all finished are stopped.
+    pub phased_stages: bool,
+    /// `batch_admission_by_estimate`: the memory, beyond the spillable operators, that the query
+    /// reserves on each compute node at admission. 0 for none.
+    pub extra_reservation_bytes: u64,
 }
 
 impl Query {
+    /// The number of instances of spillable operators (hash agg, hash join, sort) that the query
+    /// runs, over all stages and tasks. Compute nodes split the memory of the query among them.
+    pub fn spillable_operator_instances(&self) -> u32 {
+        self.stage_graph.spillable_operator_instances()
+    }
+
     pub fn leaf_stages(&self) -> Vec<StageId> {
         let mut ret_leaf_stages = Vec::new();
         for stage_id in self.stage_graph.stages.keys() {
@@ -751,6 +868,86 @@ enum StageCompleteInfo {
 }
 
 impl StageGraph {
+    /// The number of instances of spillable operators (hash agg, hash join, sort), over all
+    /// stages and tasks. A stage whose parallelism is not decided yet counts for the parallelism
+    /// of the query.
+    pub fn spillable_operator_instances(&self) -> u32 {
+        fn count(node: &ExecutionPlanNode) -> u32 {
+            let own = (matches!(
+                node.plan_node_type,
+                BatchPlanNodeType::BatchHashAgg
+                    | BatchPlanNodeType::BatchHashJoin
+                    | BatchPlanNodeType::BatchSort
+            ) || (node.plan_node_type == BatchPlanNodeType::BatchSpool
+                // Batch spool (`batch_share_identical_subplans`): the producer spills.
+                && !node.children.is_empty())
+                // `batch_spill_group_topn`: a top-n per group that spills.
+                || matches!(&node.node, NodeBody::GroupTopN(top_n) if top_n.spill))
+                as u32;
+            own + node.children.iter().map(count).sum::<u32>()
+        }
+        let default_parallelism = self.batch_parallelism.max(1) as u32;
+        self.stages
+            .values()
+            .map(|stage| {
+                count(&stage.root).saturating_mul(stage.parallelism.unwrap_or(default_parallelism))
+            })
+            .fold(0, u32::saturating_add)
+    }
+
+    /// The parallelism of the stages whose parallelism follows the query.
+    pub fn batch_parallelism(&self) -> usize {
+        self.batch_parallelism
+    }
+
+    /// A stage graph given as `(stage, root plan, child stages)`, stage 0 being the root stage,
+    /// with a parallelism of 4 per stage.
+    #[cfg(test)]
+    pub fn for_test(stages: Vec<(u32, ExecutionPlanNode, Vec<u32>)>) -> Self {
+        let mut graph = StageGraph {
+            root_stage_id: 0.into(),
+            stages: HashMap::new(),
+            child_edges: HashMap::new(),
+            parent_edges: HashMap::new(),
+            batch_parallelism: 4,
+        };
+        for (id, _, _) in &stages {
+            graph.child_edges.insert((*id).into(), HashSet::new());
+            graph.parent_edges.insert((*id).into(), HashSet::new());
+        }
+        for (id, root, children) in stages {
+            let id: StageId = id.into();
+            for child in children {
+                let child: StageId = child.into();
+                graph.child_edges.get_mut(&id).unwrap().insert(child);
+                graph.parent_edges.get_mut(&child).unwrap().insert(id);
+            }
+            graph.stages.insert(
+                id,
+                QueryStage {
+                    id,
+                    root,
+                    exchange_info: None,
+                    parallelism: Some(if id == 0.into() { 1 } else { 4 }),
+                    table_scan_info: None,
+                    source_info: None,
+                    file_scan_info: None,
+                    has_lookup_join: false,
+                    dml_table_id: None,
+                    session_id: (0, 0),
+                    batch_enable_distributed_dml: false,
+                    children_exchange_distribution: None,
+                },
+            );
+        }
+        graph
+    }
+
+    #[cfg(test)]
+    pub fn parents_for_test(&self, stage_id: &StageId) -> Vec<StageId> {
+        self.parent_edges[stage_id].iter().copied().collect()
+    }
+
     pub fn get_child_stages_unchecked(&self, stage_id: &StageId) -> &HashSet<StageId> {
         self.child_edges.get(stage_id).unwrap()
     }
@@ -1021,6 +1218,12 @@ impl BatchPlanFragmenter {
         Ok(Query {
             query_id: self.query_id,
             stage_graph: new_stage_graph,
+            cardinality_feedback: None,
+            spill_on_memory_wait: false,
+            compact_shuffle_output: false,
+            exchange_buffer_max_bytes: 0,
+            phased_stages: false,
+            extra_reservation_bytes: 0,
         })
     }
 

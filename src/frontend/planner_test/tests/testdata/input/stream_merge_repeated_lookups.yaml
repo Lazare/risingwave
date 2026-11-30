@@ -1,0 +1,627 @@
+# Tests for the merge of repeated lookups in streaming plans
+# (`streaming_merge_repeated_lookups`): `RepeatedLookupMergeRule`.
+- id: setup
+  sql: |
+    set streaming_merge_repeated_lookups = true;
+    create table f (id int primary key, dim_id int, other_id int, amt int, label varchar);
+    create table d (id int primary key, name varchar, grp int, active boolean);
+    create table e (id int primary key, code varchar);
+    create table p (a int, b int, v int, w int, primary key (a, b));
+    create table g (id int primary key, a int, b int);
+    create table nopk (id int, name varchar);
+    create view v1 as select f.id, f.dim_id, f.amt, d.name from f left join d on f.dim_id = d.id;
+    create view v2 as select v1.*, d.grp from v1 left join d on v1.dim_id = d.id;
+    create view w1 as select f.id, f.dim_id, f.amt, d.name, d.id as did from f join d on f.dim_id = d.id;
+    create view w2 as select w1.*, d.grp from w1 join d on w1.did = d.id;
+    create view da as select * from d where active;
+  expected_outputs: []
+- id: setup_off
+  sql: |
+    create table f (id int primary key, dim_id int, other_id int, amt int, label varchar);
+    create table d (id int primary key, name varchar, grp int, active boolean);
+  expected_outputs: []
+
+- name: off by default - the two lookups are kept
+  before: [setup_off]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - stream_plan
+
+# Left outer lookups.
+- name: two left lookups of the same row
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: three left lookups through a stack of views
+  before: [setup]
+  sql: |
+    select v2.id, v2.name, v2.grp, d.active from v2 left join d on v2.dim_id = d.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: left lookup from the key that the first lookup returned
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on a.id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookup with a filter after an unfiltered one
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join da b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: unfiltered left lookup after a filtered one - the scan reads all the rows
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join da a on f.dim_id = a.id left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: two left lookups with different filters - the scan reads the rows of both
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp
+    from f
+    left join (select * from d where grp = 1) a on f.dim_id = a.id
+    left join (select * from d where grp = 2) b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: two left lookups with the same filter, through a shared view
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join da a on f.dim_id = a.id left join da b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookup with an extra condition
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on f.dim_id = b.id and f.amt > b.grp;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookup of computed columns
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.label2, b.one
+    from f left join d a on f.dim_id = a.id
+    left join (select id, coalesce(name, 'none') as label2, 1 as one from d) b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookup on a composite key
+  before: [setup]
+  sql: |
+    select g.id, x.v, y.w from g left join p x on g.a = x.a and g.b = x.b left join p y on g.a = y.a and g.b = y.b;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# Inner lookups.
+- name: two inner lookups of the same row
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f join d a on f.dim_id = a.id join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: two inner lookups through a stack of views
+  before: [setup]
+  sql: |
+    select * from w2;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: inner lookup with a filter after an unfiltered one - the filter moves to the kept scan
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f join d a on f.dim_id = a.id join da b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookup after an inner one
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f join d a on f.dim_id = a.id left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: filtered left lookup after an inner one
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f join d a on f.dim_id = a.id left join da b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: inner lookup after a left one
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: self join of a table on its key
+  before: [setup]
+  sql: |
+    select a.id, a.name, b.grp from d a join d b on a.id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: self left join of a table on its key with a filter
+  before: [setup]
+  sql: |
+    select a.id, a.name, b.grp from d a left join da b on a.id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: lookup through another table in between
+  before: [setup]
+  sql: |
+    select f.id, a.name, e.code, b.grp
+    from f join d a on f.dim_id = a.id join e on f.other_id = e.id join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: inner lookup on a composite key
+  before: [setup]
+  sql: |
+    select g.id, x.v, y.w from g join p x on g.a = x.a and g.b = x.b join p y on g.a = y.a and g.b = y.b;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# The kept lookup already outputs the column that the removed one reads.
+- name: two inner lookups of the same column
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.name as name2 from f join d a on f.dim_id = a.id join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: lookups of the same column with an outer join in between
+  before: [setup]
+  sql: |
+    select f.id, a.name, e.code, b.name as name2, b.id as id2
+    from f join d a on f.dim_id = a.id left join e on f.other_id = e.id left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookups of the same columns with an outer join in between
+  before: [setup]
+  sql: |
+    select f.id, a.name, a.id as id1, e.code, b.name as name2, b.id as id2
+    from f left join d a on f.dim_id = a.id left join e on f.other_id = e.id left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# Semi and anti joins: the lookup only tells whether the row is found.
+- name: exists on the same table with a filter
+  before: [setup]
+  sql: |
+    select a.id, a.name from d a where exists (select 1 from da b where b.id = a.id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: not exists on the same table with a filter
+  before: [setup]
+  sql: |
+    select a.id, a.name from d a where not exists (select 1 from da b where b.id = a.id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: not exists on the same table without filter - only a NULL key has no match
+  before: [setup]
+  sql: |
+    select a.id, a.name from d a where not exists (select 1 from d b where b.id = a.id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: not exists on a table that an inner lookup already reads
+  before: [setup]
+  sql: |
+    select f.id, a.name from f join d a on f.dim_id = a.id
+    where not exists (select 1 from d b where b.id = f.dim_id and b.grp = 2);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: not exists on a table that a left lookup already reads
+  before: [setup]
+  sql: |
+    select f.id, a.name from f left join d a on f.dim_id = a.id
+    where not exists (select 1 from da b where b.id = f.dim_id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - not exists on a column that is not the key
+  before: [setup]
+  sql: |
+    select a.id, a.name from d a where not exists (select 1 from d b where b.grp = a.id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# The kept lookup is below an aggregation, a top-1 or a shared sub-plan.
+- name: lookup of a row that an aggregation grouped by its key already read
+  before: [setup]
+  sql: |
+    select t.dim_id, t.total, b.grp
+    from (select f.dim_id, sum(f.amt) as total from f join d a on f.dim_id = a.id group by f.dim_id) t
+    left join d b on t.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: lookup above an aggregation grouped by the key and another column
+  before: [setup]
+  sql: |
+    select t.dim_id, t.label, t.total, b.grp, b.name
+    from (select f.dim_id, f.label, sum(f.amt) as total from f join d a on f.dim_id = a.id where a.active group by f.dim_id, f.label) t
+    join d b on t.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left lookup above an aggregation over a left lookup of the same row
+  before: [setup]
+  sql: |
+    select t.dim_id, t.n, t.total, b.grp
+    from (select f.dim_id, max(a.name) as n, sum(f.amt) as total from f left join d a on f.dim_id = a.id group by f.dim_id) t
+    left join d b on t.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - lookup above an aggregation that is not grouped by the key
+  before: [setup]
+  sql: |
+    select t.label, t.dim, b.grp
+    from (select f.label, max(f.dim_id) as dim from f join d a on f.dim_id = a.id group by f.label) t
+    left join d b on t.dim = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: lookup above a top-1 per group
+  before: [setup]
+  sql: |
+    select x.other_id, x.name, b.grp
+    from (select distinct on (f.other_id) f.other_id, f.dim_id, a.name from f join d a on f.dim_id = a.id) x
+    left join d b on x.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: lookup above a ranking that keeps the first row of each group
+  before: [setup]
+  sql: |
+    select x.other_id, x.name, b.grp
+    from (
+      select other_id, dim_id, name from (
+        select f.other_id, f.dim_id, a.name, row_number() over (partition by f.other_id order by f.amt desc) as rn
+        from f left join d a on f.dim_id = a.id
+      ) r where rn = 1
+    ) x
+    join d b on x.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: lookup of a row that a shared sub-plan already outputs
+  before: [setup]
+  sql: |
+    with v as (select f.id, f.dim_id, f.amt, a.name, a.grp from f join d a on f.dim_id = a.id)
+    select x.id, x.grp as grp1, y.amt, b.grp as grp2
+    from v x join v y on x.amt = y.id left join d b on x.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - lookup of a column that the shared sub-plan does not output
+  before: [setup]
+  sql: |
+    with v as (select f.id, f.dim_id, f.amt, a.name from f join d a on f.dim_id = a.id)
+    select x.id, x.name, y.amt, b.grp
+    from v x join v y on x.amt = y.id left join d b on x.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# Lookups that are kept.
+- name: kept - lookups of two different rows
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on f.other_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - lookup on a column that is not the key
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.grp left join d b on f.dim_id = b.grp;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - lookup on a part of a composite key
+  before: [setup]
+  sql: |
+    select g.id, x.v, y.w from g left join p x on g.a = x.a and g.b = x.b left join p y on g.a = y.a;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - lookup on a composite key from crossed columns
+  before: [setup]
+  sql: |
+    select g.id, x.v, y.w from g left join p x on g.a = x.a and g.b = x.b left join p y on g.b = y.a and g.a = y.b;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - first left lookup has an extra condition
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id and f.amt > a.grp left join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - table without primary key
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.name as name2 from f left join nopk a on f.dim_id = a.id left join nopk b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - key compared behind a cast
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on f.dim_id::bigint = b.id::bigint;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - full outer join
+  before: [setup]
+  sql: |
+    select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id full join d b on f.dim_id = b.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# Lookups nested in a tree of joins: the removed lookup is a leaf of a tree of inner joins, or of
+# the preserved side of a left outer join of the tree, and the equality that designates its row
+# may come from any inner join of the tree.
+- id: setup_flat
+  sql: |
+    set streaming_merge_repeated_lookups = true;
+    create table f (id int primary key, dim_id int, other_id int, amt int, label varchar);
+    create table d (id int primary key, name varchar, grp int, active boolean);
+    create table e (id int primary key, code varchar);
+    create table g (id int primary key, a int, b int);
+    create table s (sid int primary key, id int, ts int);
+    create table h (rid int primary key, id int, x int);
+    create view sd as select s.sid, s.id, s.ts, d.name, d.active from s join d on s.id = d.id;
+    create view hd as select h.id, h.rid, e.code from h join d on h.id = d.id and d.active left join e on h.id = e.id;
+  expected_outputs: []
+- name: nested inner lookup - the equality comes from the join above
+  before: [setup_flat]
+  sql: |
+    select f.id, d.grp, x.ts, x.name from f join d on f.dim_id = d.id join sd x on d.id = x.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: nested inner lookup - the equality comes from a sibling join
+  before: [setup_flat]
+  sql: |
+    select f.id, d.grp, d2.name, s.ts from f join d on f.dim_id = d.id join s on s.id = f.dim_id join d d2 on d2.id = s.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: nested inner lookup with a filter on the removed side
+  before: [setup_flat]
+  sql: |
+    select f.id, d.grp, x.ts, x.name from f join d on f.dim_id = d.id join sd x on d.id = x.id where x.active;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: two left-joined copies of a table joined on its key
+  before: [setup_flat]
+  sql: |
+    select d.id, e.code, g.a, d2.name from d left join e on d.grp = e.id
+    join (d d2 left join g on d2.grp = g.id) on d.id = d2.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: left join of a chain that looks up the row of the left side
+  before: [setup_flat]
+  sql: |
+    select f.id, d.name, r.v, r.a from f join d on f.dim_id = d.id left join (
+      select d2.id, case when d2.active then 0 else coalesce(g.a, d2.grp) end as v, g.a
+      from d d2 join s on d2.id = s.id left join g on d2.id = g.id
+    ) r on d.id = r.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: left join of a chain whose joins all compare the removed lookup
+  before: [setup_flat]
+  sql: |
+    select f.id, d.name, y.sid, y.z from f join d on f.dim_id = d.id left join (
+      select g.id, s.sid, g.a + d2.grp as z from g join d d2 on g.id = d2.id join s on d2.id = s.id
+    ) y on d.id = y.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: left join of a left-joined copy of the table of the left side
+  before: [setup_flat]
+  sql: |
+    select f.id, r.name, r.code from f left join d on f.dim_id = d.id left join (
+      select d2.id, d2.name, e.code from d d2 left join e on d2.grp = e.id where d2.active
+    ) r on d.id = r.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: not exists on a chain that looks up the row of the left side
+  before: [setup_flat]
+  sql: |
+    select f.id from f join d on f.dim_id = d.id
+    where d.grp < 10 and not exists (
+      select 1 from s join d d2 on s.id = d2.id and d2.active left join e on s.id = e.id where s.id = f.dim_id
+    );
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: not exists on a chain whose rows the left side all carries
+  before: [setup_flat]
+  sql: |
+    select f.id from f join d on f.dim_id = d.id join h on h.id = d.id
+    where not exists (
+      select 1 from h h2 join d d2 on h2.id = d2.id and d2.active left join e on h2.id = e.id where h2.id = f.dim_id
+    );
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: not exists on a shared view whose rows the left side all carries
+  before: [setup_flat]
+  sql: |
+    select f.id, h.rid from f join d on f.dim_id = d.id join h on h.id = d.id
+    where not exists (select 1 from hd where hd.id = f.dim_id)
+    union all
+    select hd.id, hd.rid from hd;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: kept - exists on a shared view of which a join would be left
+  before: [setup_flat]
+  sql: |
+    select f.id from f join d on f.dim_id = d.id
+    where exists (select 1 from hd where hd.id = f.dim_id)
+    union all
+    select hd.id from hd;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: exists on a column that is not a key, carried by the left side
+  before: [setup_flat]
+  sql: |
+    select f.id, h.x from f join h on f.dim_id = h.id where exists (select 1 from h h2 where h2.id = f.dim_id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: not exists on a column that is not a key, carried by the padded side of an outer join
+  before: [setup_flat]
+  sql: |
+    select f.id, h.x from f left join h on f.other_id = h.id where not exists (select 1 from h h2 where h2.id = h.id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - not exists on a column that the outer join compares but does not bind
+  before: [setup_flat]
+  sql: |
+    select f.id, h.x from f left join h on f.other_id = h.id where not exists (select 1 from h h2 where h2.id = f.other_id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - exists on a column that is not a key, with a filter that the carried row may fail
+  before: [setup_flat]
+  sql: |
+    select f.id, h.x from f join h on f.dim_id = h.id where exists (select 1 from h h2 where h2.id = f.dim_id and h2.x > 0);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: lookup above an aggregation over a table function of the row
+  before: [setup_flat]
+  sql: |
+    select g.id, g.v, g.c, d2.name from (
+      select d.id, x.v, count(*) as c from d cross join unnest(array[d.grp, d.id]) as x(v) group by d.id, x.v
+    ) g join d d2 on g.id = d2.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: kept - nested lookup compared on a column that is not its key
+  before: [setup_flat]
+  sql: |
+    select f.id, d.grp, x.ts, x.name from f join d on f.dim_id = d.id
+    join (select s.id, s.ts, d2.name from s join d d2 on s.id = d2.grp) x on d.id = x.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: inner lookup of a row that a left join of the other side reads - the padded rows go
+  before: [setup_flat]
+  sql: |
+    select f.id, d.grp, x.ts, x.name from f join d on f.dim_id = d.id
+    join (select s.id, s.ts, d2.name from s left join d d2 on s.id = d2.id) x on d.id = x.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left join whose condition rejects the padded rows of a left join of its right side
+  before: [setup_flat]
+  sql: |
+    select f.id, r.name, r.code from f left join d on f.dim_id = d.id left join (
+      select d2.id, d2.name, e.code from d d2 left join e on d2.grp = e.id
+    ) r on d.id = r.id and r.code = 'x';
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - left join whose condition tests a column of a left join of its right side
+  before: [setup_flat]
+  sql: |
+    select f.id, r.name, r.code from f left join d on f.dim_id = d.id left join (
+      select d2.id, d2.name, e.code from d d2 left join e on d2.grp = e.id
+    ) r on d.id = r.id and r.code is null;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - nested lookups of two different rows
+  before: [setup_flat]
+  sql: |
+    select f.id, d.grp, x.ts, x.name from f join d on f.dim_id = d.id join sd x on f.other_id = x.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - unused inner join on the key - its row may be missing
+  before: [setup_flat]
+  sql: |
+    select f.id, f.amt from f join d on f.dim_id = d.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: unused left join on the key - removed by the simplification on unique keys
+  before: [setup_flat]
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    select f.id, f.amt from f left join d on f.dim_id = d.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# Lookups of a shared sub-plan with a unique key (an aggregation, a `DISTINCT`, a top-1 per
+# group), read twice on its key: both reads read the same rows.
+- name: two inner reads of a shared aggregation on its group key
+  before: [setup_flat]
+  sql: |
+    with q as (select grp, count(*) as c, max(name) as m from d group by grp)
+    select f.id, q1.c, q2.m from f join q q1 on f.other_id = q1.grp join q q2 on f.other_id = q2.grp;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: two left reads of a shared aggregation on its group key
+  before: [setup_flat]
+  sql: |
+    with q as (select grp, count(*) as c, max(name) as m from d group by grp)
+    select f.id, q1.c, q2.m from f left join q q1 on f.other_id = q1.grp left join q q2 on f.other_id = q2.grp;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: exists on a shared distinct that the left side already reads
+  before: [setup_flat]
+  sql: |
+    with u as (select distinct grp from d)
+    select f.id from f join u on f.other_id = u.grp where exists (select 1 from u u2 where u2.grp = f.other_id);
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: left join of a chain that reads a shared aggregation and the table of the left side again
+  before: [setup_flat]
+  sql: |
+    with pp as (select id, sum(a) as s from g group by id), m as (select id, sum(x) as s from h group by id)
+    select d.id, pp.s, y.z from d left join pp on d.id = pp.id left join (
+      select m.id, m.s - pp.s + d2.grp as z from m join d d2 on m.id = d2.id join pp on d2.id = pp.id
+    ) y on d.id = y.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: left join of a chain that reads a shared aggregation on a column that is not a key
+  before: [setup_flat]
+  sql: |
+    with pp as (select a, sum(b) as s from g group by a), m as (select id, sum(x) as s from h group by id)
+    select d.id, pp.s, y.z from d left join pp on d.id = pp.a left join (
+      select m.id, m.s - pp.s + d2.grp as z from m join d d2 on m.id = d2.id join pp on d2.id = pp.a
+    ) y on d.id = y.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - two reads of a shared aggregation on another column than its group key
+  before: [setup_flat]
+  sql: |
+    with q as (select grp, count(*) as c, max(name) as m from d group by grp)
+    select f.id, q1.c, q2.m from f join q q1 on f.other_id = q1.grp join q q2 on f.other_id = q2.c;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - two reads of a shared union, which has no unique key
+  before: [setup_flat]
+  sql: |
+    with u as (select id, name from d union all select id, code from e)
+    select f.id, u1.name, u2.name as n2 from f join u u1 on f.other_id = u1.id join u u2 on f.other_id = u2.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+
+# A lookup in the padded side of a left join, designated by a row that the other side carries.
+- name: lookup in the padded side of a left join of the right side of a left join
+  before: [setup_flat]
+  sql: |
+    select d.id, d.name, r.w from d left join (
+      select q.id, coalesce(q.s, o.grp) as w
+      from (select id, sum(x) as s from h group by id) q left join (select id, grp from d where grp > 0) o on q.id = o.id
+    ) r on d.id = r.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+  - stream_plan
+- name: lookup in the padded side of a left join of a tree of inner joins
+  before: [setup_flat]
+  sql: |
+    select f.id, d.name, x.ts, x.g2 from f join d on f.dim_id = d.id
+    join (select s.id, s.ts, d2.grp as g2 from s left join d d2 on s.id = d2.id and d2.active) x on f.dim_id = x.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream
+- name: kept - lookup in the padded side of a left join, on a column that is not its key
+  before: [setup_flat]
+  sql: |
+    select d.id, d.name, r.w from d left join (
+      select q.id, coalesce(q.s, o.grp) as w
+      from (select id, sum(x) as s from h group by id) q left join d o on q.id = o.grp
+    ) r on d.id = r.id;
+  expected_outputs:
+  - optimized_logical_plan_for_stream

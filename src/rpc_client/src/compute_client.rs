@@ -33,9 +33,11 @@ use risingwave_pb::task_service::batch_exchange_service_client::BatchExchangeSer
 use risingwave_pb::task_service::stream_exchange_service_client::StreamExchangeServiceClient;
 use risingwave_pb::task_service::task_service_client::TaskServiceClient;
 use risingwave_pb::task_service::{
-    CancelTaskRequest, CancelTaskResponse, CreateTaskRequest, ExecuteRequest, FastInsertRequest,
-    FastInsertResponse, GetDataRequest, GetDataResponse, GetStreamRequest, GetStreamResponse,
-    IngestDmlRequest, IngestDmlResponse, PbPermits, TaskInfoResponse, permits,
+    AdmitQueryRequest, AdmitQueryResponse, CancelTaskRequest, CancelTaskResponse,
+    CreateTaskRequest, ExecuteRequest, FastInsertRequest, FastInsertResponse,
+    GetBatchLimitsRequest, GetBatchLimitsResponse, GetDataRequest, GetDataResponse,
+    GetStreamRequest, GetStreamResponse, IngestDmlRequest, IngestDmlResponse, PbPermits,
+    TaskInfoResponse, permits,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -94,11 +96,22 @@ impl ComputeClient {
     }
 
     pub async fn get_data(&self, output_id: TaskOutputId) -> Result<Streaming<GetDataResponse>> {
+        self.get_data_with_wait(output_id, false).await
+    }
+
+    /// Same as [`Self::get_data`]; with `wait_for_producer`, the producer node waits (bounded)
+    /// for a producer task created later (`batch_phased_stages`).
+    pub async fn get_data_with_wait(
+        &self,
+        output_id: TaskOutputId,
+        wait_for_producer: bool,
+    ) -> Result<Streaming<GetDataResponse>> {
         Ok(self
             .batch_exchange_client
             .clone()
             .get_data(GetDataRequest {
                 task_output_id: Some(output_id),
+                wait_for_producer,
             })
             .await
             .map_err(RpcError::from_compute_status)?
@@ -163,11 +176,16 @@ impl ComputeClient {
         Ok((response_stream, permits_tx))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_task(
         &self,
         task_id: TaskId,
         plan: PlanFragment,
         expr_context: ExprContext,
+        spillable_operator_instances: u32,
+        spill_on_memory_wait: bool,
+        compact_shuffle_output: bool,
+        exchange_buffer_max_bytes: u64,
     ) -> Result<Streaming<TaskInfoResponse>> {
         Ok(self
             .task_client
@@ -177,6 +195,44 @@ impl ComputeClient {
                 plan: Some(plan),
                 tracing_context: TracingContext::from_current_span().to_protobuf(),
                 expr_context: Some(expr_context),
+                spillable_operator_instances,
+                spill_on_memory_wait,
+                compact_shuffle_output,
+                exchange_buffer_max_bytes,
+            })
+            .await
+            .map_err(RpcError::from_compute_status)?
+            .into_inner())
+    }
+
+    pub async fn get_batch_limits(&self) -> Result<GetBatchLimitsResponse> {
+        Ok(self
+            .task_client
+            .clone()
+            .get_batch_limits(GetBatchLimitsRequest {})
+            .await
+            .map_err(RpcError::from_compute_status)?
+            .into_inner())
+    }
+
+    /// Asks the node to admit a batch query. The returned stream yields one message once the
+    /// query is admitted, and must be kept until the query ends: the node holds the memory
+    /// reservation of the query for as long as the stream is open.
+    pub async fn admit_query(
+        &self,
+        query_id: String,
+        spillable_operator_instances: u32,
+        spill_on_memory_wait: bool,
+        extra_reservation_bytes: u64,
+    ) -> Result<Streaming<AdmitQueryResponse>> {
+        Ok(self
+            .task_client
+            .clone()
+            .admit_query(AdmitQueryRequest {
+                query_id,
+                spillable_operator_instances,
+                spill_on_memory_wait,
+                extra_reservation_bytes,
             })
             .await
             .map_err(RpcError::from_compute_status)?

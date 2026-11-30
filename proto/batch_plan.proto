@@ -29,6 +29,24 @@ message RowSeqScanNode {
   // The pushed down `batch_limit`. Max rows needed to return.
   optional uint64 limit = 6;
   common.BatchQueryEpoch query_epoch = 7;
+
+  // Memory of the storage reads of the scan, from the session variables of the query.
+  // `batch_scan_prefetch_budget_mb`, in bytes: the storage iterators of the scan stop prefetching
+  // while the blocks they hold exceed it. 0: no budget.
+  uint64 prefetch_budget_bytes = 8;
+  // `batch_scan_prefetch_within_query_limit`: the iterators stop prefetching while the memory of
+  // the query, or the batch memory of the node, is over its limit.
+  bool prefetch_within_query_limit = 9;
+  // `batch_scan_release_prefetch_after_ms`: once the output of the task has been held back for
+  // this long, the iterators drop their prefetched blocks until it moves again. 0: never.
+  uint32 release_prefetch_after_ms = 10;
+  // `batch_scan_max_open_vnode_iterators`: an unordered scan keeps at most this many vnode
+  // iterators open at once. 0: all at once.
+  uint32 max_open_vnode_iterators = 11;
+  // `batch_scan_adaptive_vnode_iterators`: an unordered scan opens its vnode iterators one after
+  // another, the next one only while the memory of the query and of the node are under their
+  // limits (always at least one open).
+  bool adaptive_vnode_iterators = 12;
 }
 
 message SysRowSeqScanNode {
@@ -283,11 +301,22 @@ message GroupTopNNode {
   uint64 offset = 3;
   repeated uint32 group_key = 4;
   bool with_ties = 5;
+  // `batch_spill_group_topn`: the operator spills its rows to disk when the memory of its query is
+  // short, and counts as a spillable operator of its query.
+  bool spill = 6;
 }
 
 message LimitNode {
   uint64 limit = 1;
   uint64 offset = 2;
+}
+
+// The distinct values of the group key columns of the input, `limit` of them at most: each value
+// is emitted the first time it is seen, and the input is no longer read once `limit` values were
+// emitted (`batch_limit_distinct`).
+message LimitDistinctNode {
+  repeated uint32 group_key = 1;
+  uint64 limit = 2;
 }
 
 message NestedLoopJoinNode {
@@ -379,6 +408,9 @@ message ExchangeSource {
   oneof local_execute_plan {
     LocalExecutePlan plan = 3;
   }
+  // `batch_phased_stages`: the producer task belongs to a deferred stage and may be created after
+  // its consumer, so the producer node waits (bounded) for it instead of failing at once.
+  bool wait_for_producer = 4;
 }
 
 message ExchangeNode {
@@ -452,6 +484,14 @@ message GetChannelDeltaStatsNode {
   optional uint64 time_offset = 2;
 }
 
+// A sub-plan computed once per task and read by several nodes of the same plan fragment
+// (`batch_share_identical_subplans`). The node with a child computes the sub-plan; the nodes with
+// the same `spool_id` and no child read the rows it computed.
+message SpoolNode {
+  uint32 spool_id = 1;
+  repeated plan_common.Field schema = 2;
+}
+
 message PlanNode {
   repeated PlanNode children = 1;
   reserved 22;
@@ -495,11 +535,31 @@ message PlanNode {
     VectorIndexNearestNode vector_index_nearest = 44;
     GetChannelDeltaStatsNode get_channel_delta_stats = 45;
     IcebergMetadataScanNode iceberg_metadata_scan = 46;
+    SpoolNode spool = 47;
+    LimitDistinctNode limit_distinct = 48;
     // The following nodes are used for testing.
     bool block_executor = 100;
     bool busy_loop_executor = 101;
   }
   string identity = 24;
+  // Cardinality feedback (session variable `batch_cardinality_feedback`): when set, the executor
+  // of this node counts the rows it outputs under this id, the id of the plan node in the
+  // frontend. Unset: nothing is counted.
+  // A high number, apart from the numbers of `node_body`.
+  optional uint32 cardinality_feedback_id = 200;
+}
+
+// The rows output by the executors of one plan node (`PlanNode.cardinality_feedback_id`) in one
+// task, for the cardinality feedback of batch queries.
+message OperatorCardinality {
+  uint32 node_id = 1;
+  // Rows output, summed over the executors of the node.
+  uint64 rows = 2;
+  // Executors of the node built in the task.
+  uint32 instances = 3;
+  // Executors of the node whose output ended normally: the other ones were stopped early (by a
+  // limit above them, a failure or a cancellation) and their rows are a lower bound.
+  uint32 completed = 4;
 }
 
 // ExchangeInfo determines how to distribute results to tasks of next stage.

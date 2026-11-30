@@ -22,7 +22,6 @@ use risingwave_common::row::{RowExt, repeat_n};
 use risingwave_common::types::{DataType, Datum};
 use risingwave_common::util::chunk_coalesce::DataChunkBuilder;
 use risingwave_common::util::iter_util::ZipEqDebug;
-use risingwave_common_estimate_size::EstimateSize;
 use risingwave_expr::expr::{BoxedExpression, build_from_prost as expr_build_from_prost};
 use risingwave_pb::batch_plan::plan_node::NodeBody;
 
@@ -31,7 +30,7 @@ use crate::executor::join::{JoinType, concatenate, convert_row_to_chunk};
 use crate::executor::{
     BoxedDataChunkStream, BoxedExecutor, BoxedExecutorBuilder, Executor, ExecutorBuilder,
 };
-use crate::task::ShutdownToken;
+use crate::task::{ExecutorMemory, ShutdownToken};
 
 /// Nested loop join executor.
 ///
@@ -63,6 +62,8 @@ pub struct NestedLoopJoinExecutor {
 
     /// Memory context used for recording memory usage of executor.
     mem_context: MemoryContext,
+    /// Where the recorded memory is taken from.
+    memory: ExecutorMemory,
 
     shutdown_rx: ShutdownToken,
 }
@@ -90,15 +91,19 @@ impl NestedLoopJoinExecutor {
         let mut chunk_builder = DataChunkBuilder::new(data_types, self.chunk_size);
 
         // Cache the outputs of left child
+        let mut memory = self.memory;
         let left: Vec<DataChunk> = {
             let mut ret = Vec::with_capacity(1024);
             #[for_await]
             for chunk in self.left_child.execute() {
                 let c = chunk?;
-                trace!("Estimated chunk size is {:?}", c.estimated_heap_size());
-                if !self.mem_context.add(c.estimated_heap_size() as i64) {
+                // A slice of an exchange is counted for its share of the shared columns.
+                trace!("Estimated chunk size is {:?}", c.kept_bytes());
+                if !self.mem_context.add(c.kept_bytes() as i64) {
                     Err(BatchError::OutOfMemory(self.mem_context.mem_limit()))?;
                 }
+                c.adopt_shared_memory();
+                memory.settle().await?;
                 ret.push(c);
             }
             ret
@@ -176,7 +181,7 @@ impl BoxedExecutorBuilder for NestedLoopJoinExecutor {
             .collect();
 
         let identity = source.plan_node().get_identity().clone();
-        let mem_context = source.context().create_executor_mem_context(&identity);
+        let mem_context = source.context().create_executor_memory(&identity);
 
         Ok(Box::new(NestedLoopJoinExecutor::new(
             join_expr,
@@ -201,9 +206,11 @@ impl NestedLoopJoinExecutor {
         right_child: BoxedExecutor,
         identity: String,
         chunk_size: usize,
-        mem_context: MemoryContext,
+        memory: impl Into<ExecutorMemory>,
         shutdown_rx: ShutdownToken,
     ) -> Self {
+        let memory = memory.into();
+        let mem_context = memory.meter();
         // TODO(Bowen): Merge this with derive schema in Logical Join (#790).
         let original_schema = match join_type {
             JoinType::LeftSemi | JoinType::LeftAnti => left_child.schema().clone(),
@@ -233,6 +240,7 @@ impl NestedLoopJoinExecutor {
             identity,
             chunk_size,
             mem_context,
+            memory,
             shutdown_rx,
         }
     }
@@ -251,7 +259,11 @@ impl NestedLoopJoinExecutor {
         // 1. Iterate over the right table by chunks.
         #[for_await]
         for right_chunk in right.execute() {
-            let right_chunk = right_chunk?;
+            // The joins below overwrite the visibility of the concatenated chunk with the result
+            // of the condition, and track the matched right rows by physical row: drop the
+            // invisible rows first (here and in the other join types), so that they are neither
+            // output again nor taken for unmatched rows.
+            let right_chunk = right_chunk?.compact_vis();
             // 2. Iterator over the left table by rows.
             for left_row in left.iter().flat_map(|chunk| chunk.rows()) {
                 shutdown_rx.check()?;
@@ -283,13 +295,14 @@ impl NestedLoopJoinExecutor {
         right: BoxedExecutor,
         shutdown_rx: ShutdownToken,
     ) {
-        let mut matched = BitmapBuilder::zeroed(left.iter().map(|chunk| chunk.capacity()).sum());
+        // One bit per visible row of the left table, in the order of `DataChunk::rows`.
+        let mut matched = BitmapBuilder::zeroed(left.iter().map(|chunk| chunk.cardinality()).sum());
         let right_data_types = right.schema().data_types();
         // Same as inner join except that a bitmap is used to track which row of the left table is
         // matched.
         #[for_await]
         for right_chunk in right.execute() {
-            let right_chunk = right_chunk?;
+            let right_chunk = right_chunk?.compact_vis();
             for (left_row_idx, left_row) in left.iter().flat_map(|chunk| chunk.rows()).enumerate() {
                 shutdown_rx.check()?;
                 let chunk = Self::concatenate_and_eval(
@@ -331,10 +344,10 @@ impl NestedLoopJoinExecutor {
         right: BoxedExecutor,
         shutdown_rx: ShutdownToken,
     ) {
-        let mut matched = BitmapBuilder::zeroed(left.iter().map(|chunk| chunk.capacity()).sum());
+        let mut matched = BitmapBuilder::zeroed(left.iter().map(|chunk| chunk.cardinality()).sum());
         #[for_await]
         for right_chunk in right.execute() {
-            let right_chunk = right_chunk?;
+            let right_chunk = right_chunk?.compact_vis();
             for (left_row_idx, left_row) in left.iter().flat_map(|chunk| chunk.rows()).enumerate() {
                 shutdown_rx.check()?;
                 if matched.is_set(left_row_idx) {
@@ -376,7 +389,7 @@ impl NestedLoopJoinExecutor {
     ) {
         #[for_await]
         for right_chunk in right.execute() {
-            let right_chunk = right_chunk?;
+            let right_chunk = right_chunk?.compact_vis();
             // Use a bitmap to track which row of the current right chunk is matched.
             let mut matched = BitmapBuilder::zeroed(right_chunk.capacity()).finish();
             for left_row in left.iter().flat_map(|chunk| chunk.rows()) {
@@ -421,7 +434,7 @@ impl NestedLoopJoinExecutor {
     ) {
         #[for_await]
         for right_chunk in right.execute() {
-            let mut right_chunk = right_chunk?;
+            let mut right_chunk = right_chunk?.compact_vis();
             let mut matched = BitmapBuilder::zeroed(right_chunk.capacity()).finish();
             for left_row in left.iter().flat_map(|chunk| chunk.rows()) {
                 shutdown_rx.check()?;
@@ -459,11 +472,11 @@ impl NestedLoopJoinExecutor {
         shutdown_rx: ShutdownToken,
     ) {
         let mut left_matched =
-            BitmapBuilder::zeroed(left.iter().map(|chunk| chunk.capacity()).sum());
+            BitmapBuilder::zeroed(left.iter().map(|chunk| chunk.cardinality()).sum());
         let right_data_types = right.schema().data_types();
         #[for_await]
         for right_chunk in right.execute() {
-            let right_chunk = right_chunk?;
+            let right_chunk = right_chunk?.compact_vis();
             let mut right_matched = BitmapBuilder::zeroed(right_chunk.capacity()).finish();
             for (left_row_idx, left_row) in left.iter().flat_map(|chunk| chunk.rows()).enumerate() {
                 shutdown_rx.check()?;
@@ -838,5 +851,84 @@ mod tests {
         test_fixture.do_test_shutdown().await;
         let test_fixture = TestFixture::with_join_type(JoinType::RightAnti);
         test_fixture.do_test_shutdown().await;
+    }
+
+    /// Rows hidden by the visibility of their chunk are not part of the input, on either side and
+    /// for every join type, whatever the condition gives for them: the join outputs what it
+    /// outputs once its inputs are compacted.
+    #[tokio::test]
+    async fn test_invisible_rows_same_as_compacted_inputs() {
+        let left_chunks = [
+            "i f
+             1 6.1
+             2 8.4 D
+             3 3.9",
+            "i f
+             3 6.6 D
+             4 0.7
+             6 5.5 D
+             6 5.6
+             8 7.0",
+        ];
+        let right_chunks = [
+            "i F
+             2 6.1
+             3 8.9 D
+             6 3.4
+             8 3.5 D",
+            " i F
+              9 7.5 D
+             10 .
+              3 8
+             12 .   D",
+        ];
+        let executor = |types: [DataType; 2], chunks: &[&str], compact: bool| -> BoxedExecutor {
+            let mut executor =
+                MockExecutor::new(Schema::new(types.into_iter().map(Field::unnamed).collect()));
+            for chunk in chunks {
+                let chunk = DataChunk::from_pretty(chunk);
+                assert!(!chunk.is_vis_compacted());
+                executor.add(if compact { chunk.compact_vis() } else { chunk });
+            }
+            Box::new(executor)
+        };
+
+        for join_type in [
+            JoinType::Inner,
+            JoinType::LeftOuter,
+            JoinType::LeftSemi,
+            JoinType::LeftAnti,
+            JoinType::RightOuter,
+            JoinType::RightSemi,
+            JoinType::RightAnti,
+            JoinType::FullOuter,
+        ] {
+            // An equality, which is also evaluated for the hidden rows (vectorized comparison),
+            // and a condition that is true for every row, hidden or not.
+            for cond in ["(equal:boolean $0:int4 $2:int4)", "true:boolean"] {
+                let join = |compact: bool| -> BoxedExecutor {
+                    let output_indices = match join_type {
+                        JoinType::LeftSemi
+                        | JoinType::LeftAnti
+                        | JoinType::RightSemi
+                        | JoinType::RightAnti => vec![0, 1],
+                        _ => vec![0, 1, 2, 3],
+                    };
+                    Box::new(NestedLoopJoinExecutor::new(
+                        build_from_pretty(cond),
+                        join_type,
+                        output_indices,
+                        executor([DataType::Int32, DataType::Float32], &left_chunks, compact),
+                        executor([DataType::Int32, DataType::Float64], &right_chunks, compact),
+                        "NestedLoopJoinExecutor".into(),
+                        CHUNK_SIZE,
+                        MemoryContext::none(),
+                        ShutdownToken::empty(),
+                    ))
+                };
+                println!("{join_type:?}, condition: {cond}");
+                diff_executor_output(join(false), join(true)).await;
+            }
+        }
     }
 }

@@ -1,0 +1,86 @@
+# Tests for `KeyStarJoinRule` (`streaming_group_key_star_joins`, `batch_group_key_star_joins`):
+# consecutive left outer joins on the same key column of the preserved side join their right sides
+# together on the key first (full outer joins, the key coalesced), and the preserved side once.
+- id: tables
+  sql: |
+    create table r (id int primary key, c1 varchar, c2 varchar, c3 varchar, arr jsonb, k2 int);
+    create table a (aid int primary key, rid int, x varchar);
+    create table b (bid int primary key, rid int, y varchar);
+    create table c (cid int primary key, rid int, z int);
+    create table n (id int primary key, x int);
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_group_key_star_joins = true;
+    set batch_group_key_star_joins = true;
+  expected_outputs: []
+
+- name: off by default - four left joins on the key of a wide preserved side
+  before: [tables]
+  sql: |
+    select r.id, r.c1, r.arr, a.x, bb.ys, c.z
+    from r left join a on r.id = a.rid
+    left join (select rid, string_agg(y, ',' order by y) as ys from b group by rid) bb on r.id = bb.rid
+    left join c on r.id = c.rid;
+  expected_outputs:
+  - stream_plan
+
+- name: left joins on the key of a wide preserved side, one right side aggregated
+  before: [tables, setup]
+  sql: |
+    select r.id, r.c1, r.arr, a.x, bb.ys, c.z
+    from r left join a on r.id = a.rid
+    left join (select rid, string_agg(y, ',' order by y) as ys from b group by rid) bb on r.id = bb.rid
+    left join c on r.id = c.rid;
+  expected_outputs:
+  - stream_plan
+  - batch_plan
+
+- name: two left joins, a filter above
+  before: [tables, setup]
+  sql: |
+    select r.id, r.arr, a.x, c.z from r left join a on r.id = a.rid left join c on c.rid = r.id where c.z is null or a.x <> 'q';
+  expected_outputs:
+  - stream_plan
+
+- name: a condition on the right side only, pushed into it before the rewrite
+  before: [tables, setup]
+  sql: |
+    select r.id, r.arr, a.x, c.z from r left join a on r.id = a.rid left join c on r.id = c.rid and c.z > 0;
+  expected_outputs:
+  - stream_plan
+
+- name: kept - an extra condition on both sides in the second join
+  before: [tables, setup]
+  sql: |
+    select r.id, r.arr, a.x, c.z from r left join a on r.id = a.rid left join c on r.id = c.rid and c.z > r.k2;
+  expected_outputs:
+  - stream_plan
+
+- name: kept - the second join is on another column of the preserved side
+  before: [tables, setup]
+  sql: |
+    select r.id, r.arr, a.x, c.z from r left join a on r.id = a.rid left join c on r.k2 = c.rid;
+  expected_outputs:
+  - stream_plan
+
+- name: kept - a narrow preserved side
+  before: [tables, setup]
+  sql: |
+    select n.id, n.x as nx, a.x, b.y from n left join a on n.id = a.rid left join b on n.id = b.rid;
+  expected_outputs:
+  - stream_plan
+
+- name: kept - an inner join between the left joins
+  before: [tables, setup]
+  sql: |
+    select r.id, r.arr, a.x, c.z from r left join a on r.id = a.rid join c on r.id = c.rid;
+  expected_outputs:
+  - stream_plan
+
+- name: kept - null-safe equality
+  before: [tables, setup]
+  sql: |
+    select r.id, r.arr, a.x, c.z from r left join a on r.id is not distinct from a.rid left join c on r.id is not distinct from c.rid;
+  expected_outputs:
+  - stream_plan

@@ -15,6 +15,7 @@
 use std::collections::{HashMap, hash_map};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use parking_lot::Mutex;
@@ -24,16 +25,26 @@ use risingwave_common::util::runtime::BackgroundShutdownRuntime;
 use risingwave_common::util::tracing::TracingContext;
 use risingwave_pb::batch_plan::{PbTaskId, PbTaskOutputId, PlanFragment};
 use risingwave_pb::plan_common::ExprContext;
+use risingwave_pb::task_service::TaskInfoResponse;
 use risingwave_pb::task_service::task_info_response::TaskStatus;
-use risingwave_pb::task_service::{GetDataResponse, TaskInfoResponse};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::Sender;
-use tonic::Status;
 
 use super::BatchTaskContext;
 use crate::error::Result;
 use crate::monitor::BatchManagerMetrics;
-use crate::rpc::service::exchange::GrpcExchangeWriter;
+use crate::rpc::service::exchange::{GetDataItem, HeldExchangeWriter};
+use crate::task::output_buffer::HeldBytes;
+use crate::task::query_memory::{QueryMemory, QueryMemoryLimits, QueryMemoryRegistry};
 use crate::task::{BatchTaskExecution, StateReporter, TaskId, TaskOutput, TaskOutputId};
+
+/// How long a consumer waits for a producer task that does not exist yet on the node.
+///
+/// With `batch_phased_stages`, the frontend creates the tasks of the stages that feed the probe
+/// side of a hash join only after its build side finished, while their consumer already knows
+/// where they will run: it may ask for their output before they are created. Without it, a
+/// consumer only starts once its producers exist, and a missing task is one that was cancelled.
+pub const MISSING_TASK_WAIT: Duration = Duration::from_secs(120);
 
 pub mod await_tree_key {
     /// Await-tree key type for batch tasks.
@@ -47,6 +58,9 @@ pub struct BatchManager {
     /// Every task id has a corresponding task execution.
     tasks: Arc<Mutex<HashMap<TaskId, Arc<BatchTaskExecution>>>>,
 
+    /// Notified each time a task is added to `tasks`.
+    task_created: Arc<Notify>,
+
     /// Runtime for the batch manager.
     runtime: Arc<BackgroundShutdownRuntime>,
 
@@ -55,6 +69,9 @@ pub struct BatchManager {
 
     /// Memory context used for batch tasks in cn.
     mem_context: MemoryContext,
+
+    /// Memory of the queries that run tasks on this node.
+    query_memories: QueryMemoryRegistry,
 
     /// Metrics for batch manager.
     metrics: Arc<BatchManagerMetrics>,
@@ -83,11 +100,14 @@ impl BatchManager {
         };
 
         let mem_context = MemoryContext::root(metrics.batch_total_mem.clone(), mem_limit);
+        let query_memories = QueryMemoryRegistry::new(mem_context.clone(), &config);
         BatchManager {
             tasks: Arc::new(Mutex::new(HashMap::new())),
+            task_created: Arc::new(Notify::new()),
             runtime: Arc::new(runtime.into()),
             config,
             metrics,
+            query_memories,
             mem_context,
             await_tree_reg: await_tree_config.map(await_tree::Registry::new),
         }
@@ -104,6 +124,48 @@ impl BatchManager {
 
     pub fn memory_context_ref(&self) -> MemoryContext {
         self.mem_context.clone()
+    }
+
+    /// The memory limits that this node applies to batch queries.
+    pub fn query_memory_limits(&self) -> QueryMemoryLimits {
+        self.query_memories.limits()
+    }
+
+    /// The memory of the given query on this node, shared by all its tasks.
+    /// `spill_on_memory_wait`: `batch_spill_on_memory_wait` of the query.
+    pub fn query_memory(
+        &self,
+        query_id: &str,
+        spillable_operator_instances: u32,
+        spill_on_memory_wait: bool,
+    ) -> Arc<QueryMemory> {
+        self.query_memory_with_extra(
+            query_id,
+            spillable_operator_instances,
+            spill_on_memory_wait,
+            0,
+        )
+    }
+
+    /// The same as [`Self::query_memory`], with `extra_reservation_bytes`
+    /// (`batch_admission_by_estimate`) reserved at admission on top of the pool of the spillable
+    /// operators, when this call creates the memory of the query.
+    pub fn query_memory_with_extra(
+        &self,
+        query_id: &str,
+        spillable_operator_instances: u32,
+        spill_on_memory_wait: bool,
+        extra_reservation_bytes: u64,
+    ) -> Arc<QueryMemory> {
+        let query_memory = self.query_memories.get_or_create_with_extra(
+            query_id,
+            spillable_operator_instances,
+            extra_reservation_bytes,
+        );
+        if spill_on_memory_wait {
+            query_memory.enable_spill_on_memory_wait();
+        }
+        query_memory
     }
 
     pub async fn fire_task(
@@ -130,6 +192,7 @@ impl BatchManager {
         // it's possible do not found parent task id in theory.
         let ret = if let hash_map::Entry::Vacant(e) = self.tasks.lock().entry(task_id.clone()) {
             e.insert(task.clone());
+            self.task_created.notify_waiters();
 
             let this = self.clone();
             let task_id = task_id.clone();
@@ -198,6 +261,7 @@ impl BatchManager {
                     task_id: Some(task_id.to_prost()),
                     task_status: TaskStatus::Ping.into(),
                     error_message: "".to_owned(),
+                    cardinalities: vec![],
                 })
                 .await
                 .is_err()
@@ -212,7 +276,7 @@ impl BatchManager {
 
     pub fn get_data(
         &self,
-        tx: Sender<std::result::Result<GetDataResponse, Status>>,
+        tx: Sender<GetDataItem>,
         peer_addr: SocketAddr,
         pb_task_output_id: &PbTaskOutputId,
     ) -> Result<()> {
@@ -220,7 +284,7 @@ impl BatchManager {
         tracing::debug!(target: "events::compute::exchange", peer_addr = %peer_addr, from = ?task_id, "serve exchange RPC");
         let mut task_output = self.take_output(pb_task_output_id)?;
         self.runtime.spawn(async move {
-            let mut writer = GrpcExchangeWriter::new(tx.clone());
+            let mut writer = HeldExchangeWriter::new(tx.clone());
             tokio::select! {
                 result = task_output.take_data(&mut writer) => match result {
                     Ok(_) => {
@@ -231,12 +295,40 @@ impl BatchManager {
                         );
                         Ok(())
                     }
-                    Err(e) => tx.send(Err(e.into())).await,
+                    Err(e) => tx.send((Err(e.into()), HeldBytes::none())).await,
                 },
                 _ = tx.closed() => Ok(()),
             }
         });
         Ok(())
+    }
+
+    /// Waits for the producer task `task_id` (at most [`MISSING_TASK_WAIT`]) only when
+    /// `wait_for_producer` is set, i.e. the producer belongs to a deferred stage
+    /// (`batch_phased_stages`). Otherwise returns at once, and a missing task fails at once.
+    pub async fn wait_for_producer(&self, task_id: &TaskId, wait_for_producer: bool) {
+        if wait_for_producer {
+            self.wait_for_task(task_id, MISSING_TASK_WAIT).await;
+        }
+    }
+
+    /// Waits until the task exists on this node, at most `timeout` (see [`MISSING_TASK_WAIT`]).
+    /// Returns at once when it already exists; the caller then looks the task up as usual and
+    /// fails if it is still missing.
+    pub async fn wait_for_task(&self, task_id: &TaskId, timeout: Duration) {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            // Registered before the check, so that a task created in between is not missed.
+            let notified = self.task_created.notified();
+            let mut notified = std::pin::pin!(notified);
+            notified.as_mut().enable();
+            if self.tasks.lock().contains_key(task_id) {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return;
+            }
+        }
     }
 
     pub fn take_output(&self, output_id: &PbTaskOutputId) -> Result<TaskOutput> {
@@ -367,6 +459,7 @@ mod tests {
                 children: vec![],
                 identity: "".to_owned(),
                 node_body: Some(NodeBody::BusyLoopExecutor(true)),
+                cardinality_feedback_id: None,
             }),
             exchange_info: Some(ExchangeInfo {
                 mode: DistributionMode::Single as i32,
@@ -399,6 +492,7 @@ mod tests {
                 children: vec![],
                 identity: "".to_owned(),
                 node_body: Some(NodeBody::BusyLoopExecutor(true)),
+                cardinality_feedback_id: None,
             }),
             exchange_info: Some(ExchangeInfo {
                 mode: DistributionMode::Single as i32,
@@ -419,5 +513,229 @@ mod tests {
             .unwrap()
             .abort("Abort Test".to_owned());
         assert!(manager.wait_until_task_aborted(&task_id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_cancel_task_blocked_on_a_full_output() {
+        let manager = Arc::new(BatchManager::new(
+            BatchConfig::default(),
+            BatchManagerMetrics::for_test(),
+            u64::MAX,
+            None,
+        ));
+        // An executor that produces chunks forever, and no consumer for its output.
+        let plan = PlanFragment {
+            root: Some(PlanNode {
+                children: vec![],
+                identity: "".to_owned(),
+                node_body: Some(NodeBody::BusyLoopExecutor(true)),
+                cardinality_feedback_id: None,
+            }),
+            exchange_info: Some(ExchangeInfo {
+                mode: DistributionMode::Single as i32,
+                distribution: None,
+            }),
+        };
+        let pb_task_id = PbTaskId {
+            query_id: "blocked".to_owned(),
+            stage_id: 0,
+            task_id: 0,
+        };
+        manager.fire_task_for_test(&pb_task_id, plan).await.unwrap();
+        let task_id = TaskId::from(&pb_task_id);
+        let task = manager.tasks.lock().get(&task_id).unwrap().clone();
+        // The output channel fills up: the task now waits to send.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(task.check_if_running().is_ok());
+
+        // Once cancelled, the task ends instead of waiting forever for a consumer, so that the
+        // memory reservation of its query and everything it holds are given back.
+        manager.cancel_task(&pb_task_id);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while task.check_if_running().is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the cancelled task still runs");
+    }
+
+    #[tokio::test]
+    async fn test_output_taken_after_the_task_ended() {
+        let manager = Arc::new(BatchManager::new(
+            BatchConfig::default(),
+            BatchManagerMetrics::for_test(),
+            u64::MAX,
+            None,
+        ));
+        // An executor that produces nothing and ends at once.
+        let plan = PlanFragment {
+            root: Some(PlanNode {
+                children: vec![],
+                identity: "".to_owned(),
+                node_body: Some(NodeBody::BusyLoopExecutor(false)),
+                cardinality_feedback_id: None,
+            }),
+            exchange_info: Some(ExchangeInfo {
+                mode: DistributionMode::Single as i32,
+                distribution: None,
+            }),
+        };
+        let pb_task_id = PbTaskId {
+            query_id: "ended".to_owned(),
+            stage_id: 0,
+            task_id: 0,
+        };
+        manager.fire_task_for_test(&pb_task_id, plan).await.unwrap();
+        let task_id = TaskId::from(&pb_task_id);
+        let task = manager.tasks.lock().get(&task_id).unwrap().clone();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while task.check_if_running().is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the task does not end");
+
+        // The consumer comes after the end of the task: the output is still there.
+        let output_id = PbTaskOutputId {
+            task_id: Some(pb_task_id),
+            output_id: 0,
+        };
+        assert!(manager.take_output(&output_id).is_ok());
+    }
+
+    /// `batch_phased_stages`: a consumer may ask for the output of a task created later.
+    #[tokio::test]
+    async fn test_wait_for_a_task_created_later() {
+        use std::time::Duration;
+
+        let manager = Arc::new(BatchManager::new(
+            BatchConfig::default(),
+            BatchManagerMetrics::for_test(),
+            u64::MAX,
+            None,
+        ));
+        let pb_task_id = PbTaskId {
+            query_id: "later".to_owned(),
+            stage_id: 1,
+            task_id: 0,
+        };
+        let task_id = TaskId::from(&pb_task_id);
+
+        // A task that never comes: the wait ends at its bound.
+        let missing = TaskId {
+            query_id: "never".to_owned(),
+            stage_id: 1,
+            task_id: 0,
+        };
+        let start = std::time::Instant::now();
+        manager
+            .wait_for_task(&missing, Duration::from_millis(50))
+            .await;
+        assert!(start.elapsed() >= Duration::from_millis(50));
+
+        // A task created while the consumer waits: the wait ends when it is created.
+        let waiter = {
+            let manager = manager.clone();
+            let task_id = task_id.clone();
+            tokio::spawn(async move {
+                manager
+                    .wait_for_task(&task_id, Duration::from_secs(60))
+                    .await;
+                manager.tasks.lock().contains_key(&task_id)
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let plan = PlanFragment {
+            root: Some(PlanNode {
+                children: vec![],
+                identity: "".to_owned(),
+                node_body: Some(NodeBody::BusyLoopExecutor(false)),
+                cardinality_feedback_id: None,
+            }),
+            exchange_info: Some(ExchangeInfo {
+                mode: DistributionMode::Single as i32,
+                distribution: None,
+            }),
+        };
+        manager.fire_task_for_test(&pb_task_id, plan).await.unwrap();
+        let found = tokio::time::timeout(Duration::from_secs(10), waiter)
+            .await
+            .expect("the wait did not end when the task was created")
+            .unwrap();
+        assert!(found);
+
+        // An existing task: no wait at all.
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            manager.wait_for_task(&task_id, Duration::from_secs(60)),
+        )
+        .await
+        .expect("waited for an existing task");
+    }
+
+    /// The wait for a missing producer happens only for the sources of a deferred stage
+    /// (`wait_for_producer`); any other missing task fails at once, as without phased stages.
+    #[tokio::test]
+    async fn test_wait_for_producer_only_when_asked() {
+        use std::time::Duration;
+
+        let manager = Arc::new(BatchManager::new(
+            BatchConfig::default(),
+            BatchManagerMetrics::for_test(),
+            u64::MAX,
+            None,
+        ));
+        let pb_task_id = PbTaskId {
+            query_id: "deferred".to_owned(),
+            stage_id: 2,
+            task_id: 0,
+        };
+        let task_id = TaskId::from(&pb_task_id);
+        let output_id = PbTaskOutputId {
+            task_id: Some(pb_task_id.clone()),
+            output_id: 0,
+        };
+
+        // Without the flag: no wait, the missing task fails at once.
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            manager.wait_for_producer(&task_id, false),
+        )
+        .await
+        .expect("waited for a producer without the flag");
+        let error = manager.take_output(&output_id).unwrap_err();
+        assert!(error.to_string().contains("not found"), "{:?}", error);
+
+        // With the flag: a task created while the consumer waits is found.
+        let waiter = {
+            let manager = manager.clone();
+            let task_id = task_id.clone();
+            let output_id = output_id.clone();
+            tokio::spawn(async move {
+                manager.wait_for_producer(&task_id, true).await;
+                manager.take_output(&output_id).is_ok()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let plan = PlanFragment {
+            root: Some(PlanNode {
+                children: vec![],
+                identity: "".to_owned(),
+                node_body: Some(NodeBody::BusyLoopExecutor(false)),
+                cardinality_feedback_id: None,
+            }),
+            exchange_info: Some(ExchangeInfo {
+                mode: DistributionMode::Single as i32,
+                distribution: None,
+            }),
+        };
+        manager.fire_task_for_test(&pb_task_id, plan).await.unwrap();
+        let found = tokio::time::timeout(Duration::from_secs(10), waiter)
+            .await
+            .expect("the wait did not end when the producer was created")
+            .unwrap();
+        assert!(found);
     }
 }

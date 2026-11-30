@@ -24,7 +24,9 @@ use risingwave_common::util::epoch::EpochPair;
 use risingwave_common::util::iter_util::ZipEqFast;
 use risingwave_common_estimate_size::EstimateSize;
 use risingwave_common_estimate_size::collections::EstimatedHashMap;
-use risingwave_expr::aggregate::{AggCall, BoxedAggregateFunction, build_retractable};
+use risingwave_expr::aggregate::{
+    AggCall, AggType, BoxedAggregateFunction, PbAggKind, build_retractable,
+};
 use risingwave_pb::stream_plan::PbAggNodeVersion;
 
 use super::agg_group::{
@@ -206,6 +208,22 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 .eq(0..group_key_len)
         );
 
+        // `internal_last_seen_value` gives the right value only when its input is consistent, at
+        // a barrier, and its intermediate state (the value alone) cannot carry the changes it
+        // received since. A group flushed before the barrier may be evicted and read back from
+        // the intermediate state table, losing these changes: keep the dirty groups of such an
+        // aggregation until the barrier.
+        let max_dirty_groups_heap_size = if args.agg_calls.iter().any(|call| {
+            matches!(
+                call.agg_type,
+                AggType::Builtin(PbAggKind::InternalLastSeenValue)
+            )
+        }) {
+            usize::MAX
+        } else {
+            args.extra.max_dirty_groups_heap_size
+        };
+
         Ok(Self {
             input: args.input,
             inner: ExecutorInner {
@@ -226,7 +244,7 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 watermark_sequence: args.watermark_epoch,
                 extreme_cache_size: args.extreme_cache_size,
                 chunk_size: args.extra.chunk_size,
-                max_dirty_groups_heap_size: args.extra.max_dirty_groups_heap_size,
+                max_dirty_groups_heap_size,
                 emit_on_window_close: args.extra.emit_on_window_close,
             },
         })

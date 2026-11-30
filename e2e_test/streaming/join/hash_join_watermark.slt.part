@@ -48,16 +48,6 @@ WHERE job_name = 'hash_join_wm_mv' AND name LIKE '%hashjoindegreeleft%'
 ORDER BY id
 LIMIT 1
 
-let right_state_compaction_group_id
-SELECT id
-FROM rw_catalog.rw_hummock_compaction_group_configs
-WHERE member_tables @> ('[' || $right_state_tid || ']')::jsonb
-
-let left_degree_compaction_group_id
-SELECT id
-FROM rw_catalog.rw_hummock_compaction_group_configs
-WHERE member_tables @> ('[' || $left_degree_tid || ']')::jsonb
-
 # Insert one old pair first.
 statement ok
 INSERT INTO hwm_right VALUES (100, '2024-01-01 00:00:00+00');
@@ -78,10 +68,10 @@ SELECT count(*) FROM hash_join_wm_eowc_mv;
 
 # Before watermark advances, manual compaction should not reclaim the only old row.
 system ok
-./risedev ctl hummock trigger-manual-compaction --exclusive -c "$right_state_compaction_group_id" -t "$right_state_tid" -l 0,6
+e2e_test/streaming/join/compact_state_table.sh "$right_state_tid"
 
 system ok
-./risedev ctl hummock trigger-manual-compaction --exclusive -c "$left_degree_compaction_group_id" -t "$left_degree_tid" -l 0,6
+e2e_test/streaming/join/compact_state_table.sh "$left_degree_tid"
 
 # Check exact state rows instead of only row counts.
 query IT rowsort retry 21 backoff 1s
@@ -135,10 +125,10 @@ SELECT * FROM hash_join_wm_eowc_mv;
 1 100 2024-01-01 00:00:00+00:00
 
 system ok
-./risedev ctl hummock trigger-manual-compaction --exclusive -c "$right_state_compaction_group_id" -t "$right_state_tid" -l 0,6
+e2e_test/streaming/join/compact_state_table.sh "$right_state_tid"
 
 system ok
-./risedev ctl hummock trigger-manual-compaction --exclusive -c "$left_degree_compaction_group_id" -t "$left_degree_tid" -l 0,6
+e2e_test/streaming/join/compact_state_table.sh "$left_degree_tid"
 
 # After compaction, only the newer (00:00:10) state should remain.
 query IT rowsort retry 21 backoff 1s
@@ -201,10 +191,10 @@ SELECT * FROM hash_join_wm_eowc_mv;
 3 200 2024-01-01 00:00:10+00:00
 
 system ok
-./risedev ctl hummock trigger-manual-compaction --exclusive -c "$right_state_compaction_group_id" -t "$right_state_tid" -l 0,6
+e2e_test/streaming/join/compact_state_table.sh "$right_state_tid"
 
 system ok
-./risedev ctl hummock trigger-manual-compaction --exclusive -c "$left_degree_compaction_group_id" -t "$left_degree_tid" -l 0,6
+e2e_test/streaming/join/compact_state_table.sh "$left_degree_tid"
 
 # Compact again after next watermark advance and keep only the latest state.
 query IT rowsort retry 21 backoff 1s

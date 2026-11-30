@@ -18,6 +18,7 @@ use std::ops::Deref;
 use fixedbitset::FixedBitSet;
 use itertools::{EitherOrBoth, Itertools};
 use pretty_xmlish::{Pretty, XmlNode};
+use risingwave_common::types::DataType;
 use risingwave_expr::bail;
 use risingwave_pb::expr::expr_node::PbType;
 use risingwave_pb::plan_common::{AsOfJoinDesc, JoinType, PbAsOfJoinInequalityType};
@@ -730,6 +731,10 @@ impl ExprVisitable for LogicalJoin {
 /// 4. We then rewrite the `ExprImpl`, by replacing `InputRef` column indices with the equivalent in
 ///    the other side.
 ///
+/// Two equal values are not always indistinguishable: `1.0 = 1.00` for `numeric` but their texts
+/// differ, `-0.0 = 0.0` for floats, `'1 day' = '24 hours'` for intervals. The predicate must give
+/// the same result on both sides of the equalities, see [`respects_column_equality`].
+///
 /// # Arguments
 ///
 /// Suppose we derive a predicate from the left side to be pushed to the right side.
@@ -741,7 +746,7 @@ fn derive_predicate_from_eq_condition(
     col_num: usize,
     expr_is_left: bool,
 ) -> Option<ExprImpl> {
-    if expr.is_impure() {
+    if expr.is_impure() || !respects_column_equality(expr) {
         return None;
     }
     let eq_indices = eq_condition
@@ -790,6 +795,94 @@ fn derive_predicate_from_eq_condition(
         }
         .rewrite_expr(expr.clone()),
     )
+}
+
+/// Whether two equal values of this type are indistinguishable: any expression gives the same
+/// result for both. Integers, booleans, strings and byte strings (compared byte by byte), dates,
+/// times and timestamps (one representation per instant, the time zone of `timestamptz` only
+/// changes its text, the same way for both). Not `numeric` (`1.0 = 1.00`), floats (`-0.0 = 0.0`),
+/// `interval` (`'1 day' = '24 hours'`), `jsonb` (the numbers `1` and `1.0`), nor the composite
+/// types, whose fields may be of these types.
+fn equal_values_are_identical(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Boolean
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::Int256
+            | DataType::Serial
+            | DataType::Varchar
+            | DataType::Bytea
+            | DataType::Date
+            | DataType::Time
+            | DataType::Timestamp
+            | DataType::Timestamptz
+    )
+}
+
+/// Whether the order of this type agrees with its equality, so that two equal values compare the
+/// same way with any value, though they may differ otherwise: `numeric`, floats (`NaN` equals
+/// `NaN` and is greater than any number) and `interval` (compared by their length).
+fn order_agrees_with_equality(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Decimal | DataType::Float32 | DataType::Float64 | DataType::Interval
+    )
+}
+
+/// Whether `expr` gives the same result for any two rows whose columns are pairwise equal, so that
+/// a predicate on one side of the equalities of a join holds on the other side too. A column of a
+/// type whose equal values are identical can be used in any way; any column can be tested for
+/// `NULL`; a column of a type whose order agrees with its equality can be compared with values
+/// that do not depend on any column. Anything else, such as `x::varchar = '1.0'` on a `numeric`,
+/// does not respect the equality. Shared with `TransitivePredicateRule`.
+pub(crate) fn respects_column_equality(expr: &ExprImpl) -> bool {
+    let ordered_column = |expr: &ExprImpl| {
+        expr.as_input_ref()
+            .is_some_and(|input_ref| order_agrees_with_equality(&input_ref.return_type()))
+    };
+    match expr {
+        ExprImpl::InputRef(input_ref) => equal_values_are_identical(&input_ref.return_type()),
+        ExprImpl::FunctionCall(call) => {
+            let inputs = call.inputs();
+            let compared = match call.func_type() {
+                ExprType::IsNull | ExprType::IsNotNull => {
+                    inputs.len() == 1 && inputs[0].as_input_ref().is_some()
+                }
+                ExprType::Equal
+                | ExprType::NotEqual
+                | ExprType::LessThan
+                | ExprType::LessThanOrEqual
+                | ExprType::GreaterThan
+                | ExprType::GreaterThanOrEqual
+                | ExprType::IsDistinctFrom
+                | ExprType::IsNotDistinctFrom => {
+                    inputs.len() == 2
+                        && ((ordered_column(&inputs[0]) && !inputs[1].has_input_ref())
+                            || (ordered_column(&inputs[1]) && !inputs[0].has_input_ref()))
+                }
+                ExprType::In => {
+                    !inputs.is_empty()
+                        && ordered_column(&inputs[0])
+                        && inputs[1..].iter().all(|input| !input.has_input_ref())
+                }
+                _ => false,
+            };
+            compared || inputs.iter().all(respects_column_equality)
+        }
+        _ => {
+            struct AllIdentical(bool);
+            impl ExprVisitor for AllIdentical {
+                fn visit_input_ref(&mut self, input_ref: &InputRef) {
+                    self.0 &= equal_values_are_identical(&input_ref.return_type());
+                }
+            }
+            let mut visitor = AllIdentical(true);
+            visitor.visit_expr(expr);
+            visitor.0
+        }
+    }
 }
 
 /// Rewrite the join predicate and all columns referred to the scan side need to rewrite.
@@ -850,14 +943,27 @@ impl PredicatePushdown for LogicalJoin {
         predicate: Condition,
         ctx: &mut PredicatePushdownContext,
     ) -> PlanRef {
-        // rewrite output col referencing indices as internal cols
-        let mut predicate = {
-            let mut mapping = self.core.o2i_col_mapping();
-            predicate.rewrite_expr(&mut mapping)
-        };
-
         let left_col_num = self.left().schema().len();
         let right_col_num = self.right().schema().len();
+        // The internal columns of a right semi or anti join are its right columns alone, numbered
+        // from 0, while the functions below split a predicate over the left columns followed by
+        // the right ones: shift its columns after the left ones (and back at the end).
+        let right_only_offset = match self.join_type() {
+            JoinType::RightSemi | JoinType::RightAnti => left_col_num,
+            _ => 0,
+        };
+
+        // rewrite output col referencing indices as internal cols
+        let mut predicate = {
+            let mut mapping = ColIndexMapping::new(
+                self.output_indices()
+                    .iter()
+                    .map(|i| Some(i + right_only_offset))
+                    .collect(),
+                self.core.internal_column_num() + right_only_offset,
+            );
+            predicate.rewrite_expr(&mut mapping)
+        };
         let join_type = LogicalJoin::simplify_outer(&predicate, left_col_num, self.join_type());
 
         let push_down_temporal_predicate = self.temporal_join_on().is_none();
@@ -939,6 +1045,13 @@ impl PredicatePushdown for LogicalJoin {
             self.output_indices().clone(),
         );
 
+        if right_only_offset > 0 {
+            let mut mapping = ColIndexMapping::with_shift_offset(
+                left_col_num + right_col_num,
+                -(right_only_offset as isize),
+            );
+            predicate = predicate.rewrite_expr(&mut mapping);
+        }
         let mut mapping = self.core.i2o_col_mapping();
         predicate = predicate.rewrite_expr(&mut mapping);
         LogicalFilter::create(new_join.into(), predicate)
@@ -1636,8 +1749,14 @@ impl ToBatch for LogicalJoin {
             )
             .into())
         } else {
+            // `batch_broadcast_cross_join`: whether the left side is small enough to be copied
+            // to every task of the right side.
+            let broadcast_left = config.batch_broadcast_cross_join()
+                && crate::optimizer::rule::may_broadcast_left_side(&self.left(), &self.right());
             // Convert to Nested-loop Join for non-equal joins
-            Ok(BatchNestedLoopJoin::new(batch_join).into())
+            Ok(BatchNestedLoopJoin::new(batch_join)
+                .with_broadcast_left(broadcast_left)
+                .into())
         }
     }
 }
@@ -2026,6 +2145,79 @@ mod tests {
             assert_eq!(as_plan.schema().fields()[0], fields[offset]);
             assert_eq!(as_plan.schema().fields()[1], fields[offset + 1]);
             assert_eq!(as_plan.schema().fields()[2], fields[offset + 2]);
+        }
+    }
+
+    /// A filter above a right semi or anti join reads its right columns, its only output: it is
+    /// pushed into the right side, on the same column. A column whose index was below the number
+    /// of left columns used to be taken for a left column (here `v6 > 0` for `v3 > 0`).
+    #[tokio::test]
+    async fn test_predicate_pushdown_right_semi_anti_join() {
+        let ty = DataType::Int32;
+        let ctx = OptimizerContext::mock();
+        let fields: Vec<Field> = (1..7)
+            .map(|i| Field::with_name(ty.clone(), format!("v{}", i)))
+            .collect();
+        let left = LogicalValues::new(
+            vec![],
+            Schema {
+                fields: fields[0..3].to_vec(),
+            },
+            ctx.clone(),
+        );
+        let right = LogicalValues::new(
+            vec![],
+            Schema {
+                fields: fields[3..6].to_vec(),
+            },
+            ctx,
+        );
+        // v2 = v5
+        let on: ExprImpl = FunctionCall::new(
+            Type::Equal,
+            vec![
+                InputRef::new(1, ty.clone()).into(),
+                InputRef::new(4, ty.clone()).into(),
+            ],
+        )
+        .unwrap()
+        .into();
+        for join_type in [JoinType::RightSemi, JoinType::RightAnti] {
+            let join: PlanRef = LogicalJoin::new(
+                left.clone().into(),
+                right.clone().into(),
+                join_type,
+                Condition::with_expr(on.clone()),
+            )
+            .into();
+            // v6 > 0: the third output column of the join.
+            let predicate: ExprImpl = FunctionCall::new(
+                Type::GreaterThan,
+                vec![
+                    InputRef::new(2, ty.clone()).into(),
+                    ExprImpl::literal_int(0),
+                ],
+            )
+            .unwrap()
+            .into();
+            let plan = join.predicate_pushdown(
+                Condition::with_expr(predicate),
+                &mut PredicatePushdownContext::new(join.clone()),
+            );
+            let new_join = plan.as_logical_join().unwrap();
+            assert_eq!(new_join.join_type(), join_type);
+            assert_eq!(new_join.on().conjunctions.len(), 1, "{join_type:?}");
+            assert!(
+                new_join.left().as_logical_values().is_some(),
+                "{join_type:?}"
+            );
+            let right = new_join.right();
+            let filter = right.as_logical_filter().unwrap();
+            let pushed: ExprImpl = filter.predicate().clone().into();
+            let call = pushed.as_function_call().unwrap();
+            assert_eq!(call.func_type(), Type::GreaterThan);
+            assert_eq_input_ref!(&call.inputs()[0], 2);
+            assert_eq!(plan.schema().fields(), &fields[3..6]);
         }
     }
 

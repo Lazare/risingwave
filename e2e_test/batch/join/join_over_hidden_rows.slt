@@ -1,0 +1,203 @@
+# Joins and time windows over an operator that may hide rows of its output chunks (visibility)
+# instead of copying the other rows, such as a top-n per group without order (`DISTINCT ON`
+# without `ORDER BY`). The hidden rows are no rows:
+# - a hash join must not output the hidden rows of its build side as unmatched rows (RIGHT and
+#   FULL OUTER, RIGHT ANTI);
+# - a nested loop join must not output the hidden rows of its right side, nor take them for
+#   unmatched rows;
+# - a hop window must not fail on them.
+# The views are joined on both sides, so that whichever side is the build side holds hidden rows.
+
+statement ok
+SET RW_IMPLICIT_FLUSH TO true;
+
+statement ok
+create table t1 (k int, v int);
+
+statement ok
+create table t2 (k int, v int);
+
+statement ok
+create table t3 (k int, ts timestamp);
+
+statement ok
+create table t4 (k int, ts timestamp);
+
+# 1000 keys, of which 100 have two rows: `DISTINCT ON (k)` keeps 1000 rows of 1100.
+statement ok
+insert into t1 select g % 1000, g from generate_series(0, 1099) g;
+
+statement ok
+insert into t2 select g % 1000, g from generate_series(0, 1099) g;
+
+# 200 keys, of which 20 have two rows: `DISTINCT ON (k)` keeps 200 rows of 220.
+statement ok
+insert into t3 select g % 200, '2024-01-01 00:00:00'::timestamp + g * interval '1 minute' from generate_series(0, 219) g;
+
+statement ok
+insert into t4 select g % 200, '2024-01-01 00:00:00'::timestamp + g * interval '1 minute' from generate_series(0, 219) g;
+
+statement ok
+create view v1 as select distinct on (k) k, v from t1;
+
+statement ok
+create view v2 as select distinct on (k) k, v from t2;
+
+statement ok
+create view v3 as select distinct on (k) k, ts from t3;
+
+statement ok
+create view v4 as select distinct on (k) k, ts from t4;
+
+statement ok
+SET QUERY_MODE TO distributed;
+
+# Hash joins.
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a full join v2 b on a.k = b.k;
+----
+1000 1000 1000 499500 499500
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a right join v2 b on a.k = b.k;
+----
+1000 1000 1000 499500 499500
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a left join v2 b on a.k = b.k;
+----
+1000 1000 1000 499500 499500
+
+# Hash joins with a non-equi condition, which every pair of rows with the same key satisfies.
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a full join v2 b on a.k = b.k and a.v + b.v >= 0;
+----
+1000 1000 1000 499500 499500
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a right join v2 b on a.k = b.k and a.v + b.v >= 0;
+----
+1000 1000 1000 499500 499500
+
+# No row of a view is left without a row of the other view with its key.
+query I
+select count(*) from v1 a where not exists (select 1 from v2 b where b.k = a.k);
+----
+0
+
+query I
+select count(*) from v2 b where not exists (select 1 from v1 a where a.k = b.k);
+----
+0
+
+# Nested loop joins: every pair of rows, then no pair at all.
+query III
+select count(*), sum(a.k), sum(b.k) from v3 a cross join v4 b;
+----
+40000 3980000 3980000
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v3 a full join v4 b on a.k < b.k - 1000;
+----
+400 200 200 19900 19900
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v3 a right join v4 b on a.k < b.k - 1000;
+----
+200 0 200 NULL 19900
+
+# Hop window: each row belongs to two windows.
+query II
+select count(*), sum(k) from hop(v3, ts, interval '30 minutes', interval '1 hour');
+----
+400 39800
+
+statement ok
+SET QUERY_MODE TO local;
+
+# Hash joins.
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a full join v2 b on a.k = b.k;
+----
+1000 1000 1000 499500 499500
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a right join v2 b on a.k = b.k;
+----
+1000 1000 1000 499500 499500
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a left join v2 b on a.k = b.k;
+----
+1000 1000 1000 499500 499500
+
+# Hash joins with a non-equi condition, which every pair of rows with the same key satisfies.
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a full join v2 b on a.k = b.k and a.v + b.v >= 0;
+----
+1000 1000 1000 499500 499500
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v1 a right join v2 b on a.k = b.k and a.v + b.v >= 0;
+----
+1000 1000 1000 499500 499500
+
+# No row of a view is left without a row of the other view with its key.
+query I
+select count(*) from v1 a where not exists (select 1 from v2 b where b.k = a.k);
+----
+0
+
+query I
+select count(*) from v2 b where not exists (select 1 from v1 a where a.k = b.k);
+----
+0
+
+# Nested loop joins: every pair of rows, then no pair at all.
+query III
+select count(*), sum(a.k), sum(b.k) from v3 a cross join v4 b;
+----
+40000 3980000 3980000
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v3 a full join v4 b on a.k < b.k - 1000;
+----
+400 200 200 19900 19900
+
+query IIIII
+select count(*), count(a.k), count(b.k), sum(a.k), sum(b.k) from v3 a right join v4 b on a.k < b.k - 1000;
+----
+200 0 200 NULL 19900
+
+# Hop window: each row belongs to two windows.
+query II
+select count(*), sum(k) from hop(v3, ts, interval '30 minutes', interval '1 hour');
+----
+400 39800
+
+statement ok
+SET QUERY_MODE TO auto;
+
+statement ok
+drop view v1;
+
+statement ok
+drop view v2;
+
+statement ok
+drop view v3;
+
+statement ok
+drop view v4;
+
+statement ok
+drop table t1;
+
+statement ok
+drop table t2;
+
+statement ok
+drop table t3;
+
+statement ok
+drop table t4;

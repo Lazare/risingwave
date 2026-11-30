@@ -263,6 +263,10 @@ pub mod default {
             true
         }
 
+        pub fn enable_selective_barrier() -> bool {
+            false
+        }
+
         pub fn enable_check_task_level_overlap() -> bool {
             false
         }
@@ -417,6 +421,10 @@ pub mod default {
             10 * 60
         }
 
+        pub fn stream_locality_provider_upstream_buffer_max_bytes() -> usize {
+            64 << 20
+        }
+
         pub fn enable_explain_analyze_stats() -> bool {
             true
         }
@@ -495,6 +503,10 @@ pub mod default {
 
         pub fn max_concurrent_kv_log_store_historical_read() -> usize {
             0
+        }
+
+        pub fn barrier_stall_warn_threshold_secs() -> u64 {
+            120
         }
     }
 }
