@@ -19,6 +19,7 @@ jobs:
   # Debug build of this branch (the deployed revision plus the barrier stall warning).
   build-watchdog:
     name: build (stall warning)
+    if: ${{ contains(github.event.head_commit.message, '[build]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     env:
@@ -81,9 +82,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: drain-fixes-no-selective, artifact: bin-before, run_id: '46393175627', env_line: 'SELECTIVE=off' }
-          - { name: delayed-edges-no-selective, artifact: bin-after, run_id: '46393175627', env_line: 'SELECTIVE=off' }
-          - { name: delayed-edges-selective, artifact: bin-integration, run_id: '46393175627', env_line: '' }
+          # Same binaries as the previous run, merging a job only when it has at most 2 uncollected
+          # barriers instead of 100.
+          - { name: deployed-max-lagged-2, artifact: bin-watchdog, run_id: '46397979277', env_line: 'MAX_LAGGED=2' }
+          - { name: drain-fixes-no-selective-max-lagged-2, artifact: bin-before, run_id: '46393175627', env_line: 'SELECTIVE=off MAX_LAGGED=2' }
+          - { name: delayed-edges-no-selective-max-lagged-2, artifact: bin-after, run_id: '46393175627', env_line: 'SELECTIVE=off MAX_LAGGED=2' }
+          - { name: delayed-edges-selective-max-lagged-2, artifact: bin-integration, run_id: '46393175627', env_line: 'MAX_LAGGED=2' }
     steps:
       - uses: actions/checkout@v5
         with:
