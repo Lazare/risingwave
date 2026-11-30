@@ -100,17 +100,17 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, s, v, sv, w, names, cnt, t.aid(hidden), c._row_id(hidden), t.id(hidden)], stream_key: [id, t.aid, c._row_id], pk_columns: [id, t.aid, c._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, t.aid, c._row_id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.id = t.id, output: [t.id, t.s, a.v, sum(b.v), c.w, string_agg(items.name, ',':Varchar order_by(items.name ASC)), count(items.id), t.aid, c._row_id, t.id] }
-        ├─StreamHashJoin { type: LeftOuter, predicate: t.id = c.tid, output: [t.id, t.s, a.v, sum(b.v), c.w, t.aid, c._row_id] }
-        │ ├─StreamHashJoin { type: LeftOuter, predicate: t.id = b.tid, output: [t.id, t.s, a.v, sum(b.v), t.aid, b.tid] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t.id = t.id, output: [t.id, t.s, a.v, $expr1, c.w, string_agg(items.name, ',':Varchar order_by(items.name ASC)), count(items.id), t.aid, c._row_id, t.id] }
+        ├─StreamHashJoin { type: LeftOuter, predicate: t.id = c.tid, output: [t.id, t.s, a.v, $expr1, c.w, t.aid, c._row_id] }
+        │ ├─StreamHashJoin { type: LeftOuter, predicate: t.id = b.tid, output: [t.id, t.s, a.v, $expr1, t.aid, b.tid] }
         │ │ ├─StreamExchange { dist: HashShard(t.id) }
         │ │ │ └─StreamHashJoin { type: LeftOuter, predicate: t.aid = a.id, output: [t.id, t.s, a.v, t.aid, a.id] }
         │ │ │   ├─StreamExchange { dist: HashShard(t.aid) }
         │ │ │   │ └─StreamTableScan { table: t, columns: [t.id, t.s, t.aid], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
         │ │ │   └─StreamExchange { dist: HashShard(a.id) }
         │ │ │     └─StreamTableScan { table: a, columns: [a.id, a.v], stream_scan_type: SnapshotBackfill, stream_key: [a.id], pk: [id], dist: UpstreamHashShard(a.id) }
-        │ │ └─StreamProject { exprs: [b.tid, sum(b.v)] }
-        │ │   └─StreamHashAgg { group_key: [b.tid], aggs: [sum(b.v), count] }
+        │ │ └─StreamProject { exprs: [b.tid, Case((count(b.v) = 0:Int64), null:Int64, sum(b.v)) as $expr1] }
+        │ │   └─StreamHashAgg { group_key: [b.tid], aggs: [sum(b.v), count(b.v), count] }
         │ │     └─StreamExchange { dist: HashShard(b.tid) }
         │ │       └─StreamTableScan { table: b, columns: [b.tid, b.v, b._row_id], stream_scan_type: SnapshotBackfill, stream_key: [b._row_id], pk: [_row_id], dist: UpstreamHashShard(b._row_id) }
         │ └─StreamExchange { dist: HashShard(c.tid) }
@@ -266,9 +266,9 @@
           └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, w, total, vs, c._row_id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.id, internal_last_seen_value(internal_last_seen_value(t.s)), c.w, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(max(items.x)) filter($expr1) > 0:Int64), sum(max(items.x)) filter($expr1))) as $expr2, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), string_agg(JsonbArrayElementsText($4), ',':Varchar order_by(JsonbArrayElementsText($4) ASC)) filter($expr1)) as $expr3, c._row_id] }
+    └─StreamProject { exprs: [t.id, internal_last_seen_value(internal_last_seen_value(t.s)), c.w, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(max(items.x)) filter($expr1) > 0:Int64), $expr2)) as $expr3, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), string_agg(JsonbArrayElementsText($4), ',':Varchar order_by(JsonbArrayElementsText($4) ASC)) filter($expr1)) as $expr4, c._row_id] }
       └─StreamHashJoin { type: LeftOuter, predicate: t.id = c.tid, output: all }
-        ├─StreamProject { exprs: [t.id, sum(max(items.x)) filter($expr1), string_agg(JsonbArrayElementsText($4), ',':Varchar order_by(JsonbArrayElementsText($4) ASC)) filter($expr1), count(max(items.x)) filter($expr1), count filter($expr1), internal_last_seen_value(internal_last_seen_value(t.s))] }
+        ├─StreamProject { exprs: [t.id, Case((count(max(items.x)) filter($expr1) = 0:Int64), null:Int64, sum(max(items.x)) filter($expr1)) as $expr2, string_agg(JsonbArrayElementsText($4), ',':Varchar order_by(JsonbArrayElementsText($4) ASC)) filter($expr1), count(max(items.x)) filter($expr1), count filter($expr1), internal_last_seen_value(internal_last_seen_value(t.s))] }
         │ └─StreamHashAgg { group_key: [t.id], aggs: [sum(max(items.x)) filter($expr1), string_agg(JsonbArrayElementsText($4), ',':Varchar order_by(JsonbArrayElementsText($4) ASC)) filter($expr1), count(max(items.x)) filter($expr1), count filter($expr1), internal_last_seen_value(internal_last_seen_value(t.s)), count] }
         │   └─StreamExchange { dist: HashShard(t.id) }
         │     └─StreamProject { exprs: [t.id, internal_last_seen_value(t.s), $expr1, max(items.x), JsonbArrayElementsText($4), ',':Varchar, t.id] }
@@ -666,11 +666,11 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, total, t.n(hidden), t.n#1(hidden)], stream_key: [id, t.n], pk_columns: [id, t.n], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, t.n) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.n = t.n, output: [t.id, sum(count), t.n, t.n] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t.n = t.n, output: [t.id, $expr1, t.n, t.n] }
         ├─StreamExchange { dist: HashShard(t.n) }
         │ └─StreamTableScan { table: t, columns: [t.id, t.n], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
-        └─StreamProject { exprs: [t.n, sum(count)] }
-          └─StreamHashAgg { group_key: [t.n], aggs: [sum(count), count] }
+        └─StreamProject { exprs: [t.n, Case((count(count) = 0:Int64), null:Decimal, sum(count)) as $expr1] }
+          └─StreamHashAgg { group_key: [t.n], aggs: [sum(count), count(count), count] }
             └─StreamExchange { dist: HashShard(t.n) }
               └─StreamHashAgg { group_key: [t.n, JsonbArrayElementsText($0)], aggs: [count] }
                 └─StreamExchange { dist: HashShard(t.n, JsonbArrayElementsText($0)) }

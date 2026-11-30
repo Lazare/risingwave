@@ -19,8 +19,8 @@ use risingwave_meta_model::WorkerId;
 use risingwave_meta_model::fragment::DistributionType;
 use risingwave_pb::common::{ActorInfo, HostAddress, WorkerNode};
 use risingwave_pb::id::{PartialGraphId, SubscriberId};
-use risingwave_pb::stream_plan::StreamNode;
 use risingwave_pb::stream_plan::update_mutation::MergeUpdate;
+use risingwave_pb::stream_plan::{PbUpdateMutation, StreamNode};
 use tracing::warn;
 
 use crate::barrier::rpc::ControlStreamManager;
@@ -178,6 +178,35 @@ impl FragmentEdgeBuildResult {
             }
         }
         actors_to_create
+    }
+
+    /// Install edges built between actors that are already running through an `Update`
+    /// mutation: the upstream actors get new dispatchers, and the downstream actors add the
+    /// upstream actors to their existing merge executors.
+    pub(super) fn apply_new_edges_between_existing_actors(self, mutation: &mut PbUpdateMutation) {
+        for actor_dispatchers in self.dispatchers.into_values() {
+            for (actor_id, dispatchers) in actor_dispatchers {
+                mutation
+                    .actor_new_dispatchers
+                    .entry(actor_id)
+                    .or_default()
+                    .dispatchers
+                    .extend(dispatchers);
+            }
+        }
+        for actor_upstreams in self.upstreams.into_values() {
+            for (actor_id, upstreams) in actor_upstreams {
+                for (upstream_fragment_id, upstream_actors) in upstreams {
+                    mutation.merge_update.push(MergeUpdate {
+                        actor_id,
+                        upstream_fragment_id,
+                        new_upstream_fragment_id: None,
+                        added_upstream_actors: upstream_actors.into_values().collect(),
+                        removed_upstream_actor_id: vec![],
+                    });
+                }
+            }
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -345,5 +374,77 @@ impl FragmentEdgeBuilder {
     /// Finalize the builder, returning the edge build result.
     pub(super) fn build(self) -> FragmentEdgeBuildResult {
         self.result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use risingwave_meta_model::DispatcherType;
+    use risingwave_pb::id::{DatabaseId, JobId};
+    use risingwave_pb::stream_plan::PbDispatchOutputMapping;
+
+    use super::*;
+    use crate::barrier::rpc::to_partial_graph_id;
+
+    fn single_fragment_info(
+        actor_id: u32,
+        partial_graph_id: PartialGraphId,
+    ) -> EdgeBuilderFragmentInfo {
+        let actor_id = ActorId::new(actor_id);
+        EdgeBuilderFragmentInfo {
+            distribution_type: DistributionType::Single,
+            actors: HashMap::from([(actor_id, None)]),
+            actor_location: HashMap::from([(actor_id, HostAddress::default())]),
+            partial_graph_id,
+        }
+    }
+
+    #[test]
+    fn test_new_edge_between_existing_actors() {
+        let database_id = DatabaseId::new(1);
+        let database_graph = to_partial_graph_id(database_id, None);
+        let job_graph = to_partial_graph_id(database_id, Some(JobId::new(2)));
+        let upstream_fragment_id = FragmentId::new(1);
+        let downstream_fragment_id = FragmentId::new(2);
+        let mut builder = FragmentEdgeBuilder::new([
+            (
+                upstream_fragment_id,
+                single_fragment_info(1, database_graph),
+            ),
+            (downstream_fragment_id, single_fragment_info(11, job_graph)),
+        ]);
+        builder.add_relations(&HashMap::from([(
+            upstream_fragment_id,
+            vec![DownstreamFragmentRelation {
+                downstream_fragment_id,
+                dispatcher_type: DispatcherType::Simple,
+                dist_key_indices: vec![],
+                output_mapping: PbDispatchOutputMapping::identical(1),
+            }],
+        )]));
+        let mut mutation = PbUpdateMutation::default();
+        builder
+            .build()
+            .apply_new_edges_between_existing_actors(&mut mutation);
+
+        assert!(mutation.dispatcher_update.is_empty());
+        assert_eq!(
+            mutation.actor_new_dispatchers[&ActorId::new(1)].dispatchers[0].downstream_actor_id,
+            vec![ActorId::new(11)]
+        );
+        assert_eq!(mutation.merge_update.len(), 1);
+        let merge_update = &mutation.merge_update[0];
+        assert_eq!(merge_update.actor_id, ActorId::new(11));
+        assert_eq!(merge_update.upstream_fragment_id, upstream_fragment_id);
+        assert_eq!(merge_update.new_upstream_fragment_id, None);
+        assert_eq!(
+            merge_update.added_upstream_actors[0].actor_id,
+            ActorId::new(1)
+        );
+        assert_eq!(
+            merge_update.added_upstream_actors[0].partial_graph_id,
+            database_graph
+        );
+        assert!(merge_update.removed_upstream_actor_id.is_empty());
     }
 }

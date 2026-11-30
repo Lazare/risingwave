@@ -30,8 +30,8 @@
     select id, sum(amt) as total from f group by id;
   stream_plan: |-
     StreamMaterialize { columns: [id, total], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [f.id, sum(f.amt)] }
-      └─StreamHashAgg { group_key: [f.id], aggs: [sum(f.amt), count] }
+    └─StreamProject { exprs: [f.id, Case((count(f.amt) = 0:Int64), null:Int64, sum(f.amt)) as $expr1] }
+      └─StreamHashAgg { group_key: [f.id], aggs: [sum(f.amt), count(f.amt), count] }
         └─StreamTableScan { table: f, columns: [f.id, f.amt], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
 - name: unused left join on the primary key of the right side
   before:
@@ -112,8 +112,8 @@
     select f.dim_id, sum(f.amt) as total from f left join d on f.dim_id = d.id group by f.dim_id;
   stream_plan: |-
     StreamMaterialize { columns: [dim_id, total], stream_key: [dim_id], pk_columns: [dim_id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [f.dim_id, sum(f.amt)] }
-      └─StreamHashAgg { group_key: [f.dim_id], aggs: [sum(f.amt), count] }
+    └─StreamProject { exprs: [f.dim_id, Case((count(f.amt) = 0:Int64), null:Int64, sum(f.amt)) as $expr1] }
+      └─StreamHashAgg { group_key: [f.dim_id], aggs: [sum(f.amt), count(f.amt), count] }
         └─StreamExchange { dist: HashShard(f.dim_id) }
           └─StreamTableScan { table: f, columns: [f.dim_id, f.amt, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
 - name: unused left join in a view with more columns than its consumer needs
@@ -345,8 +345,8 @@
     select dim_id, sum(amt) as total from f group by dim_id;
   stream_plan: |-
     StreamMaterialize { columns: [dim_id, total], stream_key: [dim_id], pk_columns: [dim_id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [f.dim_id, sum(f.amt)] }
-      └─StreamHashAgg { group_key: [f.dim_id], aggs: [sum(f.amt), count] }
+    └─StreamProject { exprs: [f.dim_id, Case((count(f.amt) = 0:Int64), null:Int64, sum(f.amt)) as $expr1] }
+      └─StreamHashAgg { group_key: [f.dim_id], aggs: [sum(f.amt), count(f.amt), count] }
         └─StreamExchange { dist: HashShard(f.dim_id) }
           └─StreamTableScan { table: f, columns: [f.dim_id, f.amt, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
 - name: kept - distinct without the primary key
@@ -367,10 +367,10 @@
     select sum(amt) as total, count(*) as cnt from (select * from f where id = 1) x;
   stream_plan: |-
     StreamMaterialize { columns: [total, cnt], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [sum(sum(f.amt)), sum0(count)] }
-      └─StreamSimpleAgg [append_only] { aggs: [sum(sum(f.amt)), sum0(count), count] }
+    └─StreamProject { exprs: [Case((sum0(count(f.amt)) = 0:Int64), null:Int64, sum(sum(f.amt))) as $expr1, sum0(count)] }
+      └─StreamSimpleAgg [append_only] { aggs: [sum(sum(f.amt)), sum0(count), sum0(count(f.amt)), count] }
         └─StreamExchange { dist: Single }
-          └─StreamStatelessSimpleAgg { aggs: [sum(f.amt), count] }
+          └─StreamStatelessSimpleAgg { aggs: [sum(f.amt), count, count(f.amt)] }
             └─StreamFilter { predicate: (f.id = 1:Int32) }
               └─StreamTableScan { table: f, columns: [f.amt, f.id], pk_scan_range: id = Some(Int32(1)), stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
 - name: kept - aggregation on the primary key with an aggregate without a one-row form
@@ -417,8 +417,8 @@
     select f.id, sum(d.grp) as total from f join d on f.dim_id = d.grp group by f.id;
   stream_plan: |-
     StreamMaterialize { columns: [id, total], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [f.id, sum(d.grp)] }
-      └─StreamHashAgg { group_key: [f.id], aggs: [sum(d.grp), count] }
+    └─StreamProject { exprs: [f.id, Case((count(d.grp) = 0:Int64), null:Int64, sum(d.grp)) as $expr1] }
+      └─StreamHashAgg { group_key: [f.id], aggs: [sum(d.grp), count(d.grp), count] }
         └─StreamExchange { dist: HashShard(f.id) }
           └─StreamHashJoin { type: Inner, predicate: f.dim_id = d.grp, output: [f.id, d.grp, f.dim_id, d.id] }
             ├─StreamExchange { dist: HashShard(f.dim_id) }

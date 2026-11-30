@@ -1261,6 +1261,37 @@ impl DatabaseCheckpointControl {
         let mut notifier_start = notifier.map(Notifier::start);
         if let Some(Command::DropStreamingJobs {
             streaming_job_ids, ..
+        }) = &command
+        {
+            let blocked_job_ids = streaming_job_ids
+                .iter()
+                .copied()
+                .filter(|job_id| {
+                    self.independent_checkpoint_job_controls
+                        .get(job_id)
+                        .is_some_and(|job| !job.can_drop())
+                })
+                .collect_vec();
+            if !blocked_job_ids.is_empty() {
+                warn!(
+                    ?blocked_job_ids,
+                    "reject dropping snapshot backfill jobs while activating their upstream edges"
+                );
+                let err: MetaError = anyhow!(
+                    "cannot drop snapshot backfill jobs {:?} while they are starting to consume \
+                     upstream; database recovery is being triggered to force the catalog drop to \
+                     take effect",
+                    blocked_job_ids
+                )
+                .into();
+                if let Some(notifier) = notifier_start {
+                    notifier.notify_start_failed(err.clone());
+                }
+                return Err(err);
+            }
+        }
+        if let Some(Command::DropStreamingJobs {
+            streaming_job_ids, ..
         }) = &mut command
         {
             streaming_job_ids.retain(|job_id| {
@@ -1357,6 +1388,7 @@ impl DatabaseCheckpointControl {
             &mut notifier_start,
             barrier_info,
             partial_graph_manager,
+            new_barrier.periodic_barriers,
             hummock_version_stats,
             worker_nodes,
         ) {

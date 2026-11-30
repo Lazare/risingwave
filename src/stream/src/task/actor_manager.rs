@@ -49,7 +49,8 @@ use crate::executor::monitor::StreamingMetrics;
 use crate::executor::subtask::SubtaskHandle;
 use crate::executor::{
     Actor, ActorContext, ActorContextRef, DispatchExecutor, Execute, Executor, ExecutorInfo,
-    SnapshotBackfillExecutor, SyncLogStoreDispatchExecutor, TroublemakerExecutor, WrapperExecutor,
+    MergeExecutorInput, SnapshotBackfillExecutor, SyncLogStoreDispatchExecutor,
+    TroublemakerExecutor, WrapperExecutor,
 };
 use crate::from_proto::{MergeExecutorBuilder, create_executor};
 use crate::task::{
@@ -114,6 +115,30 @@ impl StreamActorManager {
         }
     }
 
+    async fn create_merge_executor_allow_empty_upstream(
+        &self,
+        stream_node: &StreamNode,
+        actor_context: &ActorContextRef,
+        local_barrier_manager: &LocalBarrierManager,
+    ) -> StreamResult<MergeExecutorInput> {
+        let info = Self::get_executor_info(
+            stream_node,
+            Self::get_executor_id(actor_context, stream_node),
+        );
+        let NodeBody::Merge(merge_node) = stream_node.get_node_body()? else {
+            bail!("expected Merge input, got {}", stream_node.get_identity());
+        };
+        MergeExecutorBuilder::new_input_allow_empty_upstream(
+            local_barrier_manager.clone(),
+            self.streaming_metrics.clone(),
+            actor_context.clone(),
+            info,
+            merge_node,
+            actor_context.config.developer.chunk_size,
+        )
+        .await
+    }
+
     async fn create_snapshot_backfill_node(
         &self,
         stream_node: &StreamNode,
@@ -125,25 +150,13 @@ impl StreamActorManager {
     ) -> StreamResult<Executor> {
         let [upstream_node, _]: &[_; 2] = stream_node.input.as_slice().try_into().unwrap();
         let chunk_size = actor_context.config.developer.chunk_size;
-
-        let upstream_info = Self::get_executor_info(
-            upstream_node,
-            Self::get_executor_id(actor_context, upstream_node),
-        );
-
-        let NodeBody::Merge(upstream_merge) = upstream_node.get_node_body()? else {
-            bail!("expect Merge as input of SnapshotBackfill");
-        };
-
-        let upstream = MergeExecutorBuilder::new_input(
-            local_barrier_manager.clone(),
-            self.streaming_metrics.clone(),
-            actor_context.clone(),
-            upstream_info,
-            upstream_merge,
-            chunk_size,
-        )
-        .await?;
+        let upstream = self
+            .create_merge_executor_allow_empty_upstream(
+                upstream_node,
+                actor_context,
+                local_barrier_manager,
+            )
+            .await?;
 
         let table_desc = node.get_table_desc()?;
 
@@ -167,8 +180,6 @@ impl StreamActorManager {
         let progress = local_barrier_manager.register_create_mview_progress(actor_context);
 
         let vnodes = vnode_bitmap.map(Arc::new);
-        let barrier_rx = local_barrier_manager.subscribe_barrier(actor_context.id);
-
         let upstream_table =
             BatchTable::new_partial(state_store.clone(), column_ids, vnodes.clone(), table_desc);
 
@@ -189,7 +200,6 @@ impl StreamActorManager {
             progress,
             chunk_size,
             node.rate_limit.into(),
-            barrier_rx,
             self.streaming_metrics.clone(),
             node.snapshot_backfill_epoch,
         )?

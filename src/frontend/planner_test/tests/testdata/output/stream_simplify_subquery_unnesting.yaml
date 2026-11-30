@@ -213,16 +213,16 @@
     from p;
   stream_plan: |-
     StreamMaterialize { columns: [id, s, c], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [p.id, sum(r.x), Case(IsNotNull(r.pid), $expr1, 0:Int64) as $expr2] }
-      └─StreamHashJoin { type: LeftOuter, predicate: p.id = r.pid, output: [p.id, sum(r.x), $expr1, r.pid] }
+    └─StreamProject { exprs: [p.id, $expr1, Case(IsNotNull(r.pid), $expr2, 0:Int64) as $expr3] }
+      └─StreamHashJoin { type: LeftOuter, predicate: p.id = r.pid, output: [p.id, $expr1, $expr2, r.pid] }
         ├─StreamHashJoin { type: LeftOuter, predicate: p.id = r.pid, output: all }
         │ ├─StreamExchange { dist: HashShard(p.id) }
         │ │ └─StreamTableScan { table: p, columns: [p.id], stream_scan_type: SnapshotBackfill, stream_key: [p.id], pk: [id], dist: UpstreamHashShard(p.id) }
-        │ └─StreamProject { exprs: [sum(r.x), r.pid] }
-        │   └─StreamHashAgg { group_key: [r.pid], aggs: [sum(r.x), count] }
+        │ └─StreamProject { exprs: [Case((count(r.x) = 0:Int64), null:Int64, sum(r.x)) as $expr1, r.pid] }
+        │   └─StreamHashAgg { group_key: [r.pid], aggs: [sum(r.x), count(r.x), count] }
         │     └─StreamExchange { dist: HashShard(r.pid) }
         │       └─StreamTableScan { table: r, columns: [r.pid, r.x, r.id], stream_scan_type: SnapshotBackfill, stream_key: [r.id], pk: [id], dist: UpstreamHashShard(r.id) }
-        └─StreamProject { exprs: [(count(r.x) + count(distinct r.s)) as $expr1, r.pid] }
+        └─StreamProject { exprs: [(count(r.x) + count(distinct r.s)) as $expr2, r.pid] }
           └─StreamHashAgg { group_key: [r.pid], aggs: [count(r.x), count(distinct r.s), count] }
             └─StreamExchange { dist: HashShard(r.pid) }
               └─StreamTableScan { table: r, columns: [r.pid, r.s, r.x, r.id], stream_scan_type: SnapshotBackfill, stream_key: [r.id], pk: [id], dist: UpstreamHashShard(r.id) }

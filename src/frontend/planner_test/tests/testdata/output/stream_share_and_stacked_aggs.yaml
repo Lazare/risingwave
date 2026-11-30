@@ -354,23 +354,23 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, s1, s2, c.pid(hidden)], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(p.id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: p.id = c.pid, output: [p.id, sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), c.pid] }
-        ├─StreamHashJoin { type: LeftOuter, predicate: p.id = c.pid, output: [p.id, sum(c.amt), c.pid] }
+      └─StreamHashJoin { type: LeftOuter, predicate: p.id = c.pid, output: [p.id, $expr1, $expr2, c.pid] }
+        ├─StreamHashJoin { type: LeftOuter, predicate: p.id = c.pid, output: [p.id, $expr1, c.pid] }
         │ ├─StreamExchange { dist: HashShard(p.id) }
         │ │ └─StreamTableScan { table: p, columns: [p.id], stream_scan_type: SnapshotBackfill, stream_key: [p.id], pk: [id], dist: UpstreamHashShard(p.id) }
-        │ └─StreamProject { exprs: [c.pid, sum(c.amt)] }
+        │ └─StreamProject { exprs: [c.pid, $expr1] }
         │   └─StreamShare { id: 6 }
-        │     └─StreamProject { exprs: [c.pid, sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
-        │       └─StreamHashAgg { group_key: [c.pid], aggs: [sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count] }
+        │     └─StreamProject { exprs: [c.pid, Case((count(c.amt) = 0:Int64), null:Int64, sum(c.amt)) as $expr1, Case((count(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))) = 0:Int64), null:Int64, sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))) as $expr2, count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
+        │       └─StreamHashAgg { group_key: [c.pid], aggs: [sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count(c.amt), count(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count] }
         │         └─StreamExchange { dist: HashShard(c.pid) }
         │           └─StreamFilter { predicate: IsNotNull(c.amt) }
         │             └─StreamTableScan { table: c, columns: [c.pid, c.amt, c.st, c.id], stream_scan_type: SnapshotBackfill, stream_key: [c.id], pk: [id], dist: UpstreamHashShard(c.id) }
-        └─StreamProject { exprs: [c.pid, sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
+        └─StreamProject { exprs: [c.pid, $expr2] }
           └─StreamFilter { predicate: (count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))) > 0:Int64) }
-            └─StreamProject { exprs: [c.pid, sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
+            └─StreamProject { exprs: [c.pid, $expr2, count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
               └─StreamShare { id: 6 }
-                └─StreamProject { exprs: [c.pid, sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
-                  └─StreamHashAgg { group_key: [c.pid], aggs: [sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count] }
+                └─StreamProject { exprs: [c.pid, Case((count(c.amt) = 0:Int64), null:Int64, sum(c.amt)) as $expr1, Case((count(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))) = 0:Int64), null:Int64, sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))) as $expr2, count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar)))] }
+                  └─StreamHashAgg { group_key: [c.pid], aggs: [sum(c.amt), sum(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count(c.amt), count(c.amt) filter(Not(In(c.st, 'x':Varchar, 'y':Varchar))), count] }
                     └─StreamExchange { dist: HashShard(c.pid) }
                       └─StreamFilter { predicate: IsNotNull(c.amt) }
                         └─StreamTableScan { table: c, columns: [c.pid, c.amt, c.st, c.id], stream_scan_type: SnapshotBackfill, stream_key: [c.id], pk: [id], dist: UpstreamHashShard(c.id) }
@@ -618,11 +618,11 @@
     select g, sum(sv) as s from (select g, w, sum(v) as sv from t group by g, w) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum(sum(t.v))] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum(sum(t.v)), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
-          └─StreamProject { exprs: [t.g, t.w, sum(t.v)] }
-            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count] }
+          └─StreamProject { exprs: [t.g, t.w, Case((count(t.v) = 0:Int64), null:Int64, sum(t.v)) as $expr1] }
+            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count(t.v), count] }
               └─StreamExchange { dist: HashShard(t.g, t.w) }
                 └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: sum of sums, sum of counts, max of maxes, min of mins, on fewer group key columns
@@ -641,8 +641,8 @@
         └─LogicalScan { table: t, columns: [t.g, t.v] }
   stream_plan: |-
     StreamMaterialize { columns: [g, s, c, cv, mx, mn], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum($expr1), count::Decimal as $expr2, count(t.v)::Decimal as $expr3, max(t.v), min(t.v)] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count, count(t.v), max(t.v), min(t.v)] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2, count::Decimal as $expr3, count(t.v)::Decimal as $expr4, max(t.v), min(t.v)] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count, count(t.v), max(t.v), min(t.v), count($expr1)] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamProject { exprs: [t.g, t.v, t.v::Int64 as $expr1, t.id] }
             └─StreamTableScan { table: t, columns: [t.g, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -654,8 +654,8 @@
     from (select g, w, sum(big) as sb, sum(n) as sn from t group by g, w) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, sb, sn], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum($expr1), sum(t.n)] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), sum(t.n), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2, Case((count(t.n) = 0:Int64), null:Decimal, sum(t.n)) as $expr3] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), sum(t.n), count($expr1), count(t.n), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamProject { exprs: [t.g, t.n, t.big::Decimal as $expr1, t.id] }
             └─StreamTableScan { table: t, columns: [t.g, t.n, t.big, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -671,8 +671,8 @@
     ) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, sp, cp, bo], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum($expr1) filter((t.v > 0:Int32)), count filter((t.w > 0:Int32))::Decimal as $expr2, bool_or(t.flag)] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1) filter((t.v > 0:Int32)), count filter((t.w > 0:Int32)), bool_or(t.flag), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) filter((t.v > 0:Int32)) = 0:Int64), null:Decimal, sum($expr1) filter((t.v > 0:Int32))) as $expr2, count filter((t.w > 0:Int32))::Decimal as $expr3, Case((count(t.flag) = 0:Int64), null:Boolean, bool_or(t.flag)) as $expr4] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1) filter((t.v > 0:Int32)), count filter((t.w > 0:Int32)), bool_or(t.flag), count($expr1) filter((t.v > 0:Int32)), count(t.flag), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamProject { exprs: [t.g, t.w, t.v, t.flag, t.v::Int64 as $expr1, t.id] }
             └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.flag, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -684,8 +684,8 @@
     from (select g, w, sum(v) as sv, max(v) as mx from t group by g, w) x group by g, w;
   stream_plan: |-
     StreamMaterialize { columns: [g, w, s, mx], stream_key: [g, w], pk_columns: [g, w], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, t.w, sum($expr1), max(t.v)] }
-      └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum($expr1), max(t.v), count] }
+    └─StreamProject { exprs: [t.g, t.w, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2, max(t.v)] }
+      └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum($expr1), max(t.v), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g, t.w) }
           └─StreamProject { exprs: [t.g, t.w, t.v, t.v::Int64 as $expr1, t.id] }
             └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -696,10 +696,10 @@
     select sum(sv) as s, max(mx) as mx from (select g, sum(v) as sv, max(v) as mx from t group by g) x;
   stream_plan: |-
     StreamMaterialize { columns: [s, mx], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [sum(sum($expr1)), max(max(t.v))] }
-      └─StreamSimpleAgg { aggs: [sum(sum($expr1)), max(max(t.v)), count] }
+    └─StreamProject { exprs: [Case((sum0(count($expr1)) = 0:Int64), null:Decimal, sum(sum($expr1))) as $expr2, max(max(t.v))] }
+      └─StreamSimpleAgg { aggs: [sum(sum($expr1)), max(max(t.v)), sum0(count($expr1)), count] }
         └─StreamExchange { dist: Single }
-          └─StreamHashAgg { group_key: [_vnode], aggs: [sum($expr1), max(t.v), count] }
+          └─StreamHashAgg { group_key: [_vnode], aggs: [sum($expr1), max(t.v), count($expr1), count] }
             └─StreamProject { exprs: [t.v, t.v::Int64 as $expr1, t.id, Vnode(t.id) as _vnode] }
               └─StreamTableScan { table: t, columns: [t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: a DISTINCT below count and sum becomes distinct aggregates
@@ -709,7 +709,7 @@
     select g, count(v) as c, sum(v) as s from (select distinct g, v from t) d group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, c, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, count(distinct t.v), sum(distinct t.v)] }
+    └─StreamProject { exprs: [t.g, count(distinct t.v), Case((count(distinct t.v) = 0:Int64), null:Int64, sum(distinct t.v)) as $expr1] }
       └─StreamHashAgg { group_key: [t.g], aggs: [count(distinct t.v), sum(distinct t.v), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamTableScan { table: t, columns: [t.g, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -758,8 +758,8 @@
     ) y group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum(t.n)] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum(t.n), count] }
+    └─StreamProject { exprs: [t.g, Case((count(t.n) = 0:Int64), null:Decimal, sum(t.n)) as $expr1] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum(t.n), count(t.n), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamTableScan { table: t, columns: [t.g, t.n, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: outer group key computed from inner group key columns
@@ -769,8 +769,8 @@
     select g + w as gw, sum(sv) as s from (select g, w, v, sum(v) as sv from t group by g, w, v) x group by g + w;
   stream_plan: |-
     StreamMaterialize { columns: [gw, s], stream_key: [gw], pk_columns: [gw], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [$expr1, sum($expr2)] }
-      └─StreamHashAgg { group_key: [$expr1], aggs: [sum($expr2), count] }
+    └─StreamProject { exprs: [$expr1, Case((count($expr2) = 0:Int64), null:Decimal, sum($expr2)) as $expr3] }
+      └─StreamHashAgg { group_key: [$expr1], aggs: [sum($expr2), count($expr2), count] }
         └─StreamExchange { dist: HashShard($expr1) }
           └─StreamProject { exprs: [(t.g + t.w) as $expr1, t.v::Int64 as $expr2, t.id] }
             └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -806,19 +806,20 @@
     ) u group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, s, c], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum($expr1), sum(1:Int64)] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), sum(1:Int64), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr3, Case((count(1:Int64) = 0:Int64), null:Decimal, sum(1:Int64)) as $expr4] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), sum(1:Int64), count($expr1), count(1:Int64), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamUnion { all: true }
             ├─StreamExchange { dist: HashShard(t.id, 0:Int32) }
             │ └─StreamProject { exprs: [t.g, Case((t.w > 0:Int32), t.v::Int64, null:Int64) as $expr1, 1:Int64, t.id, 0:Int32] }
             │   └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
             └─StreamExchange { dist: HashShard(s.g, 1:Int32) }
-              └─StreamProject { exprs: [s.g, sum(s.v), count, s.g, 1:Int32] }
+              └─StreamProject { exprs: [s.g, $expr2, count, s.g, 1:Int32] }
                 └─StreamFilter { predicate: (count > 1:Int32) }
-                  └─StreamHashAgg { group_key: [s.g], aggs: [sum(s.v), count] }
-                    └─StreamExchange { dist: HashShard(s.g) }
-                      └─StreamTableScan { table: s, columns: [s.g, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+                  └─StreamProject { exprs: [s.g, Case((count(s.v) = 0:Int64), null:Int64, sum(s.v)) as $expr2, count] }
+                    └─StreamHashAgg { group_key: [s.g], aggs: [sum(s.v), count, count(s.v)] }
+                      └─StreamExchange { dist: HashShard(s.g) }
+                        └─StreamTableScan { table: s, columns: [s.g, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
 - name: kept - count over a union of aggregations
   before:
   - setup_aggs
@@ -830,18 +831,18 @@
     ) u group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, n], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, count(sum(t.v))] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [count(sum(t.v)), count] }
+    └─StreamProject { exprs: [t.g, count($expr1)] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamUnion { all: true }
             ├─StreamExchange { dist: HashShard(t.g, 0:Int32) }
-            │ └─StreamProject { exprs: [t.g, sum(t.v), 0:Int32] }
-            │   └─StreamHashAgg { group_key: [t.g], aggs: [sum(t.v), count] }
+            │ └─StreamProject { exprs: [t.g, Case((count(t.v) = 0:Int64), null:Int64, sum(t.v)) as $expr1, 0:Int32] }
+            │   └─StreamHashAgg { group_key: [t.g], aggs: [sum(t.v), count(t.v), count] }
             │     └─StreamExchange { dist: HashShard(t.g) }
             │       └─StreamTableScan { table: t, columns: [t.g, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
             └─StreamExchange { dist: HashShard(s.g, 1:Int32) }
-              └─StreamProject { exprs: [s.g, sum(s.v), 1:Int32] }
-                └─StreamHashAgg { group_key: [s.g], aggs: [sum(s.v), count] }
+              └─StreamProject { exprs: [s.g, Case((count(s.v) = 0:Int64), null:Int64, sum(s.v)) as $expr2, 1:Int32] }
+                └─StreamHashAgg { group_key: [s.g], aggs: [sum(s.v), count(s.v), count] }
                   └─StreamExchange { dist: HashShard(s.g) }
                     └─StreamTableScan { table: s, columns: [s.g, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
 - name: kept - avg of avg
@@ -851,10 +852,10 @@
     select g, avg(av) as a from (select g, w, avg(v) as av from t group by g, w) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, a], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int32), null:Decimal, (sum($expr1) / count($expr1)::Decimal)) as $expr2] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int32), null:Decimal, (Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) / count($expr1)::Decimal)) as $expr2] }
       └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
-          └─StreamProject { exprs: [t.g, Case((count(t.v) = 0:Int32), null:Decimal, (sum(t.v)::Decimal / count(t.v)::Decimal)) as $expr1, t.w] }
+          └─StreamProject { exprs: [t.g, Case((count(t.v) = 0:Int32), null:Decimal, (Case((count(t.v) = 0:Int64), null:Int64, sum(t.v))::Decimal / count(t.v)::Decimal)) as $expr1, t.w] }
             └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count(t.v), count] }
               └─StreamExchange { dist: HashShard(t.g, t.w) }
                 └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -877,11 +878,11 @@
     select g, sum(sf) as s from (select g, w, sum(f) as sf from t group by g, w) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum(sum(t.f))] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum(sum(t.f)), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Float64, sum($expr1)) as $expr2] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
-          └─StreamProject { exprs: [t.g, t.w, sum(t.f)] }
-            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.f), count] }
+          └─StreamProject { exprs: [t.g, t.w, Case((count(t.f) = 0:Int64), null:Float64, sum(t.f)) as $expr1] }
+            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.f), count(t.f), count] }
               └─StreamExchange { dist: HashShard(t.g, t.w) }
                 └─StreamTableScan { table: t, columns: [t.g, t.w, t.f, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: kept - sum of counts without outer group key
@@ -891,10 +892,10 @@
     select sum(c) as c from (select g, count(*) as c from t group by g) x;
   stream_plan: |-
     StreamMaterialize { columns: [c], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [sum(sum(count))] }
-      └─StreamSimpleAgg [append_only] { aggs: [sum(sum(count)), count] }
+    └─StreamProject { exprs: [Case((sum0(count(count)) = 0:Int64), null:Decimal, sum(sum(count))) as $expr1] }
+      └─StreamSimpleAgg [append_only] { aggs: [sum(sum(count)), sum0(count(count)), count] }
         └─StreamExchange { dist: Single }
-          └─StreamStatelessSimpleAgg { aggs: [sum(count)] }
+          └─StreamStatelessSimpleAgg { aggs: [sum(count), count(count)] }
             └─StreamHashAgg { group_key: [t.g], aggs: [count] }
               └─StreamExchange { dist: HashShard(t.g) }
                 └─StreamTableScan { table: t, columns: [t.g, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
@@ -905,13 +906,14 @@
     select g, sum(sv) as s from (select g, w, sum(v) as sv from t group by g, w having count(*) > 1) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum(sum(t.v))] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum(sum(t.v)), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamFilter { predicate: (count > 1:Int32) }
-            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count] }
-              └─StreamExchange { dist: HashShard(t.g, t.w) }
-                └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+            └─StreamProject { exprs: [t.g, t.w, Case((count(t.v) = 0:Int64), null:Int64, sum(t.v)) as $expr1, count] }
+              └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count, count(t.v)] }
+                └─StreamExchange { dist: HashShard(t.g, t.w) }
+                  └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: kept - outer group key on an aggregate
   before:
   - setup_aggs
@@ -931,11 +933,11 @@
     select g, max(mn) as m, sum(distinct sv) as s from (select g, w, min(v) as mn, sum(v) as sv from t group by g, w) x group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, m, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, max(min(t.v)), sum(distinct sum(t.v))] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [max(min(t.v)), sum(distinct sum(t.v)), count] }
+    └─StreamProject { exprs: [t.g, max(min(t.v)), Case((count($expr1) = 0:Int64), null:Decimal, sum(distinct $expr1)) as $expr2] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [max(min(t.v)), sum(distinct $expr1), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
-          └─StreamProject { exprs: [t.g, t.w, min(t.v), sum(t.v)] }
-            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [min(t.v), sum(t.v), count] }
+          └─StreamProject { exprs: [t.g, t.w, min(t.v), Case((count(t.v) = 0:Int64), null:Int64, sum(t.v)) as $expr1] }
+            └─StreamHashAgg { group_key: [t.g, t.w], aggs: [min(t.v), sum(t.v), count(t.v), count] }
               └─StreamExchange { dist: HashShard(t.g, t.w) }
                 └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: kept - count of a column of a DISTINCT on more columns counts duplicates of the column
@@ -978,20 +980,20 @@
     StreamMaterialize { columns: [g, s, t.g(hidden), null:Int32(hidden), $src(hidden)], stream_key: [t.g, null:Int32, $src], pk_columns: [t.g, null:Int32, $src], pk_conflict: NoCheck }
     └─StreamUnion { all: true }
       ├─StreamExchange { dist: HashShard(t.g, null:Int32, 0:Int32) }
-      │ └─StreamProject { exprs: [t.g, sum(sum(t.v)), t.g, null:Int32, 0:Int32] }
-      │   └─StreamHashAgg { group_key: [t.g], aggs: [sum(sum(t.v)), count] }
+      │ └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2, t.g, null:Int32, 0:Int32] }
+      │   └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
       │     └─StreamExchange { dist: HashShard(t.g) }
       │       └─StreamShare { id: 4 }
-      │         └─StreamProject { exprs: [t.g, t.w, sum(t.v)] }
-      │           └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count] }
+      │         └─StreamProject { exprs: [t.g, t.w, Case((count(t.v) = 0:Int64), null:Int64, sum(t.v)) as $expr1] }
+      │           └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count(t.v), count] }
       │             └─StreamExchange { dist: HashShard(t.g, t.w) }
       │               └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
       └─StreamExchange { dist: HashShard(t.g, t.w, 1:Int32) }
-        └─StreamProject { exprs: [t.g, sum(t.v)::Decimal as $expr1, t.g, t.w, 1:Int32] }
+        └─StreamProject { exprs: [t.g, $expr1::Decimal as $expr3, t.g, t.w, 1:Int32] }
           └─StreamFilter { predicate: (t.w = 1:Int32) }
             └─StreamShare { id: 4 }
-              └─StreamProject { exprs: [t.g, t.w, sum(t.v)] }
-                └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count] }
+              └─StreamProject { exprs: [t.g, t.w, Case((count(t.v) = 0:Int64), null:Int64, sum(t.v)) as $expr1] }
+                └─StreamHashAgg { group_key: [t.g, t.w], aggs: [sum(t.v), count(t.v), count] }
                   └─StreamExchange { dist: HashShard(t.g, t.w) }
                     └─StreamTableScan { table: t, columns: [t.g, t.w, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: sums of the aggregations of the branches of a union
@@ -1005,8 +1007,8 @@
     ) u group by g;
   stream_plan: |-
     StreamMaterialize { columns: [g, s], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.g, sum($expr1)] }
-      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count] }
+    └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr3] }
+      └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
         └─StreamExchange { dist: HashShard(t.g) }
           └─StreamUnion { all: true }
             ├─StreamExchange { dist: HashShard(t.id, 0:Int32) }
@@ -1066,16 +1068,16 @@
   stream_plan: |-
     StreamMaterialize { columns: [g, s, m, t.g(hidden)], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.g) }
-      └─StreamHashJoin { type: Inner, predicate: t.g = t.g, output: [t.g, sum($expr1), sum($expr1), t.g] }
+      └─StreamHashJoin { type: Inner, predicate: t.g = t.g, output: [t.g, $expr2, $expr2, t.g] }
         ├─StreamShare { id: 5 }
-        │ └─StreamProject { exprs: [t.g, sum($expr1)] }
-        │   └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count] }
+        │ └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2] }
+        │   └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
         │     └─StreamExchange { dist: HashShard(t.g) }
         │       └─StreamProject { exprs: [t.g, t.v::Int64 as $expr1, t.id] }
         │         └─StreamTableScan { table: t, columns: [t.g, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
         └─StreamShare { id: 5 }
-          └─StreamProject { exprs: [t.g, sum($expr1)] }
-            └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count] }
+          └─StreamProject { exprs: [t.g, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2] }
+            └─StreamHashAgg { group_key: [t.g], aggs: [sum($expr1), count($expr1), count] }
               └─StreamExchange { dist: HashShard(t.g) }
                 └─StreamProject { exprs: [t.g, t.v::Int64 as $expr1, t.id] }
                   └─StreamTableScan { table: t, columns: [t.g, t.v, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }

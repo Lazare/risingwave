@@ -955,38 +955,21 @@ impl PartialGraphRecoverer<'_> {
         }?;
 
         let control_stream_manager = self.control_stream_manager();
-        let mut builder = FragmentEdgeBuilder::new(
-            database_jobs
-                .values()
-                .flat_map(|job| {
-                    let partial_graph_id = to_partial_graph_id(database_id, None);
-                    job.fragment_infos().map(move |info| {
-                        (
-                            info.fragment_id,
-                            EdgeBuilderFragmentInfo::from_inflight(
-                                info,
-                                partial_graph_id,
-                                control_stream_manager,
-                            ),
-                        )
-                    })
-                })
-                .chain(ongoing_snapshot_backfill_jobs.iter().flat_map(
-                    |(job_id, (fragments, ..))| {
-                        let partial_graph_id = to_partial_graph_id(database_id, Some(*job_id));
-                        fragments.values().map(move |fragment| {
-                            (
-                                fragment.fragment_id,
-                                EdgeBuilderFragmentInfo::from_inflight(
-                                    fragment,
-                                    partial_graph_id,
-                                    control_stream_manager,
-                                ),
-                            )
-                        })
-                    },
-                )),
-        );
+        let mut builder = FragmentEdgeBuilder::new(database_jobs.values().flat_map(|job| {
+            let partial_graph_id = to_partial_graph_id(database_id, None);
+            job.fragment_infos().map(move |info| {
+                (
+                    info.fragment_id,
+                    EdgeBuilderFragmentInfo::from_inflight(
+                        info,
+                        partial_graph_id,
+                        control_stream_manager,
+                    ),
+                )
+            })
+        }));
+        // The edges from the database graph to the creating snapshot backfill jobs are not
+        // recovered: they are installed again when a job starts consuming upstream.
         builder.add_relations(fragment_relations);
         let mut edges = builder.build();
 
@@ -1065,19 +1048,40 @@ impl PartialGraphRecoverer<'_> {
         for (job_id, (info, upstream_table_ids, committed_epoch, snapshot_epoch)) in
             ongoing_snapshot_backfill_jobs
         {
-            let node_actors = edges.collect_actors_to_create(info.values().map(|fragment_infos| {
+            // Only the internal edges of the job are recovered.
+            let job_partial_graph_id = to_partial_graph_id(database_id, Some(job_id));
+            let mut job_edge_builder = FragmentEdgeBuilder::new(info.values().map(|fragment| {
                 (
-                    fragment_infos.fragment_id,
-                    &fragment_infos.nodes,
-                    fragment_infos.actors.iter().map(move |(actor_id, actor)| {
-                        (
-                            stream_actors.get(actor_id).expect("should exist"),
-                            actor.worker_id,
-                        )
-                    }),
-                    vec![], // no subscribers for backfilling jobs,
+                    fragment.fragment_id,
+                    EdgeBuilderFragmentInfo::from_inflight(
+                        fragment,
+                        job_partial_graph_id,
+                        self.control_stream_manager(),
+                    ),
                 )
             }));
+            for (fragment_id, relations) in fragment_relations {
+                if info.contains_key(fragment_id) {
+                    for relation in relations {
+                        job_edge_builder.add_edge(*fragment_id, relation);
+                    }
+                }
+            }
+            let mut job_edges = job_edge_builder.build();
+            let node_actors =
+                job_edges.collect_actors_to_create(info.values().map(|fragment_infos| {
+                    (
+                        fragment_infos.fragment_id,
+                        &fragment_infos.nodes,
+                        fragment_infos.actors.iter().map(move |(actor_id, actor)| {
+                            (
+                                stream_actors.get(actor_id).expect("should exist"),
+                                actor.worker_id,
+                            )
+                        }),
+                        vec![], // no subscribers for backfilling jobs,
+                    )
+                }));
 
             let job_source_splits = collect_source_splits(info.values(), source_splits);
             assert!(

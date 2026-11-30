@@ -1,7 +1,8 @@
 # Differential tests run by `proto-streaming-prune-check.yml`: <name> <path under e2e_test, e.g. streaming/x or batch/x> <minutes> [<node config file>].
-# CI-only list of the branch `proto/plan-reduction-backports-ci` (not to be merged): the upstream
-# tests of the backported commits, and every batch test (the `.slt.part` of upstream through
-# `local_mode.slt` and `distribution_mode.slt`, and the differential tests of the fork rules).
-backfillreschedule backfill/reschedule/* 40
+# CI-only list of the branch `proto/plan-reduction-backports-ci` (not to be merged; the list of
+# the integration branch stays as it is): the upstream end-to-end tests of the backported commits
+# that the validation workflow does not run. The batch `.slt.part` files of the backports are run
+# by the batch step of the validation workflow. `backfill/reschedule/locality_provider.slt` is not
+# listed: it needs the rate limit of the locality provider (upstream #27020, not backported).
+backfillreschedule backfill/reschedule/arrangement_backfill 40
 pkpushdown backfill/snapshot_backfill/pk_predicate_pushdown 40
-batchall batch/* 280

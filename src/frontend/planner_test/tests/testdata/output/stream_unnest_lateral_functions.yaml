@@ -169,7 +169,7 @@
     select t.id, (select sum((e ->> 'a')::bigint) from jsonb_array_elements(t.j -> 'ys') as e) as total from t;
   stream_plan: |-
     StreamMaterialize { columns: [id, total], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.id, Case((count($expr2) filter($expr1) > 0:Int64), sum($expr2) filter($expr1)) as $expr3] }
+    └─StreamProject { exprs: [t.id, Case((count($expr2) filter($expr1) > 0:Int64), Case((count($expr2) filter($expr1) = 0:Int64), null:Decimal, sum($expr2) filter($expr1))) as $expr3] }
       └─StreamHashAgg { group_key: [t.id], aggs: [sum($expr2) filter($expr1), count($expr2) filter($expr1), count] }
         └─StreamProject { exprs: [t.id, IsNotNull(JsonbArrayElements(JsonbAccess($1, 'ys':Varchar))) as $expr1, JsonbAccessStr(JsonbArrayElements(JsonbAccess($1, 'ys':Varchar)), 'a':Varchar)::Int64 as $expr2, _rw_projected_row_id] }
           └─StreamProjectSet { select_list: [$0, JsonbArrayElements(JsonbAccess($1, 'ys':Varchar)), GenerateSeries(1:Int32, 1:Int32)] }
@@ -378,11 +378,11 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, b, t.arr(hidden), t.arr#1(hidden)], stream_key: [id, t.arr], pk_columns: [id, t.arr], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, t.arr) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.arr IS NOT DISTINCT FROM t.arr, output: [t.id, bool_or($expr1), t.arr, t.arr] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t.arr IS NOT DISTINCT FROM t.arr, output: [t.id, $expr2, t.arr, t.arr] }
         ├─StreamExchange { dist: HashShard(t.arr) }
         │ └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
-        └─StreamProject { exprs: [t.arr, bool_or($expr1)] }
-          └─StreamHashAgg { group_key: [t.arr], aggs: [bool_or($expr1), count] }
+        └─StreamProject { exprs: [t.arr, Case((count($expr1) = 0:Int64), null:Boolean, bool_or($expr1)) as $expr2] }
+          └─StreamHashAgg { group_key: [t.arr], aggs: [bool_or($expr1), count($expr1), count] }
             └─StreamHashJoin { type: LeftOuter, predicate: t.arr IS NOT DISTINCT FROM t.arr, output: [t.arr, $expr1, t.arr, _rw_projected_row_id] }
               ├─StreamProject { exprs: [t.arr], noop_update_hint: true }
               │ └─StreamHashAgg { group_key: [t.arr], aggs: [count] }
@@ -510,7 +510,7 @@
     select t.id, coalesce(s.total, 0) as total from t left join (select t.id, sum((e ->> 'x')::bigint) as total from t cross join jsonb_array_elements(t.j) as e group by t.id) s on t.id = s.id;
   stream_plan: |-
     StreamMaterialize { columns: [id, total], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.id, Coalesce(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count($expr2) filter($expr1) > 0:Int64), sum($expr2) filter($expr1))), 0:Decimal) as $expr3] }
+    └─StreamProject { exprs: [t.id, Coalesce(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count($expr2) filter($expr1) > 0:Int64), Case((count($expr2) filter($expr1) = 0:Int64), null:Decimal, sum($expr2) filter($expr1)))), 0:Decimal) as $expr3] }
       └─StreamHashAgg { group_key: [t.id], aggs: [sum($expr2) filter($expr1), count($expr2) filter($expr1), count filter($expr1), count] }
         └─StreamProject { exprs: [t.id, (true:Boolean AND IsNotNull(JsonbArrayElements($2))) as $expr1, JsonbAccessStr(JsonbArrayElements($2), 'x':Varchar)::Int64 as $expr2, _rw_projected_row_id] }
           └─StreamProjectSet { select_list: [$0, $1, JsonbArrayElements($2), GenerateSeries(1:Int32, 1:Int32)] }
@@ -523,7 +523,7 @@
     select t.id, t.n, s.sx, s.id is not null as matched from t left join (select t.id, sum(r.x) as sx from t join r on t.id = r.tid group by t.id) s on t.id = s.id;
   stream_plan: |-
     StreamMaterialize { columns: [id, n, sx, matched], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.id, internal_last_seen_value(t.n), Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(r.x) filter($expr1) > 0:Int64), sum(r.x) filter($expr1))) as $expr2, IsNotNull(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), t.id)) as $expr3] }
+    └─StreamProject { exprs: [t.id, internal_last_seen_value(t.n), Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(r.x) filter($expr1) > 0:Int64), Case((count(r.x) filter($expr1) = 0:Int64), null:Int64, sum(r.x) filter($expr1)))) as $expr2, IsNotNull(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), t.id)) as $expr3] }
       └─StreamHashAgg { group_key: [t.id], aggs: [sum(r.x) filter($expr1), count(r.x) filter($expr1), count filter($expr1), internal_last_seen_value(t.n), count] }
         └─StreamProject { exprs: [t.id, t.n, (true:Boolean AND IsNotNull(r.tid)) as $expr1, r.x, r.id] }
           └─StreamHashJoin { type: LeftOuter, predicate: t.id = r.tid, output: all }
@@ -538,7 +538,7 @@
     select t.id, t.n, coalesce(p.s, 0) as s from t left join (select t.id, sum(b.v) as s from t cross join jsonb_array_elements_text(t.j) as e(x) left join b on e.x = b.k group by t.id) p on t.id = p.id;
   stream_plan: |-
     StreamMaterialize { columns: [id, n, s], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.id, internal_last_seen_value(t.n), Coalesce(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(b.v) filter($expr1) > 0:Int64), sum(b.v) filter($expr1))), 0:Int64) as $expr2] }
+    └─StreamProject { exprs: [t.id, internal_last_seen_value(t.n), Coalesce(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(b.v) filter($expr1) > 0:Int64), Case((count(b.v) filter($expr1) = 0:Int64), null:Int64, sum(b.v) filter($expr1)))), 0:Int64) as $expr2] }
       └─StreamHashAgg { group_key: [t.id], aggs: [sum(b.v) filter($expr1), count(b.v) filter($expr1), count filter($expr1), internal_last_seen_value(t.n), count] }
         └─StreamExchange { dist: HashShard(t.id) }
           └─StreamProject { exprs: [t.id, t.n, (true:Boolean AND IsNotNull(JsonbArrayElements($3))) as $expr1, b.v, _rw_projected_row_id, JsonbArrayElementsText($3)] }

@@ -812,9 +812,9 @@
     select * from (select v1, sum(v2) as total from t group by v1) x where total is null;
   stream_plan: |-
     StreamMaterialize { columns: [v1, total], stream_key: [v1], pk_columns: [v1], pk_conflict: NoCheck }
-    └─StreamFilter { predicate: IsNull(sum(t.v2)) }
-      └─StreamProject { exprs: [t.v1, sum(t.v2)] }
-        └─StreamHashAgg { group_key: [t.v1], aggs: [sum(t.v2), count] }
+    └─StreamFilter { predicate: IsNull($expr1) }
+      └─StreamProject { exprs: [t.v1, Case((count(t.v2) = 0:Int64), null:Int64, sum(t.v2)) as $expr1] }
+        └─StreamHashAgg { group_key: [t.v1], aggs: [sum(t.v2), count(t.v2), count] }
           └─StreamExchange { dist: HashShard(t.v1) }
             └─StreamTableScan { table: t, columns: [t.v1, t.v2, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
 - name: kept - is null on a plain column

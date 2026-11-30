@@ -27,12 +27,19 @@ are consumed without the checkpoint barrier that ends their group. Part of commi
 (squashed "fix(stream): do not wait for the next upstream checkpoint in snapshot backfill") on
 branch `fork/fix-snapshot-backfill`.
 
+Superseded since the backport of upstream #26776 "delay snapshot backfill runtime edges" (commit
+`de61ff85ef` on `fork/fix-snapshot-backfill`, fork builds from rc11 of integration `v3.1.2`): a
+snapshot backfill has no upstream input while it reads the snapshot and the change log, and all
+the scans of a job are connected to the live upstream on the same checkpoint barrier, so
+`UpstreamBuffer` and this fix are gone with the code they patched.
+
 ## Tests
 
 Unit test `test_consumed_epoch_does_not_wait_for_next_upstream_checkpoint` in
-`src/stream/src/executor/backfill/snapshot_backfill/executor.rs`.
+`src/stream/src/executor/backfill/snapshot_backfill/executor.rs`. Removed with the code by the
+backport of #26776.
 
 ## Upstream status
 
-Not checked against `main`. Upstream has other open snapshot backfill deadlock reports (for
+The code is rewritten on `main` by #26776, which removes the situation. Upstream has other open snapshot backfill deadlock reports (for
 example <https://github.com/risingwavelabs/risingwave/issues/26738>), not known to be the same.

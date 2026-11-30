@@ -322,7 +322,7 @@
   stream_plan: |-
     StreamMaterialize { columns: [k, s, $src(hidden), ea.k(hidden)], stream_key: [k, $src], pk_columns: [k, $src], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ea.k, $src) }
-      └─StreamHashJoin { type: Inner, predicate: ea.k IS NOT DISTINCT FROM ea.k, output: [ea.k, sum(max(ea.ts)), $src, ea.k] }
+      └─StreamHashJoin { type: Inner, predicate: ea.k IS NOT DISTINCT FROM ea.k, output: [ea.k, $expr1, $src, ea.k] }
         ├─StreamExchange { dist: HashShard(ea.k) }
         │ └─StreamFilter { predicate: Like(JsonbAccessStr(last_value(ea.doc order_by(ea.ts ASC)), 'c':Varchar), 'd%':Varchar) }
         │   └─StreamShare { id: 10 }
@@ -337,8 +337,8 @@
         │           └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
         │             └─StreamExchange { dist: HashShard(eb.k) }
         │               └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
-        └─StreamProject { exprs: [ea.k, sum(max(ea.ts))] }
-          └─StreamHashAgg { group_key: [ea.k], aggs: [sum(max(ea.ts)), count] }
+        └─StreamProject { exprs: [ea.k, Case((count(max(ea.ts)) = 0:Int64), null:Decimal, sum(max(ea.ts))) as $expr1] }
+          └─StreamHashAgg { group_key: [ea.k], aggs: [sum(max(ea.ts)), count(max(ea.ts)), count] }
             └─StreamExchange { dist: HashShard(ea.k) }
               └─StreamShare { id: 10 }
                 └─StreamUnion { all: true }

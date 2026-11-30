@@ -374,8 +374,8 @@
           └─LogicalScan { table: d, columns: [d.id, d.grp] }
   stream_plan: |-
     StreamMaterialize { columns: [dim_id, total, grp], stream_key: [dim_id], pk_columns: [dim_id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [f.dim_id, sum(f.amt), Field(internal_last_seen_value($expr1), 0:Int32) as $expr2] }
-      └─StreamHashAgg { group_key: [f.dim_id], aggs: [sum(f.amt), internal_last_seen_value($expr1), count] }
+    └─StreamProject { exprs: [f.dim_id, Case((count(f.amt) = 0:Int64), null:Int64, sum(f.amt)) as $expr2, Field(internal_last_seen_value($expr1), 0:Int32) as $expr3] }
+      └─StreamHashAgg { group_key: [f.dim_id], aggs: [sum(f.amt), internal_last_seen_value($expr1), count(f.amt), count] }
         └─StreamProject { exprs: [f.dim_id, f.amt, Row(d.grp) as $expr1, f.id] }
           └─StreamHashJoin { type: Inner, predicate: f.dim_id = d.id, output: [f.dim_id, f.amt, d.grp, f.id, d.id] }
             ├─StreamExchange { dist: HashShard(f.dim_id) }
@@ -1076,18 +1076,18 @@
         └─LogicalScan { table: h, columns: [h.id, h.x] }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, z, g.id(hidden)], stream_key: [id, g.id], pk_columns: [id, g.id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [d.id, sum(g.a), Case(IsNotNull(h.id), ((sum(h.x) - Case(IsNotNull(h.id), sum(g.a))) + d.grp)) as $expr1, g.id] }
-      └─StreamHashJoin { type: LeftOuter, predicate: d.id = h.id AND d.id = h.id AND g.id = h.id AND (d.id = g.id) AND IsNotNull(d.id) AND IsNotNull(g.id), output: [d.id, sum(g.a), d.grp, h.id, sum(h.x), g.id] }
+    └─StreamProject { exprs: [d.id, $expr1, Case(IsNotNull(h.id), (($expr2 - Case(IsNotNull(h.id), $expr1)) + d.grp)) as $expr3, g.id] }
+      └─StreamHashJoin { type: LeftOuter, predicate: d.id = h.id AND d.id = h.id AND g.id = h.id AND (d.id = g.id) AND IsNotNull(d.id) AND IsNotNull(g.id), output: [d.id, $expr1, d.grp, h.id, $expr2, g.id] }
         ├─StreamExchange { dist: HashShard(g.id) }
-        │ └─StreamHashJoin { type: LeftOuter, predicate: d.id = g.id, output: [d.id, sum(g.a), d.grp, g.id] }
+        │ └─StreamHashJoin { type: LeftOuter, predicate: d.id = g.id, output: [d.id, $expr1, d.grp, g.id] }
         │   ├─StreamExchange { dist: HashShard(d.id) }
         │   │ └─StreamTableScan { table: d, columns: [d.id, d.grp], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
         │   └─StreamExchange { dist: HashShard(g.id) }
-        │     └─StreamProject { exprs: [g.id, sum(g.a)] }
-        │       └─StreamHashAgg { group_key: [g.id], aggs: [sum(g.a), count] }
+        │     └─StreamProject { exprs: [g.id, Case((count(g.a) = 0:Int64), null:Int64, sum(g.a)) as $expr1] }
+        │       └─StreamHashAgg { group_key: [g.id], aggs: [sum(g.a), count(g.a), count] }
         │         └─StreamTableScan { table: g, columns: [g.id, g.a], stream_scan_type: SnapshotBackfill, stream_key: [g.id], pk: [id], dist: UpstreamHashShard(g.id) }
-        └─StreamProject { exprs: [h.id, sum(h.x)] }
-          └─StreamHashAgg { group_key: [h.id], aggs: [sum(h.x), count] }
+        └─StreamProject { exprs: [h.id, Case((count(h.x) = 0:Int64), null:Int64, sum(h.x)) as $expr2] }
+          └─StreamHashAgg { group_key: [h.id], aggs: [sum(h.x), count(h.x), count] }
             └─StreamExchange { dist: HashShard(h.id) }
               └─StreamTableScan { table: h, columns: [h.id, h.x, h.rid], stream_scan_type: SnapshotBackfill, stream_key: [h.rid], pk: [rid], dist: UpstreamHashShard(h.rid) }
 - name: left join of a chain that reads a shared aggregation on a column that is not a key
@@ -1158,12 +1158,12 @@
         └─LogicalScan { table: h, columns: [h.id, h.x] }
   stream_plan: |-
     StreamMaterialize { columns: [id, name, w], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [d.id, d.name, Case(IsNotNull(h.id), Coalesce(sum(h.x), Case((((h.id = d.id) AND IsNotNull(d.id)) AND (d.grp > 0:Int32)), d.grp)::Int64)) as $expr1] }
+    └─StreamProject { exprs: [d.id, d.name, Case(IsNotNull(h.id), Coalesce($expr1, Case((((h.id = d.id) AND IsNotNull(d.id)) AND (d.grp > 0:Int32)), d.grp)::Int64)) as $expr2] }
       └─StreamHashJoin { type: LeftOuter, predicate: d.id = h.id, output: all }
         ├─StreamExchange { dist: HashShard(d.id) }
         │ └─StreamTableScan { table: d, columns: [d.id, d.name, d.grp], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
-        └─StreamProject { exprs: [h.id, sum(h.x)] }
-          └─StreamHashAgg { group_key: [h.id], aggs: [sum(h.x), count] }
+        └─StreamProject { exprs: [h.id, Case((count(h.x) = 0:Int64), null:Int64, sum(h.x)) as $expr1] }
+          └─StreamHashAgg { group_key: [h.id], aggs: [sum(h.x), count(h.x), count] }
             └─StreamExchange { dist: HashShard(h.id) }
               └─StreamTableScan { table: h, columns: [h.id, h.x, h.rid], stream_scan_type: SnapshotBackfill, stream_key: [h.rid], pk: [rid], dist: UpstreamHashShard(h.rid) }
 - name: lookup in the padded side of a left join of a tree of inner joins

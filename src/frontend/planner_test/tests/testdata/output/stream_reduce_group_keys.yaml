@@ -28,8 +28,8 @@
           └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, placed, sum], stream_key: [id, placed], pk_columns: [id, placed], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [o.id, o.placed, sum(i.qty)] }
-      └─StreamHashAgg { group_key: [o.id, o.placed], aggs: [sum(i.qty), count] }
+    └─StreamProject { exprs: [o.id, o.placed, Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
+      └─StreamHashAgg { group_key: [o.id, o.placed], aggs: [sum(i.qty), count(i.qty), count] }
         └─StreamHashJoin { type: Inner, predicate: o.id = i.o_id, output: [o.id, o.placed, i.qty, i.iid] }
           ├─StreamExchange { dist: HashShard(o.id) }
           │ └─StreamTableScan { table: o, columns: [o.id, o.placed], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
@@ -50,8 +50,8 @@
           └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, placed, sum], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [o.id, internal_last_seen_value(o.placed), sum(i.qty)] }
-      └─StreamHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(o.placed), sum(i.qty), count] }
+    └─StreamProject { exprs: [o.id, internal_last_seen_value(o.placed), Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
+      └─StreamHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(o.placed), sum(i.qty), count(i.qty), count] }
         └─StreamHashJoin { type: Inner, predicate: o.id = i.o_id, output: [o.id, o.placed, i.qty, i.iid] }
           ├─StreamExchange { dist: HashShard(o.id) }
           │ └─StreamTableScan { table: o, columns: [o.id, o.placed], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
@@ -72,8 +72,8 @@
           └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, o_id, sum], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [o.id, internal_last_seen_value(i.o_id), sum(i.qty)] }
-      └─StreamHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(i.o_id), sum(i.qty), count] }
+    └─StreamProject { exprs: [o.id, internal_last_seen_value(i.o_id), Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
+      └─StreamHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(i.o_id), sum(i.qty), count(i.qty), count] }
         └─StreamHashJoin { type: Inner, predicate: o.id = i.o_id, output: all }
           ├─StreamExchange { dist: HashShard(o.id) }
           │ └─StreamTableScan { table: o, columns: [o.id], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
@@ -162,8 +162,8 @@
           └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, p, sum], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [o.id, internal_last_seen_value(o.placed), sum(i.qty)] }
-      └─StreamHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(o.placed), sum(i.qty), count] }
+    └─StreamProject { exprs: [o.id, internal_last_seen_value(o.placed), Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
+      └─StreamHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(o.placed), sum(i.qty), count(i.qty), count] }
         └─StreamHashJoin { type: Inner, predicate: o.id = i.o_id, output: [o.id, o.placed, i.qty, i.iid] }
           ├─StreamExchange { dist: HashShard(o.id) }
           │ └─StreamTableScan { table: o, columns: [o.id, o.placed], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
@@ -182,8 +182,8 @@
           └─BatchScan { table: t, columns: [t.a, t.c], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [a, f, sum], stream_key: [f], pk_columns: [f], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.a, t.a, sum(t.c)] }
-      └─StreamHashAgg { group_key: [t.a], aggs: [sum(t.c), count] }
+    └─StreamProject { exprs: [t.a, t.a, Case((count(t.c) = 0:Int64), null:Int64, sum(t.c)) as $expr1] }
+      └─StreamHashAgg { group_key: [t.a], aggs: [sum(t.c), count(t.c), count] }
         └─StreamExchange { dist: HashShard(t.a) }
           └─StreamTableScan { table: t, columns: [t.a, t.c, t.k], stream_scan_type: SnapshotBackfill, stream_key: [t.k], pk: [k], dist: UpstreamHashShard(t.k) }
 - name: a key determined by the key of a sub-aggregation
@@ -331,8 +331,8 @@
           └─BatchScan { table: q, columns: [q.x, q.k, q.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [x, k, sum], stream_key: [x, k], pk_columns: [x, k], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [p.x, p.k, sum(q.w)] }
-      └─StreamHashAgg { group_key: [p.x, p.k], aggs: [sum(q.w), count] }
+    └─StreamProject { exprs: [p.x, p.k, Case((count(q.w) = 0:Int64), null:Int64, sum(q.w)) as $expr1] }
+      └─StreamHashAgg { group_key: [p.x, p.k], aggs: [sum(q.w), count(q.w), count] }
         └─StreamHashJoin { type: Inner, predicate: p.x = q.x AND p.k = q.k, output: [p.x, p.k, q.w, q._row_id] }
           ├─StreamExchange { dist: HashShard(p.x, p.k) }
           │ └─StreamTableScan { table: p, columns: [p.x, p.k], stream_scan_type: SnapshotBackfill, stream_key: [p.k], pk: [k], dist: UpstreamHashShard(p.k) }
@@ -353,8 +353,8 @@
           └─BatchScan { table: q, columns: [q.x, q.k, q.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [x, k, v, sum], stream_key: [x, k], pk_columns: [x, k], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [p.x, p.k, internal_last_seen_value(p.v), sum(q.w)] }
-      └─StreamHashAgg { group_key: [p.x, p.k], aggs: [internal_last_seen_value(p.v), sum(q.w), count] }
+    └─StreamProject { exprs: [p.x, p.k, internal_last_seen_value(p.v), Case((count(q.w) = 0:Int64), null:Int64, sum(q.w)) as $expr1] }
+      └─StreamHashAgg { group_key: [p.x, p.k], aggs: [internal_last_seen_value(p.v), sum(q.w), count(q.w), count] }
         └─StreamHashJoin { type: Inner, predicate: p.x = q.x AND p.k = q.k, output: [p.x, p.k, p.v, q.w, q._row_id] }
           ├─StreamExchange { dist: HashShard(p.x, p.k) }
           │ └─StreamTableScan { table: p, columns: [p.x, p.k, p.v], stream_scan_type: SnapshotBackfill, stream_key: [p.k], pk: [k], dist: UpstreamHashShard(p.k) }

@@ -12,21 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cmp::min;
-use std::collections::VecDeque;
-use std::future::{Future, pending, ready};
+use std::future::ready;
 use std::mem::take;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::anyhow;
 use futures::future::{Either, try_join_all};
-use futures::{FutureExt, Stream, TryFutureExt, TryStreamExt, pin_mut};
+use futures::{Stream, TryFutureExt, TryStreamExt, pin_mut};
 use risingwave_common::array::StreamChunk;
 use risingwave_common::hash::VnodeBitmapExt;
-use risingwave_common::metrics::LabelGuardedIntCounter;
 use risingwave_common::row::OwnedRow;
-use risingwave_common::util::epoch::{Epoch, EpochPair};
+use risingwave_common::util::epoch::EpochPair;
 use risingwave_common_rate_limit::{MonitoredRateLimiter, RateLimit, RateLimiter};
 use risingwave_hummock_sdk::HummockReadEpoch;
 use risingwave_pb::batch_plan::ScanRange;
@@ -36,10 +33,7 @@ use risingwave_storage::store::PrefetchOptions;
 use risingwave_storage::table::ChangeLogRow;
 use risingwave_storage::table::batch_table::{BatchTable, PkScanRange};
 use tokio::select;
-use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::sleep;
 
-use crate::executor::backfill::snapshot_backfill::receive_next_barrier;
 use crate::executor::backfill::snapshot_backfill::state::{
     BackfillState, EpochBackfillProgress, VnodeBackfillProgress,
 };
@@ -50,9 +44,8 @@ use crate::executor::backfill::utils::{
 use crate::executor::monitor::StreamingMetrics;
 use crate::executor::prelude::{StateTable, StreamExt, try_stream};
 use crate::executor::{
-    ActorContextRef, Barrier, BoxedMessageStream, DispatcherBarrier, DispatcherMessage, Execute,
-    MergeExecutorInput, Message, Mutation, StreamExecutorError, StreamExecutorResult,
-    expect_first_barrier,
+    ActorContextRef, Barrier, BoxedMessageStream, Execute, Executor, MergeExecutorInput, Message,
+    Mutation, StreamExecutorError, StreamExecutorResult, UpstreamFragmentId, expect_first_barrier,
 };
 use crate::task::CreateMviewProgressReporter;
 
@@ -64,7 +57,9 @@ pub struct SnapshotBackfillExecutor<S: StateStore> {
     progress_state_table: StateTable<S>,
 
     /// Upstream with the same schema with the upstream table.
-    upstream: Option<MergeExecutorInput>,
+    upstream: Executor,
+    initial_upstream_is_empty: bool,
+    upstream_fragment_id: UpstreamFragmentId,
 
     /// The column indices need to be forwarded to the downstream from the upstream and table scan.
     output_indices: Vec<usize>,
@@ -76,8 +71,6 @@ pub struct SnapshotBackfillExecutor<S: StateStore> {
 
     chunk_size: usize,
     rate_limiter: MonitoredRateLimiter,
-
-    barrier_rx: UnboundedReceiver<Barrier>,
 
     actor_ctx: ActorContextRef,
     metrics: Arc<StreamingMetrics>,
@@ -105,7 +98,7 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
     pub(crate) fn new(
         upstream_table: BatchTable<S>,
         progress_state_table: StateTable<S>,
-        upstream: Option<MergeExecutorInput>,
+        upstream: MergeExecutorInput,
         pb_pk_scan_range: Option<&ScanRange>,
         output_indices: Vec<usize>,
         stream_key: Vec<usize>,
@@ -113,13 +106,13 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
         progress: CreateMviewProgressReporter,
         chunk_size: usize,
         rate_limit: RateLimit,
-        barrier_rx: UnboundedReceiver<Barrier>,
         metrics: Arc<StreamingMetrics>,
         snapshot_epoch: Option<u64>,
     ) -> StreamExecutorResult<Self> {
-        if let Some(upstream) = &upstream {
-            assert_eq!(&upstream.info.schema, upstream_table.schema());
-        }
+        assert_eq!(&upstream.info.schema, upstream_table.schema());
+        let initial_upstream_is_empty = upstream.is_empty();
+        let upstream_fragment_id = upstream.upstream_fragment_id();
+        let upstream = upstream.into_executor();
         if upstream_table.pk_in_output_indices().is_none() {
             panic!(
                 "storage table should include all pk columns in output: pk_indices: {:?}, output_indices: {:?}, schema: {:?}",
@@ -146,12 +139,13 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
             upstream_table,
             progress_state_table,
             upstream,
+            initial_upstream_is_empty,
+            upstream_fragment_id,
             output_indices,
             stream_key,
             progress,
             chunk_size,
             rate_limiter,
-            barrier_rx,
             actor_ctx,
             metrics,
             snapshot_epoch,
@@ -162,46 +156,40 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
     #[try_stream(ok = Message, error = StreamExecutorError)]
     async fn execute_inner(mut self) {
         trace!("snapshot backfill executor start");
-        let upstream = if let Some(mut upstream) = self.upstream {
-            let first_upstream_barrier = expect_first_barrier(&mut upstream).await?;
-            trace!(epoch = ?first_upstream_barrier.epoch, "get first upstream barrier");
-            Some((first_upstream_barrier, upstream))
-        } else {
-            None
-        };
-        let first_recv_barrier = receive_next_barrier(&mut self.barrier_rx).await?;
-        trace!(epoch = ?first_recv_barrier.epoch, "get first inject barrier");
-        let should_snapshot_backfill: Option<u64> = if let Some(snapshot_epoch) =
-            self.snapshot_epoch
-        {
-            if let Some((first_upstream_barrier, _)) = &upstream {
-                if first_upstream_barrier.epoch != first_recv_barrier.epoch {
-                    assert!(snapshot_epoch <= first_upstream_barrier.epoch.prev);
+        let current_stream_key_indices = self
+            .stream_key
+            .iter()
+            .map(|idx| self.output_indices[*idx])
+            .collect();
+        let update_normalizer = UpstreamStreamKeyUpdateNormalizer::new(
+            &self.upstream.info().stream_key,
+            current_stream_key_indices,
+        );
+        let mut upstream = self.upstream.execute();
+        let first_recv_barrier = expect_first_barrier(&mut upstream).await?;
+        trace!(epoch = ?first_recv_barrier.epoch, "get first barrier");
+        let should_snapshot_backfill: Option<u64> =
+            if let Some(snapshot_epoch) = self.snapshot_epoch {
+                if self.initial_upstream_is_empty {
                     Some(snapshot_epoch)
                 } else {
                     None
                 }
             } else {
-                // must go through snapshot backfill when having no upstream
-                Some(snapshot_epoch)
-            }
-        } else {
-            // when snapshot epoch is not set, the StreamNode must be created previously and has finished the backfill
-            if cfg!(debug_assertions) {
-                panic!(
-                    "snapshot epoch not set. first_upstream_epoch: {:?}, first_recv_epoch: {:?}",
-                    upstream.map(|(first_upstream_barrier, _)| first_upstream_barrier.epoch),
-                    first_recv_barrier.epoch
-                );
-            } else {
-                let (first_upstream_barrier, _) = upstream
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("no upstream while snapshot epoch not set"))?;
-                warn!(first_upstream_epoch = ?first_upstream_barrier.epoch, first_recv_epoch=?first_recv_barrier.epoch, "snapshot epoch not set");
-                assert_eq!(first_upstream_barrier.epoch, first_recv_barrier.epoch);
-                None
-            }
-        };
+                // when snapshot epoch is not set, the StreamNode must be created previously and has finished the backfill
+                if cfg!(debug_assertions) {
+                    panic!(
+                        "snapshot epoch not set. first_recv_epoch: {:?}",
+                        first_recv_barrier.epoch
+                    );
+                } else {
+                    if self.initial_upstream_is_empty {
+                        Err(anyhow!("no upstream while snapshot epoch not set"))?;
+                    }
+                    warn!(first_recv_epoch = ?first_recv_barrier.epoch, "snapshot epoch not set");
+                    None
+                }
+            };
         let first_recv_barrier_epoch = first_recv_barrier.epoch;
         let initial_backfill_paused =
             first_recv_barrier.is_backfill_pause_on_startup(self.actor_ctx.fragment_id);
@@ -213,35 +201,13 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
         )
         .await?;
 
-        let (mut barrier_epoch, mut need_report_finish, upstream) = {
+        let mut barrier_epoch = {
             if let Some(snapshot_epoch) = should_snapshot_backfill {
                 let table_id_str = format!("{}", self.upstream_table.table_id());
                 let actor_id_str = format!("{}", self.actor_ctx.id);
 
-                let consume_upstream_row_count = self
-                    .metrics
-                    .snapshot_backfill_consume_row_count
-                    .with_guarded_label_values(&[
-                        table_id_str.as_str(),
-                        actor_id_str.as_str(),
-                        "consume_upstream",
-                    ]);
-
-                let mut upstream_buffer = if let Some((first_upstream_barrier, upstream)) = upstream
-                {
-                    SnapshotBackfillUpstream::Buffer(UpstreamBuffer::new(
-                        upstream,
-                        first_upstream_barrier,
-                        consume_upstream_row_count,
-                    ))
-                } else {
-                    SnapshotBackfillUpstream::Empty
-                };
-
                 // Phase 1: consume upstream snapshot
-                let (mut barrier_epoch, upstream_buffer) = if first_recv_barrier_epoch.prev
-                    < snapshot_epoch
-                {
+                let mut barrier_epoch = if first_recv_barrier_epoch.prev < snapshot_epoch {
                     trace!(
                         table_id = %self.upstream_table.table_id(),
                         snapshot_epoch,
@@ -262,7 +228,7 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
                             snapshot_epoch,
                             self.chunk_size,
                             &self.rate_limiter,
-                            &mut self.barrier_rx,
+                            &mut upstream,
                             &mut self.progress,
                             &mut backfill_state,
                             first_recv_barrier_epoch,
@@ -273,10 +239,7 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
 
                         pin_mut!(snapshot_stream);
 
-                        while let Some(message) = upstream_buffer
-                            .run_future(snapshot_stream.try_next())
-                            .await?
-                        {
+                        while let Some(message) = snapshot_stream.try_next().await? {
                             if let Message::Chunk(chunk) = &message {
                                 consuming_snapshot_row_count.inc_by(chunk.cardinality() as _);
                             }
@@ -284,16 +247,13 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
                         }
                     }
 
-                    let recv_barrier = self.barrier_rx.recv().await.expect("should exist");
+                    let recv_barrier = receive_next_upstream_barrier(&mut upstream).await?;
                     let recv_barrier_epoch = recv_barrier.epoch;
                     assert_eq!(snapshot_epoch, recv_barrier_epoch.prev);
                     let post_commit = backfill_state.commit(recv_barrier.epoch).await?;
                     yield Message::Barrier(recv_barrier);
                     post_commit.post_yield_barrier(None).await?;
-                    (
-                        recv_barrier_epoch,
-                        upstream_buffer.start_consuming_log_store(snapshot_epoch),
-                    )
+                    recv_barrier_epoch
                 } else {
                     trace!(
                         table_id = %self.upstream_table.table_id(),
@@ -301,182 +261,119 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
                         barrier_epoch = ?first_recv_barrier_epoch,
                         "skip consuming snapshot"
                     );
-                    (
-                        first_recv_barrier_epoch,
-                        upstream_buffer.start_consuming_log_store(first_recv_barrier_epoch.prev),
-                    )
+                    first_recv_barrier_epoch
                 };
 
                 // Phase 2: consume upstream log store
-                match upstream_buffer {
-                    Either::Left(mut upstream_buffer) => {
-                        let initial_pending_lag =
-                            if let SnapshotBackfillUpstream::Buffer(upstream_buffer) =
-                                &upstream_buffer
-                            {
-                                Some(Duration::from_millis(
-                                    Epoch(upstream_buffer.pending_epoch_lag()).physical_time(),
-                                ))
-                            } else {
-                                None
-                            };
-                        trace!(
-                            ?barrier_epoch,
-                            table_id = %self.upstream_table.table_id(),
-                            ?initial_pending_lag,
-                            "start consuming log store"
-                        );
+                trace!(
+                    ?barrier_epoch,
+                    table_id = %self.upstream_table.table_id(),
+                    "start consuming log store"
+                );
 
-                        let consuming_log_store_row_count = self
-                            .metrics
-                            .snapshot_backfill_consume_row_count
-                            .with_guarded_label_values(&[
-                                table_id_str.as_str(),
-                                actor_id_str.as_str(),
-                                "consuming_log_store",
-                            ]);
-                        let mut pending_non_checkpoint_barrier: Vec<EpochPair> = vec![];
-                        loop {
-                            let barrier = receive_next_barrier(&mut self.barrier_rx).await?;
-                            assert_eq!(barrier_epoch.curr, barrier.epoch.prev);
-                            let is_finished = upstream_buffer.consumed_epoch(barrier.epoch).await?;
-                            // Disable calling next_epoch, because, if barrier_epoch.prev is a checkpoint epoch,
-                            // next_epoch(barrier_epoch.prev) is actually waiting for the committed epoch.
-                            // However, upstream_buffer's is_polling_epoch_data can be false, since just received
-                            // the checkpoint barrier_epoch.prev. And then the upstream_buffer may stop polling upstream
-                            // when the max_pending_epoch_lag is small. When upstream is not polled, the barrier of the next
-                            // committed epoch cannot be collected.
-                            // {
-                            //     // we must call `next_epoch` after `consumed_epoch`, and otherwise in `next_epoch`
-                            //     // we may block the upstream, and the upstream never get a chance to finish the `next_epoch`
-                            //     let next_prev_epoch = upstream_buffer
-                            //         .run_future(self.upstream_table.next_epoch(barrier_epoch.prev))
-                            //         .await?;
-                            //     assert_eq!(next_prev_epoch, barrier.epoch.prev);
-                            // }
-                            barrier_epoch = barrier.epoch;
-                            if barrier.kind.is_checkpoint() {
-                                let pending_non_checkpoint_barrier =
-                                    take(&mut pending_non_checkpoint_barrier);
-                                let end_epoch = barrier_epoch.prev;
-                                let start_epoch = pending_non_checkpoint_barrier
-                                    .first()
-                                    .map(|epoch| epoch.prev)
-                                    .unwrap_or(end_epoch);
-                                trace!(?barrier_epoch, kind = ?barrier.kind, ?pending_non_checkpoint_barrier, "start consume epoch change log");
-                                // use `upstream_buffer.run_future` to poll upstream concurrently so that we won't have back-pressure
-                                // on the upstream. Otherwise, in `batch_iter_log_with_pk_bounds`, we may wait upstream epoch to be committed,
-                                // and the back-pressure may cause the upstream unable to consume the barrier and then cause deadlock.
-                                let mut stream = upstream_buffer
-                                    .run_future(make_log_stream(
-                                        &self.upstream_table,
-                                        start_epoch,
-                                        end_epoch,
-                                        None,
-                                        self.chunk_size,
-                                    ))
-                                    .await?;
-                                while let Some(chunk) =
-                                    upstream_buffer.run_future(stream.try_next()).await?
-                                {
-                                    trace!(
-                                        ?barrier_epoch,
-                                        size = chunk.cardinality(),
-                                        "consume change log yield chunk",
-                                    );
-                                    consuming_log_store_row_count.inc_by(chunk.cardinality() as _);
-                                    yield Message::Chunk(chunk);
-                                }
-
-                                trace!(?barrier_epoch, "after consume change log");
-
-                                stream
-                                    .for_vnode_pk_progress(|vnode, row_count, progress| {
-                                        assert_eq!(progress, None);
-                                        backfill_state.finish_epoch(
-                                            vnode,
-                                            barrier.epoch.prev,
-                                            row_count,
-                                        );
-                                    })
-                                    .await?;
-                            } else {
-                                pending_non_checkpoint_barrier.push(barrier.epoch);
-                            }
-
-                            if let SnapshotBackfillUpstream::Buffer(upstream_buffer) =
-                                &upstream_buffer
-                            {
-                                if is_finished {
-                                    assert_eq!(upstream_buffer.pending_epoch_lag(), 0);
-                                    assert!(pending_non_checkpoint_barrier.is_empty());
-                                    self.progress.finish_consuming_log_store(barrier.epoch);
-                                } else {
-                                    self.progress.update_create_mview_log_store_progress(
-                                        barrier.epoch,
-                                        upstream_buffer.pending_epoch_lag(),
-                                    );
-                                }
-                            }
-
-                            let post_commit = backfill_state.commit(barrier.epoch).await?;
-                            let update_vnode_bitmap =
-                                barrier.as_update_vnode_bitmap(self.actor_ctx.id);
-                            yield Message::Barrier(barrier);
-                            post_commit.post_yield_barrier(None).await?;
-                            if update_vnode_bitmap.is_some() {
-                                return Err(anyhow!(
-                                    "should not update vnode bitmap during consuming log store"
-                                )
-                                .into());
-                            }
-
-                            if is_finished {
-                                assert!(
-                                    pending_non_checkpoint_barrier.is_empty(),
-                                    "{pending_non_checkpoint_barrier:?}"
-                                );
-                                break;
-                            }
-                        }
-                        trace!(
-                            ?barrier_epoch,
-                            table_id = %self.upstream_table.table_id(),
-                            "finish consuming log store"
-                        );
-
-                        (
-                            barrier_epoch,
-                            false,
-                            upstream_buffer.start_consuming_upstream(),
+                let consuming_log_store_row_count = self
+                    .metrics
+                    .snapshot_backfill_consume_row_count
+                    .with_guarded_label_values(&[
+                        table_id_str.as_str(),
+                        actor_id_str.as_str(),
+                        "consuming_log_store",
+                    ]);
+                let mut pending_non_checkpoint_barrier: Vec<EpochPair> = vec![];
+                loop {
+                    let barrier = receive_next_upstream_barrier(&mut upstream).await?;
+                    assert_eq!(barrier_epoch.curr, barrier.epoch.prev);
+                    barrier_epoch = barrier.epoch;
+                    if barrier.kind.is_checkpoint() {
+                        let pending_non_checkpoint_barrier =
+                            take(&mut pending_non_checkpoint_barrier);
+                        let end_epoch = barrier_epoch.prev;
+                        let start_epoch = pending_non_checkpoint_barrier
+                            .first()
+                            .map(|epoch| epoch.prev)
+                            .unwrap_or(end_epoch);
+                        trace!(?barrier_epoch, kind = ?barrier.kind, ?pending_non_checkpoint_barrier, "start consume epoch change log");
+                        let mut stream = make_log_stream(
+                            &self.upstream_table,
+                            start_epoch,
+                            end_epoch,
+                            None,
+                            self.chunk_size,
                         )
-                    }
-                    Either::Right(upstream) => {
-                        trace!(
-                            ?barrier_epoch,
-                            table_id = %self.upstream_table.table_id(),
-                            "skip consuming log store and start consuming upstream directly"
-                        );
+                        .await?;
+                        while let Some(chunk) = stream.try_next().await? {
+                            trace!(
+                                ?barrier_epoch,
+                                size = chunk.cardinality(),
+                                "consume change log yield chunk",
+                            );
+                            consuming_log_store_row_count.inc_by(chunk.cardinality() as _);
+                            yield Message::Chunk(chunk);
+                        }
 
-                        (barrier_epoch, true, upstream)
+                        trace!(?barrier_epoch, "after consume change log");
+
+                        stream
+                            .for_vnode_pk_progress(|vnode, row_count, progress| {
+                                assert_eq!(progress, None);
+                                backfill_state.finish_epoch(vnode, barrier.epoch.prev, row_count);
+                            })
+                            .await?;
+                    } else {
+                        pending_non_checkpoint_barrier.push(barrier.epoch);
+                    }
+
+                    // The merge executor applies this update before forwarding the barrier, so the
+                    // same stream starts yielding live upstream messages after this barrier.
+                    let start_consuming_upstream = if barrier
+                        .as_update_merge(self.actor_ctx.id, self.upstream_fragment_id)
+                        .is_some()
+                    {
+                        assert!(
+                            barrier.kind.is_checkpoint(),
+                            "the first live-upstream barrier must be a checkpoint"
+                        );
+                        true
+                    } else {
+                        false
+                    };
+                    let post_commit = backfill_state.commit(barrier.epoch).await?;
+                    let update_vnode_bitmap = barrier.as_update_vnode_bitmap(self.actor_ctx.id);
+                    yield Message::Barrier(barrier);
+                    post_commit.post_yield_barrier(None).await?;
+                    if update_vnode_bitmap.is_some() {
+                        return Err(anyhow!(
+                            "should not update vnode bitmap during consuming log store"
+                        )
+                        .into());
+                    }
+                    if start_consuming_upstream {
+                        break;
                     }
                 }
+                trace!(
+                    ?barrier_epoch,
+                    table_id = %self.upstream_table.table_id(),
+                    "finish consuming log store"
+                );
+                barrier_epoch
             } else {
-                let (first_upstream_barrier, _) = upstream
-                    .as_ref()
-                    .expect("should have upstream when skipping snapshot backfill");
                 backfill_state
                     .latest_progress()
                     .for_each(|(vnode, progress)| {
                         let progress = progress.expect("should not be empty");
+                        // TODO(#26984): A synthetic Iceberg compaction epoch may be committed
+                        // without its barrier being forwarded to this independent graph. On actor
+                        // restart, the persisted consumed epoch may therefore be older than
+                        // `first_recv_barrier_epoch.prev`.
                         // The progress is no longer persisted on every barrier once the job runs
                         // in the main graph (see `progress_frozen` below), so it may lag behind.
                         assert!(
-                            progress.epoch <= first_upstream_barrier.epoch.prev,
+                            progress.epoch <= first_recv_barrier_epoch.prev,
                             "vnode: {:?}, progress epoch: {}, upstream prev epoch: {}",
                             vnode,
                             progress.epoch,
-                            first_upstream_barrier.epoch.prev
+                            first_recv_barrier_epoch.prev
                         );
                         assert_eq!(
                             progress.progress,
@@ -489,21 +386,9 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
                     table_id = %self.upstream_table.table_id(),
                     "skip backfill"
                 );
-                let (first_upstream_barrier, upstream) =
-                    upstream.expect("should have upstream when skipping snapshot backfill");
-                assert_eq!(first_upstream_barrier.epoch, first_recv_barrier_epoch);
-                (first_upstream_barrier.epoch, true, upstream)
+                first_recv_barrier_epoch
             }
         };
-        let current_stream_key_indices = self
-            .stream_key
-            .iter()
-            .map(|idx| self.output_indices[*idx])
-            .collect();
-        let update_normalizer = UpstreamStreamKeyUpdateNormalizer::new(
-            &upstream.info.stream_key,
-            current_stream_key_indices,
-        );
         // When the executor starts in the main graph (the snapshot backfill was finished and merged
         // before), the progress only serves as a sanity check on recovery. Rewriting one row per
         // vnode on every barrier would then produce a constant write amplification even when no
@@ -511,7 +396,13 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
         // Note that a newly created job also takes this path once it is merged into the main
         // graph, because its actors are rebuilt at that point.
         let progress_frozen = should_snapshot_backfill.is_none();
-        let mut upstream = upstream.into_executor(self.barrier_rx).execute();
+        // An executor that starts with its upstream already connected skips the backfill: either
+        // the job was created before, or it was being created and had caught up with its upstream
+        // when the database recovered, in which case the meta node recovers it in the database
+        // graph and waits for its backfill actors to report that they are done. Report it on the
+        // first barrier, as before the delayed runtime edges (a report for a created job is
+        // ignored).
+        let mut need_report_finish = should_snapshot_backfill.is_none();
         let mut epoch_row_count = 0;
         // Phase 3: consume upstream
         while let Some(msg) = upstream.try_next().await? {
@@ -550,7 +441,7 @@ impl<S: StateStore> SnapshotBackfillExecutor<S> {
                     barrier_epoch = barrier.epoch;
                     if need_report_finish {
                         need_report_finish = false;
-                        self.progress.finish_consuming_log_store(barrier_epoch);
+                        self.progress.finish(barrier_epoch, 0);
                     }
                     let post_commit = backfill_state.commit(barrier.epoch).await?;
                     yield Message::Barrier(barrier);
@@ -612,367 +503,19 @@ impl<S: StateStore> Execute for SnapshotBackfillExecutor<S> {
     }
 }
 
-struct ConsumingSnapshot;
-struct ConsumingLogStore;
-
-#[derive(Debug)]
-struct PendingBarriers {
-    first_upstream_barrier_epoch: EpochPair,
-
-    /// Pending non-checkpoint barriers before receiving the next checkpoint barrier
-    /// Newer barrier at the front
-    pending_non_checkpoint_barriers: VecDeque<DispatcherBarrier>,
-
-    /// In the outer `VecDeque`, newer barriers at the front.
-    /// In the inner `VecDeque`, newer barrier at the front, with the first barrier as checkpoint barrier,
-    /// and others as non-checkpoint barrier
-    checkpoint_barrier_groups: VecDeque<VecDeque<DispatcherBarrier>>,
-}
-
-impl PendingBarriers {
-    fn new(first_upstream_barrier: DispatcherBarrier) -> Self {
-        Self {
-            first_upstream_barrier_epoch: first_upstream_barrier.epoch,
-            pending_non_checkpoint_barriers: Default::default(),
-            checkpoint_barrier_groups: VecDeque::from_iter([VecDeque::from_iter([
-                first_upstream_barrier,
-            ])]),
-        }
-    }
-
-    fn add(&mut self, barrier: DispatcherBarrier) {
-        let is_checkpoint = barrier.kind.is_checkpoint();
-        self.pending_non_checkpoint_barriers.push_front(barrier);
-        if is_checkpoint {
-            self.checkpoint_barrier_groups
-                .push_front(take(&mut self.pending_non_checkpoint_barriers));
-        }
-    }
-
-    fn pop(&mut self) -> Option<VecDeque<DispatcherBarrier>> {
-        self.checkpoint_barrier_groups.pop_back()
-    }
-
-    /// Whether no barrier received from upstream is pending.
-    fn is_empty(&self) -> bool {
-        self.checkpoint_barrier_groups.is_empty() && self.pending_non_checkpoint_barriers.is_empty()
-    }
-
-    fn consume_epoch(&mut self, epoch: EpochPair) {
-        // The oldest pending barrier is in the oldest checkpoint group. When the next checkpoint
-        // barrier has not been received from upstream yet, it is the oldest of the non-checkpoint
-        // barriers received after the last checkpoint barrier.
-        let in_checkpoint_group = !self.checkpoint_barrier_groups.is_empty();
-        let barriers = if in_checkpoint_group {
-            self.checkpoint_barrier_groups
-                .back_mut()
-                .expect("non-empty")
-        } else {
-            &mut self.pending_non_checkpoint_barriers
-        };
-        let oldest_upstream_barrier = barriers.back().expect("non-empty");
-        assert!(
-            oldest_upstream_barrier.epoch.prev >= epoch.prev,
-            "oldest upstream barrier has epoch {:?} earlier than epoch to consume {:?}",
-            oldest_upstream_barrier.epoch,
-            epoch
-        );
-        if oldest_upstream_barrier.epoch.prev == epoch.prev {
-            assert_eq!(oldest_upstream_barrier.epoch, epoch);
-            barriers.pop_back();
-            if in_checkpoint_group && barriers.is_empty() {
-                self.checkpoint_barrier_groups.pop_back();
-            }
-        }
-    }
-
-    fn latest_epoch(&self) -> Option<EpochPair> {
-        self.pending_non_checkpoint_barriers
-            .front()
-            .or_else(|| {
-                self.checkpoint_barrier_groups
-                    .front()
-                    .and_then(|barriers| barriers.front())
-            })
-            .map(|barrier| barrier.epoch)
-    }
-
-    fn has_checkpoint_epoch(&self) -> bool {
-        !self.checkpoint_barrier_groups.is_empty()
-    }
-}
-
-enum SnapshotBackfillUpstream<S> {
-    Empty,
-    Buffer(UpstreamBuffer<S>),
-}
-
-impl<S> SnapshotBackfillUpstream<S> {
-    async fn run_future<T, E: Into<StreamExecutorError>>(
-        &mut self,
-        future: impl Future<Output = Result<T, E>>,
-    ) -> StreamExecutorResult<T> {
-        match self {
-            SnapshotBackfillUpstream::Empty => future.await.map_err(Into::into),
-            SnapshotBackfillUpstream::Buffer(buffer) => buffer.run_future(future).await,
-        }
-    }
-}
-
-impl SnapshotBackfillUpstream<ConsumingSnapshot> {
-    fn start_consuming_log_store(
-        self,
-        consumed_epoch: u64,
-    ) -> Either<SnapshotBackfillUpstream<ConsumingLogStore>, MergeExecutorInput> {
-        match self {
-            SnapshotBackfillUpstream::Empty => Either::Left(SnapshotBackfillUpstream::Empty),
-            SnapshotBackfillUpstream::Buffer(buffer) => {
-                match buffer.start_consuming_log_store(consumed_epoch) {
-                    Either::Left(buffer) => Either::Left(SnapshotBackfillUpstream::Buffer(buffer)),
-                    Either::Right(input) => Either::Right(input),
-                }
-            }
-        }
-    }
-}
-
-impl SnapshotBackfillUpstream<ConsumingLogStore> {
-    async fn consumed_epoch(&mut self, epoch: EpochPair) -> StreamExecutorResult<bool> {
-        match self {
-            SnapshotBackfillUpstream::Empty => Ok(false),
-            SnapshotBackfillUpstream::Buffer(buffer) => buffer.consumed_epoch(epoch).await,
-        }
-    }
-
-    fn start_consuming_upstream(self) -> MergeExecutorInput {
-        match self {
-            SnapshotBackfillUpstream::Empty => {
-                unreachable!("unlike to start consuming upstream when having no upstream")
-            }
-            SnapshotBackfillUpstream::Buffer(buffer) => buffer.start_consuming_upstream(),
-        }
-    }
-}
-
-struct UpstreamBuffer<S> {
-    upstream: MergeExecutorInput,
-    max_pending_epoch_lag: u64,
-    consumed_epoch: u64,
-    /// Barriers received from upstream but not yet received the barrier from local barrier worker.
-    upstream_pending_barriers: PendingBarriers,
-    /// Whether we have started polling any upstream data before the next checkpoint barrier.
-    /// When `true`, we should continue polling until the next checkpoint barrier, because
-    /// some data in this epoch have been discarded and data in this epoch
-    /// must be read from log store
-    is_polling_epoch_data: bool,
-    consume_upstream_row_count: LabelGuardedIntCounter,
-    _phase: S,
-}
-
-impl UpstreamBuffer<ConsumingSnapshot> {
-    fn new(
-        upstream: MergeExecutorInput,
-        first_upstream_barrier: DispatcherBarrier,
-        consume_upstream_row_count: LabelGuardedIntCounter,
-    ) -> Self {
-        Self {
-            upstream,
-            is_polling_epoch_data: false,
-            consume_upstream_row_count,
-            upstream_pending_barriers: PendingBarriers::new(first_upstream_barrier),
-            // no limit on the number of pending barrier in the beginning
-            max_pending_epoch_lag: u64::MAX,
-            consumed_epoch: 0,
-            _phase: ConsumingSnapshot {},
-        }
-    }
-
-    fn start_consuming_log_store(
-        mut self,
-        consumed_epoch: u64,
-    ) -> Either<UpstreamBuffer<ConsumingLogStore>, MergeExecutorInput> {
-        if self
-            .upstream_pending_barriers
-            .first_upstream_barrier_epoch
-            .prev
-            == consumed_epoch
-        {
-            assert_eq!(
-                1,
-                self.upstream_pending_barriers
-                    .pop()
-                    .expect("non-empty")
-                    .len()
-            );
-        }
-        let max_pending_epoch_lag = self.pending_epoch_lag();
-        let buffer = UpstreamBuffer {
-            upstream: self.upstream,
-            upstream_pending_barriers: self.upstream_pending_barriers,
-            max_pending_epoch_lag,
-            is_polling_epoch_data: self.is_polling_epoch_data,
-            consume_upstream_row_count: self.consume_upstream_row_count,
-            consumed_epoch,
-            _phase: ConsumingLogStore {},
-        };
-        if buffer.is_finished() {
-            Either::Right(buffer.upstream)
-        } else {
-            Either::Left(buffer)
-        }
-    }
-}
-
-impl<S> UpstreamBuffer<S> {
-    fn can_consume_upstream(&self) -> bool {
-        self.is_polling_epoch_data || self.pending_epoch_lag() < self.max_pending_epoch_lag
-    }
-
-    async fn concurrently_consume_upstream(&mut self) -> StreamExecutorError {
-        {
-            loop {
-                if let Err(e) = try {
-                    if !self.can_consume_upstream() {
-                        // pause the future to block consuming upstream
-                        sleep(Duration::from_secs(30)).await;
-                        warn!(pending_barrier = ?self.upstream_pending_barriers, "not polling upstream but timeout");
-                        return pending().await;
-                    }
-                    self.consume_until_next_checkpoint_barrier().await?;
-                } {
-                    break e;
-                }
-            }
-        }
-    }
-
-    /// Consume the upstream until seeing the next checkpoint barrier.
-    async fn consume_until_next_checkpoint_barrier(&mut self) -> StreamExecutorResult<()> {
-        while !self.consume_until_next_barrier().await? {}
-        Ok(())
-    }
-
-    /// Consume the upstream until seeing the next barrier. Return whether it is a checkpoint
-    /// barrier.
-    async fn consume_until_next_barrier(&mut self) -> StreamExecutorResult<bool> {
-        loop {
-            let msg: DispatcherMessage = self
-                .upstream
-                .try_next()
-                .await?
-                .ok_or_else(|| anyhow!("end of upstream"))?;
-            match msg {
-                DispatcherMessage::Chunk(chunk) => {
-                    self.is_polling_epoch_data = true;
-                    self.consume_upstream_row_count
-                        .inc_by(chunk.cardinality() as _);
-                }
-                DispatcherMessage::Barrier(barrier) => {
-                    let is_checkpoint = barrier.kind.is_checkpoint();
-                    self.upstream_pending_barriers.add(barrier);
-                    self.is_polling_epoch_data = !is_checkpoint;
-                    return Ok(is_checkpoint);
-                }
-                DispatcherMessage::Watermark(_) => {
-                    self.is_polling_epoch_data = true;
-                }
-            }
-        }
-    }
-}
-
-impl UpstreamBuffer<ConsumingLogStore> {
-    #[await_tree::instrument("consumed_epoch: {:?}", epoch)]
-    async fn consumed_epoch(&mut self, epoch: EpochPair) -> StreamExecutorResult<bool> {
-        assert!(!self.is_finished());
-        while self.upstream_pending_barriers.is_empty() {
-            // when upstream_pending_barriers is empty and not polling any intermediate epoch data,
-            // we must have returned true to indicate finish, and should not be called again.
-            assert!(self.is_polling_epoch_data);
-            // Only wait for the next upstream barrier, which is the one of this epoch or of a later
-            // one, and not for the next checkpoint barrier. With non-checkpoint barriers, the
-            // upstream may be unable to emit its next checkpoint barrier before this epoch is
-            // consumed: another scan of the same upstream in this job, already consuming the
-            // upstream directly, back-pressures the upstream actor when its own downstream waits
-            // for the barrier of this epoch (e.g. through a join), which is a deadlock.
-            self.consume_until_next_barrier().await?;
-        }
-        self.upstream_pending_barriers.consume_epoch(epoch);
-
-        {
-            {
-                let prev_epoch = epoch.prev;
-                assert!(self.consumed_epoch < prev_epoch);
-                let elapsed_epoch = prev_epoch - self.consumed_epoch;
-                self.consumed_epoch = prev_epoch;
-                if self.upstream_pending_barriers.has_checkpoint_epoch() {
-                    // try consuming ready upstreams when we haven't yielded all pending barriers yet.
-                    while self.can_consume_upstream()
-                        && let Some(result) =
-                            self.consume_until_next_checkpoint_barrier().now_or_never()
-                    {
-                        result?;
-                    }
-                }
-                // sub to ensure that the lag is monotonically decreasing.
-                // here we subtract half the elapsed epoch, so that approximately when downstream progresses two epochs,
-                // the upstream can at least progress for one epoch.
-                self.max_pending_epoch_lag = min(
-                    self.pending_epoch_lag(),
-                    self.max_pending_epoch_lag.saturating_sub(elapsed_epoch / 2),
-                );
-            }
-        }
-        Ok(self.is_finished())
-    }
-
-    fn is_finished(&self) -> bool {
-        if cfg!(debug_assertions) && !self.is_polling_epoch_data {
-            assert!(
-                self.upstream_pending_barriers
-                    .pending_non_checkpoint_barriers
-                    .is_empty()
-            )
-        }
-        !self.upstream_pending_barriers.has_checkpoint_epoch() && !self.is_polling_epoch_data
-    }
-
-    fn start_consuming_upstream(self) -> MergeExecutorInput {
-        assert!(self.is_finished());
-        assert_eq!(self.pending_epoch_lag(), 0);
-        self.upstream
-    }
-}
-
-impl<S> UpstreamBuffer<S> {
-    /// Run a future while concurrently polling the upstream so that the upstream
-    /// won't be back-pressured.
-    async fn run_future<T, E: Into<StreamExecutorError>>(
-        &mut self,
-        future: impl Future<Output = Result<T, E>>,
-    ) -> StreamExecutorResult<T> {
-        select! {
-            biased;
-            e = self.concurrently_consume_upstream() => {
-                Err(e)
-            }
-            // this arm won't be starved, because the first arm is always pending unless returning with error
-            result = future => {
-                result.map_err(Into::into)
-            }
-        }
-    }
-
-    fn pending_epoch_lag(&self) -> u64 {
-        self.upstream_pending_barriers
-            .latest_epoch()
-            .map(|epoch| {
-                epoch
-                    .prev
-                    .checked_sub(self.consumed_epoch)
-                    .expect("pending epoch must be later than consumed_epoch")
-            })
-            .unwrap_or(0)
+async fn receive_next_upstream_barrier(
+    upstream: &mut BoxedMessageStream,
+) -> StreamExecutorResult<Barrier> {
+    let message = upstream
+        .try_next()
+        .await?
+        .ok_or_else(|| anyhow!("end of snapshot backfill merge input"))?;
+    match message {
+        Message::Barrier(barrier) => Ok(barrier),
+        message => Err(anyhow!(
+            "expected barrier from empty snapshot backfill merge input, got {message:?}"
+        )
+        .into()),
     }
 }
 
@@ -1067,7 +610,7 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
     snapshot_epoch: u64,
     chunk_size: usize,
     rate_limiter: &'a MonitoredRateLimiter,
-    barrier_rx: &'a mut UnboundedReceiver<Barrier>,
+    upstream: &'a mut BoxedMessageStream,
     progress: &'a mut CreateMviewProgressReporter,
     backfill_state: &'a mut BackfillState<S>,
     first_recv_barrier_epoch: EpochPair,
@@ -1090,7 +633,7 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
     .await?;
 
     async fn select_barrier_and_snapshot_stream(
-        barrier_rx: &mut UnboundedReceiver<Barrier>,
+        upstream: &mut BoxedMessageStream,
         snapshot_stream: &mut (impl Stream<Item = StreamExecutorResult<StreamChunk>> + Unpin),
         throttle_snapshot_stream: bool,
         backfill_paused: bool,
@@ -1098,7 +641,7 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
         select! {
             biased;
 
-            result = receive_next_barrier(barrier_rx) => {
+            result = receive_next_upstream_barrier(upstream) => {
                 Ok(Either::Left(result?))
             },
             result = snapshot_stream.try_next(), if !throttle_snapshot_stream && !backfill_paused => {
@@ -1111,7 +654,7 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
     loop {
         let throttle_snapshot_stream = matches!(rate_limiter.rate_limit(), RateLimit::Pause);
         match select_barrier_and_snapshot_stream(
-            barrier_rx,
+            upstream,
             &mut snapshot_stream,
             throttle_snapshot_stream,
             backfill_paused,
@@ -1186,7 +729,7 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
     }
 
     // finish consuming upstream snapshot, report finish
-    let barrier_to_report_finish = receive_next_barrier(barrier_rx).await?;
+    let barrier_to_report_finish = receive_next_upstream_barrier(upstream).await?;
     assert_eq!(barrier_to_report_finish.epoch.prev, barrier_epoch.curr);
     barrier_epoch = barrier_to_report_finish.epoch;
     snapshot_stream
@@ -1204,7 +747,7 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
 
     // keep receiving remaining barriers until receiving a barrier with epoch as snapshot_epoch
     loop {
-        let barrier = receive_next_barrier(barrier_rx).await?;
+        let barrier = receive_next_upstream_barrier(upstream).await?;
         assert_eq!(barrier.epoch.prev, barrier_epoch.curr);
         barrier_epoch = barrier.epoch;
         let post_commit = backfill_state.commit(barrier.epoch).await?;
@@ -1219,9 +762,12 @@ async fn make_consume_snapshot_stream<'a, S: StateStore>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
+    use std::task::Poll;
 
+    use assert_matches::assert_matches;
+    use futures::poll;
     use risingwave_common::array::StreamChunk;
     use risingwave_common::catalog::{ColumnDesc, ColumnId, Field, Schema, TableId};
     use risingwave_common::row::OwnedRow;
@@ -1230,10 +776,10 @@ mod tests {
     use risingwave_common::util::epoch::{EpochPair, test_epoch};
     use risingwave_common::util::sort_util::OrderType;
     use risingwave_hummock_test::test_utils::{HummockTestEnv, prepare_hummock_test_env};
+    use risingwave_pb::stream_plan::update_mutation::MergeUpdate;
     use risingwave_rpc_client::HummockMetaClient;
     use risingwave_storage::hummock::HummockStorage;
     use risingwave_storage::table::batch_table::BatchTable;
-    use tokio::sync::mpsc::unbounded_channel;
     use tokio::time::{Duration, timeout};
 
     use super::*;
@@ -1244,9 +790,12 @@ mod tests {
     use crate::executor::exchange::input::{Input, LocalInput};
     use crate::executor::exchange::permit::channel_for_test;
     use crate::executor::{
-        ActorContext, BarrierKind, DispatcherMessage, ExecutorInfo, MergeExecutorUpstream,
+        ActorContext, DispatcherMessage, ExecutorInfo, MergeExecutor, MergeExecutorInput,
+        MergeExecutorUpstream, UpdateMutation,
     };
-    use crate::task::LocalBarrierManager;
+    use crate::task::barrier_test_utils::LocalBarrierTestEnv;
+    use crate::task::test_utils::helper_make_local_actor;
+    use crate::task::{LocalBarrierManager, NewOutputRequest};
 
     const SOURCE_TABLE_ID: TableId = TableId::new(0x233);
     const PROGRESS_TABLE_ID: TableId = TableId::new(0x234);
@@ -1331,31 +880,104 @@ mod tests {
             .await;
     }
 
-    fn start_progress_epochs(test_env: &HummockTestEnv, max_epoch: u64) {
+    async fn start_progress_epochs(test_env: &HummockTestEnv, max_epoch: u64) {
         for epoch in 1..=max_epoch {
             test_env
                 .storage
                 .start_epoch(test_epoch(epoch), HashSet::from_iter([PROGRESS_TABLE_ID]));
         }
+        test_env.storage.flush_events_for_test().await;
+    }
+
+    async fn persist_finished_progress(
+        test_env: &HummockTestEnv,
+        write_epoch: EpochPair,
+        progress_epoch: u64,
+    ) -> StateTable<HummockStorage> {
+        let mut table = progress_state_table(test_env.storage.clone()).await;
+        table.init_epoch(write_epoch).await.unwrap();
+        let vnodes: Vec<_> = table.vnodes().iter_vnodes().collect();
+        for vnode in vnodes {
+            table.insert(OwnedRow::new(vec![
+                Some(vnode.to_scalar().into()),
+                Some((progress_epoch as i64).into()),
+                Some(0_i64.into()),
+                Some(true.into()),
+                None,
+            ]));
+        }
+
+        let mut commit_epoch = write_epoch;
+        commit_epoch.inc_for_test();
+        table.commit_for_test(commit_epoch).await.unwrap();
+        let result = test_env
+            .storage
+            .seal_and_sync_epoch(commit_epoch.prev, HashSet::from_iter([PROGRESS_TABLE_ID]))
+            .await
+            .unwrap();
+        test_env
+            .meta_client
+            .commit_epoch_with_change_log(commit_epoch.prev, result, None)
+            .await
+            .unwrap();
+        test_env
+            .storage
+            .wait_version(test_env.manager.get_current_version().await)
+            .await;
+
+        while commit_epoch.prev < progress_epoch {
+            commit_epoch.inc_for_test();
+            table.commit_for_test(commit_epoch).await.unwrap();
+            let result = test_env
+                .storage
+                .seal_and_sync_epoch(commit_epoch.prev, HashSet::from_iter([PROGRESS_TABLE_ID]))
+                .await
+                .unwrap();
+            test_env
+                .meta_client
+                .commit_epoch_with_change_log(commit_epoch.prev, result, None)
+                .await
+                .unwrap();
+            test_env
+                .storage
+                .wait_version(test_env.manager.get_current_version().await)
+                .await;
+        }
+
+        progress_state_table(test_env.storage.clone()).await
+    }
+
+    fn make_upstream_info() -> ExecutorInfo {
+        ExecutorInfo::for_test(
+            Schema::new(vec![Field::unnamed(DataType::Int64)]),
+            vec![0],
+            "SnapshotBackfillUpstream".to_owned(),
+            0,
+        )
     }
 
     fn make_upstream_input(
         barrier_manager: LocalBarrierManager,
         actor_ctx: ActorContextRef,
-        rx: crate::executor::exchange::permit::Receiver,
+        rx: Option<crate::executor::exchange::permit::Receiver>,
     ) -> MergeExecutorInput {
+        let metrics = Arc::new(StreamingMetrics::unused());
+        let upstream = MergeExecutor::new_merge_upstream(
+            rx.into_iter()
+                .map(|rx| LocalInput::new(rx, 1001.into()).boxed_input())
+                .collect(),
+            &metrics,
+            &actor_ctx,
+            1024,
+            make_upstream_info().schema,
+        );
         MergeExecutorInput::new(
-            MergeExecutorUpstream::Singleton(LocalInput::new(rx, 1001.into()).boxed_input()),
+            MergeExecutorUpstream::Merge(upstream),
             actor_ctx,
             1919.into(),
             barrier_manager,
-            Arc::new(StreamingMetrics::unused()),
-            ExecutorInfo::for_test(
-                Schema::new(vec![Field::unnamed(DataType::Int64)]),
-                vec![0],
-                "SnapshotBackfillUpstream".to_owned(),
-                0,
-            ),
+            metrics,
+            make_upstream_info(),
         )
     }
 
@@ -1413,6 +1035,7 @@ mod tests {
         source_env
             .storage
             .start_epoch(epoch.curr, HashSet::from_iter([SOURCE_TABLE_ID]));
+        source_env.storage.flush_events_for_test().await;
         source_state_table.init_epoch(epoch).await.unwrap();
 
         commit_insert_epoch(
@@ -1444,23 +1067,25 @@ mod tests {
             &mut source_state_table,
             &mut epoch,
             HashSet::from_iter([SOURCE_TABLE_ID]),
-            &[],
+            &[4],
         )
         .await;
-        start_progress_epochs(&progress_env, 5);
+        start_progress_epochs(&progress_env, 5).await;
 
-        let barrier_manager = LocalBarrierManager::for_test();
-        let progress = CreateMviewProgressReporter::for_test(barrier_manager);
-        let actor_ctx = ActorContext::for_test(1234);
-        let (barrier_tx, barrier_rx) = unbounded_channel();
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(1)))
-            .unwrap();
+        let barrier_test_env = LocalBarrierTestEnv::for_test().await;
+        let barrier_manager = barrier_test_env.local_barrier_manager.clone();
+        let progress = CreateMviewProgressReporter::for_test(barrier_manager.clone());
+        let actor_id = 1234.into();
+        let actor_ctx = ActorContext::for_test(actor_id);
+        let initial_barrier = Barrier::new_test_barrier(test_epoch(1));
+        barrier_test_env.inject_barrier(&initial_barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
+        let upstream = make_upstream_input(barrier_manager.clone(), actor_ctx.clone(), None);
 
         let mut executor = SnapshotBackfillExecutor::new(
             source_table,
             progress_state_table,
-            None,
+            upstream,
             None,
             vec![0],
             vec![0],
@@ -1468,7 +1093,6 @@ mod tests {
             progress,
             1024,
             RateLimit::Disabled,
-            barrier_rx,
             Arc::new(StreamingMetrics::unused()),
             Some(test_epoch(3)),
         )
@@ -1493,9 +1117,9 @@ mod tests {
         );
         expect_pending_with_timeout(&mut executor, "snapshot finish barrier 2").await;
 
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(2)))
-            .unwrap();
+        let barrier = Barrier::new_test_barrier(test_epoch(2));
+        barrier_test_env.inject_barrier(&barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
         assert_eq!(
             expect_barrier_with_timeout(&mut executor, "snapshot progress barrier 2")
                 .await
@@ -1503,9 +1127,9 @@ mod tests {
             Barrier::new_test_barrier(test_epoch(2)).epoch
         );
 
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(3)))
-            .unwrap();
+        let barrier = Barrier::new_test_barrier(test_epoch(3));
+        barrier_test_env.inject_barrier(&barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
         assert_eq!(
             expect_barrier_with_timeout(&mut executor, "snapshot progress barrier 3")
                 .await
@@ -1513,9 +1137,9 @@ mod tests {
             Barrier::new_test_barrier(test_epoch(3)).epoch
         );
 
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(4)))
-            .unwrap();
+        let barrier = Barrier::new_test_barrier(test_epoch(4));
+        barrier_test_env.inject_barrier(&barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
         assert_eq!(
             expect_barrier_with_timeout(&mut executor, "post-snapshot barrier 4")
                 .await
@@ -1523,9 +1147,44 @@ mod tests {
             Barrier::new_test_barrier(test_epoch(4)).epoch
         );
 
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(5)))
+        let upstream_actor_id = 1001.into();
+        let upstream_fragment_id = 1919.into();
+        let transition_barrier = Barrier::new_test_barrier(test_epoch(5)).with_mutation(
+            Mutation::Update(UpdateMutation {
+                merges: HashMap::from([(
+                    (actor_id, upstream_fragment_id),
+                    MergeUpdate {
+                        actor_id,
+                        upstream_fragment_id,
+                        new_upstream_fragment_id: None,
+                        added_upstream_actors: vec![helper_make_local_actor(upstream_actor_id)],
+                        removed_upstream_actor_id: vec![],
+                    },
+                )]),
+                ..Default::default()
+            }),
+        );
+        barrier_test_env.inject_barrier(&transition_barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
+        assert_matches!(poll!(executor.as_mut().next()), Poll::Pending);
+        barrier_test_env.flush_all_events().await;
+        let mut requests = barrier_test_env
+            .take_pending_new_output_requests(upstream_actor_id)
+            .await;
+        assert_eq!(requests.len(), 1);
+        let (downstream_actor_id, request) = requests.pop().unwrap();
+        let NewOutputRequest::Local(upstream_tx) = request else {
+            unreachable!()
+        };
+        assert_eq!(downstream_actor_id, actor_id);
+        upstream_tx
+            .send(DispatcherMessage::Barrier(transition_barrier.clone().into_dispatcher()).into())
+            .await
             .unwrap();
+        assert_eq!(
+            expect_chunk_with_timeout(&mut executor, "log-store chunk without upstream").await,
+            StreamChunk::from_pretty(" I\n + 4")
+        );
         assert_eq!(
             expect_barrier_with_timeout(&mut executor, "steady-state barrier 5")
                 .await
@@ -1533,111 +1192,32 @@ mod tests {
             Barrier::new_test_barrier(test_epoch(5)).epoch
         );
 
-        expect_pending_with_timeout(&mut executor, "next local barrier").await;
-    }
-
-    /// With non-checkpoint barriers (`checkpoint_frequency` > 1), consuming the barrier of an epoch
-    /// must only depend on upstream barriers up to that epoch, and not on the next checkpoint
-    /// barrier of the upstream. Otherwise the scan holds its barrier while the upstream actor may
-    /// be back-pressured by another scan of the same job that waits for this barrier downstream
-    /// (e.g. through a join), and the upstream never emits the checkpoint barrier.
-    #[tokio::test]
-    async fn test_consumed_epoch_does_not_wait_for_next_upstream_checkpoint() {
-        fn non_checkpoint_barrier(epoch: u64) -> Barrier {
-            Barrier {
-                kind: BarrierKind::Barrier,
-                ..Barrier::new_test_barrier(test_epoch(epoch))
-            }
-        }
-
-        let barrier_manager = LocalBarrierManager::for_test();
-        let actor_ctx = ActorContext::for_test(1235);
-        let (upstream_tx, upstream_rx) = channel_for_test();
-        let consume_upstream_row_count = StreamingMetrics::unused()
-            .snapshot_backfill_consume_row_count
-            .with_guarded_label_values(&["table", "actor", "consume_upstream"]);
-
-        // The first upstream barrier (epoch 1 -> 2) is a checkpoint, followed by non-checkpoint
-        // barriers (2 -> 3) and (3 -> 4).
-        let mut buffer = UpstreamBuffer::new(
-            make_upstream_input(barrier_manager, actor_ctx, upstream_rx),
-            Barrier::new_test_barrier(test_epoch(2)).into_dispatcher(),
-            consume_upstream_row_count,
-        );
-        for epoch in [3, 4] {
-            upstream_tx
-                .send(
-                    DispatcherMessage::Barrier(non_checkpoint_barrier(epoch).into_dispatcher())
-                        .into(),
-                )
-                .await
-                .unwrap();
-        }
-        // Let the buffer receive the non-checkpoint barriers while consuming the snapshot.
-        assert!(
-            timeout(
-                Duration::from_millis(200),
-                buffer.run_future(futures::future::pending::<StreamExecutorResult<()>>()),
-            )
-            .await
-            .is_err()
-        );
-
-        // The snapshot is at epoch 1, so the checkpoint barrier (1 -> 2) is consumed already. The
-        // buffer is in the middle of a checkpoint interval and cannot finish yet.
-        let mut buffer = match buffer.start_consuming_log_store(test_epoch(1)) {
-            Either::Left(buffer) => buffer,
-            Either::Right(_) => panic!("should not finish in the middle of a checkpoint interval"),
-        };
-
-        // The upstream barriers of these epochs are received: no need to wait for the next
-        // checkpoint barrier of the upstream, which is not sent yet.
-        for epoch in [3, 4] {
-            let is_finished = timeout(
-                Duration::from_secs(10),
-                buffer.consumed_epoch(EpochPair::new_test_epoch(test_epoch(epoch))),
-            )
-            .await
-            .unwrap_or_else(|_| {
-                panic!("epoch {epoch} waits for the next checkpoint barrier of the upstream")
-            })
-            .unwrap();
-            assert!(!is_finished);
-        }
-        assert_eq!(buffer.pending_epoch_lag(), 0);
-
-        // The upstream barrier (4 -> 5) is not received yet: the epoch cannot be consumed.
-        assert!(
-            timeout(
-                Duration::from_millis(200),
-                buffer.consumed_epoch(EpochPair::new_test_epoch(test_epoch(5))),
-            )
-            .await
-            .is_err()
-        );
-        // Once the checkpoint barrier is received and consumed, the log store is caught up.
         upstream_tx
-            .send(
-                DispatcherMessage::Barrier(
-                    Barrier::new_test_barrier(test_epoch(5)).into_dispatcher(),
-                )
-                .into(),
-            )
+            .send(DispatcherMessage::Chunk(StreamChunk::from_pretty(" I\n + 5")).into())
             .await
             .unwrap();
-        let is_finished = timeout(
-            Duration::from_secs(10),
-            buffer.consumed_epoch(EpochPair::new_test_epoch(test_epoch(5))),
-        )
-        .await
-        .expect("checkpoint barrier is received")
-        .unwrap();
-        assert!(is_finished);
-        let _upstream = buffer.start_consuming_upstream();
+        assert_eq!(
+            expect_chunk_with_timeout(&mut executor, "live upstream chunk after handoff").await,
+            StreamChunk::from_pretty(" I\n + 5")
+        );
+
+        let next_barrier = Barrier::new_test_barrier(test_epoch(6));
+        barrier_test_env.inject_barrier(&next_barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
+        upstream_tx
+            .send(DispatcherMessage::Barrier(next_barrier.clone().into_dispatcher()).into())
+            .await
+            .unwrap();
+        assert_eq!(
+            expect_barrier_with_timeout(&mut executor, "next upstream barrier")
+                .await
+                .epoch,
+            next_barrier.epoch
+        );
     }
 
     #[tokio::test]
-    async fn test_snapshot_backfill_with_upstream_on_hummock() {
+    async fn test_snapshot_backfill_restarted_with_upstream_on_hummock() {
         let source_env = prepare_hummock_test_env().await;
         source_env.register_table(source_table_pb()).await;
         let progress_env = prepare_hummock_test_env().await;
@@ -1645,12 +1225,12 @@ mod tests {
 
         let mut source_state_table = source_state_table(source_env.storage.clone()).await;
         let source_table = source_batch_table(source_env.storage.clone());
-        let progress_state_table = progress_state_table(progress_env.storage.clone()).await;
 
         let mut epoch = EpochPair::new_test_epoch(test_epoch(1));
         source_env
             .storage
             .start_epoch(epoch.curr, HashSet::from_iter([SOURCE_TABLE_ID]));
+        source_env.storage.flush_events_for_test().await;
         source_state_table.init_epoch(epoch).await.unwrap();
 
         commit_insert_epoch(
@@ -1685,35 +1265,38 @@ mod tests {
             &[4],
         )
         .await;
-        start_progress_epochs(&progress_env, 6);
+        start_progress_epochs(&progress_env, 7).await;
+        let initial_barrier = Barrier::new_test_barrier(test_epoch(6));
+        let progress_state_table = persist_finished_progress(
+            &progress_env,
+            EpochPair::new_test_epoch(test_epoch(1)),
+            initial_barrier.epoch.prev,
+        )
+        .await;
 
-        let barrier_manager = LocalBarrierManager::for_test();
+        let barrier_test_env = LocalBarrierTestEnv::for_test().await;
+        let barrier_manager = barrier_test_env.local_barrier_manager.clone();
         let progress = CreateMviewProgressReporter::for_test(barrier_manager.clone());
-        let actor_ctx = ActorContext::for_test(1235);
-        let (barrier_tx, barrier_rx) = unbounded_channel();
+        let actor_id = 1235.into();
+        let actor_ctx = ActorContext::for_test(actor_id);
         let (upstream_tx, upstream_rx) = channel_for_test();
 
         upstream_tx
-            .send(
-                DispatcherMessage::Barrier(
-                    Barrier::new_test_barrier(test_epoch(5)).into_dispatcher(),
-                )
-                .into(),
-            )
+            .send(DispatcherMessage::Barrier(initial_barrier.clone().into_dispatcher()).into())
             .await
             .unwrap();
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(1)))
-            .unwrap();
+        barrier_test_env.inject_barrier(&initial_barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
+        let upstream = make_upstream_input(
+            barrier_manager.clone(),
+            actor_ctx.clone(),
+            Some(upstream_rx),
+        );
 
         let mut executor = SnapshotBackfillExecutor::new(
             source_table,
             progress_state_table,
-            Some(make_upstream_input(
-                barrier_manager,
-                actor_ctx.clone(),
-                upstream_rx,
-            )),
+            upstream,
             None,
             vec![0],
             vec![0],
@@ -1721,7 +1304,6 @@ mod tests {
             progress,
             1024,
             RateLimit::Disabled,
-            barrier_rx,
             Arc::new(StreamingMetrics::unused()),
             Some(test_epoch(3)),
         )
@@ -1733,76 +1315,31 @@ mod tests {
             expect_barrier_with_timeout(&mut executor, "initial injected barrier")
                 .await
                 .epoch,
-            Barrier::new_test_barrier(test_epoch(1)).epoch
-        );
-        expect_pending_with_timeout(&mut executor, "snapshot finish barrier 2").await;
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(2)))
-            .unwrap();
-        assert_eq!(
-            expect_barrier_with_timeout(&mut executor, "snapshot progress barrier 2")
-                .await
-                .epoch,
-            Barrier::new_test_barrier(test_epoch(2)).epoch
-        );
-
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(3)))
-            .unwrap();
-        assert_eq!(
-            expect_barrier_with_timeout(&mut executor, "snapshot progress barrier 3")
-                .await
-                .epoch,
-            Barrier::new_test_barrier(test_epoch(3)).epoch
-        );
-
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(4)))
-            .unwrap();
-        assert_eq!(
-            expect_barrier_with_timeout(&mut executor, "snapshot completion barrier 4")
-                .await
-                .epoch,
-            Barrier::new_test_barrier(test_epoch(4)).epoch
-        );
-
-        barrier_tx
-            .send(Barrier::new_test_barrier(test_epoch(5)))
-            .unwrap();
-        assert_eq!(
-            expect_chunk_with_timeout(&mut executor, "log-store replay chunk").await,
-            StreamChunk::from_pretty(
-                " I
-                + 4"
-            )
-        );
-        assert_eq!(
-            expect_barrier_with_timeout(&mut executor, "log-store completion barrier")
-                .await
-                .epoch,
-            Barrier::new_test_barrier(test_epoch(5)).epoch
+            initial_barrier.epoch
         );
 
         upstream_tx
             .send(DispatcherMessage::Chunk(StreamChunk::from_pretty(" I\n + 5")).into())
             .await
             .unwrap();
-        let stop_barrier = Barrier::new_test_barrier(test_epoch(6)).with_stop();
+        let next_barrier = Barrier::new_test_barrier(test_epoch(7));
         upstream_tx
-            .send(DispatcherMessage::Barrier(stop_barrier.clone().into_dispatcher()).into())
+            .send(DispatcherMessage::Barrier(next_barrier.clone().into_dispatcher()).into())
             .await
             .unwrap();
-        barrier_tx.send(stop_barrier.clone()).unwrap();
+        barrier_test_env.inject_barrier(&next_barrier, [actor_id]);
+        barrier_test_env.flush_all_events().await;
 
         assert_eq!(
             expect_chunk_with_timeout(&mut executor, "live upstream chunk after handoff").await,
             StreamChunk::from_pretty(" I\n + 5")
         );
+
         assert_eq!(
-            expect_barrier_with_timeout(&mut executor, "final stop barrier")
+            expect_barrier_with_timeout(&mut executor, "next upstream barrier")
                 .await
                 .epoch,
-            stop_barrier.epoch
+            next_barrier.epoch
         );
     }
 }
