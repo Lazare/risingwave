@@ -237,7 +237,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p out/slt
-          bin/binary-new/risingwave playground > out/slt/node.log 2>&1 &
+          # Embedded Python functions are off by default.
+          printf '[udf]\nenable_embedded_python_udf = true\n' > out/slt/config.toml
+          bin/binary-new/risingwave single-node --in-memory --config-path out/slt/config.toml > out/slt/node.log 2>&1 &
           for i in $(seq 1 120); do
             psql -h localhost -p 4566 -d dev -U root -Atc "select 1" >/dev/null 2>&1 && break
             sleep 2

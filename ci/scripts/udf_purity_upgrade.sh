@@ -26,6 +26,9 @@ mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 STORE="$OUT/store"
 rm -rf "$STORE"
+# Embedded Python functions are off by default.
+CONFIG="$OUT/config.toml"
+printf '[udf]\nenable_embedded_python_udf = true\n' >"$CONFIG"
 WASM="fs://e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm"
 [[ -f "${WASM#fs://}" ]] || { echo "FAILED: ${WASM#fs://} is missing"; exit 1; }
 
@@ -43,9 +46,9 @@ start_node() {
   if [[ "$BACKEND" == postgres ]]; then
     RW_BACKEND=postgres RW_SQL_ENDPOINT="$META_PG_ENDPOINT" RW_SQL_USERNAME="$META_PG_USER" \
       RW_SQL_PASSWORD="$META_PG_PASSWORD" RW_SQL_DATABASE="$META_PG_DATABASE" \
-      "$bin" single-node --store-directory "$STORE" >"$log" 2>&1 &
+      "$bin" single-node --config-path "$CONFIG" --store-directory "$STORE" >"$log" 2>&1 &
   else
-    "$bin" single-node --store-directory "$STORE" >"$log" 2>&1 &
+    "$bin" single-node --config-path "$CONFIG" --store-directory "$STORE" >"$log" 2>&1 &
   fi
   NODE=$!
   # The cluster recovers its streaming jobs after a restart and refuses DML until then.
