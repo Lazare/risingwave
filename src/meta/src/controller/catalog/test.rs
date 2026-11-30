@@ -1623,7 +1623,20 @@ mod tests {
             ..Default::default()
         };
         mgr.create_function(pb_function.clone()).await?;
-        assert!(mgr.create_function(pb_function).await.is_err());
+        assert!(mgr.create_function(pb_function.clone()).await.is_err());
+
+        // Fork: what a frontend that stored the volatility as an enum sends for any declared
+        // volatility is refused.
+        let error = mgr
+            .create_function(PbFunction {
+                name: "test_function_from_old_frontend".to_owned(),
+                unsafe_skip_materializing_exprs: true,
+                is_immutable: false,
+                ..pb_function
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("the frontend is older"));
 
         let function = Function::find()
             .inner_join(Object)

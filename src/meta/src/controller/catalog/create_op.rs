@@ -391,6 +391,19 @@ impl CatalogController {
         &self,
         mut pb_function: PbFunction,
     ) -> MetaResult<NotificationVersion> {
+        // Fork: a frontend of a build that stored the volatility of a function as an enum sends
+        // it in the field that is now `unsafe_skip_materializing_exprs`, so that any declared
+        // volatility reads as that option without `is_immutable`. A frontend of this build never
+        // sends that combination: refuse it instead of storing a declaration with another
+        // meaning.
+        if pb_function.unsafe_skip_materializing_exprs && !pb_function.is_immutable {
+            return Err(MetaError::invalid_parameter(
+                "`unsafe_skip_materializing_exprs` requires an `IMMUTABLE` function; \
+                 if the function was declared with a volatility, the frontend is older than the \
+                 meta node and must be upgraded",
+            ));
+        }
+
         let inner = self.inner.write().await;
         let owner_id = pb_function.owner as _;
         let txn = inner.db.begin().await?;
