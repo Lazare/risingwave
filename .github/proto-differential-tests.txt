@@ -1,11 +1,7 @@
 # Differential tests run by `proto-streaming-prune-check.yml`: <name> <path under e2e_test, e.g. streaming/x or batch/x> <minutes> [<node config file>].
-# The new rule, and the tests of the rule whose code it extends (`SelfAggregateJoinRule`).
-foldkeystream streaming/fold_key_self_join 60
-foldkeybatch batch/fold_key_self_join 60
-lateral streaming/unnest_lateral_functions 60
-batchunnest batch/plan_reduction_unnest 60
-# Rule `KeyStarJoinRule`.
-starjoinstream streaming/group_key_star_joins 60
-starjoinbatch batch/group_key_star_joins 60
-# State benchmark (reports bytes, never fails on them).
-statebench streaming/plan_reduction_state_bench 300
+# CI-only list of the branch `proto/plan-reduction-backports-ci` (not to be merged): the upstream
+# tests of the backported commits, and every batch test (the `.slt.part` of upstream through
+# `local_mode.slt` and `distribution_mode.slt`, and the differential tests of the fork rules).
+backfillreschedule backfill/reschedule/* 40
+pkpushdown backfill/snapshot_backfill/pk_predicate_pushdown 40
+batchall batch/* 280
