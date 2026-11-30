@@ -1,7 +1,12 @@
-# Temporary workflow of a scratch branch: is the failure of
-# `e2e_test/streaming/join/interval_join.slt.part:182` (left state row older than the watermark
-# kept after a manual compaction) deterministic, and which merge brings it? Each job builds one
-# commit of the bisect and runs `ci/scripts/ijoin_triage.sh` (from this branch) on it.
+# Temporary workflow of a scratch branch: proof of the compaction group race of the e2e tests
+# that trigger manual compactions (interval join, hash join watermark), and of its fixes.
+# - race-before: rc11 assembly as is; `race2.slt` forces a group merge between the lookup of the
+#   group and the trigger (as the periodic merge of the meta node does). Expected to fail.
+# - race-after: the same tree with `fork/fix-e2e-compaction-group-race`; `race3.slt` forces the
+#   merge inside the new helper, then the fixed `join/main.slt` with a group merge every 5 s.
+#   Expected to pass.
+# - ctl-before / ctl-after: UDF build as in the fork validation; time of the first
+#   `./risedev ctl` called from an SLT file, without and with PYO3_PYTHON.
 name: Interval Join Triage Check
 
 permissions:
@@ -12,26 +17,23 @@ on:
     branches:
       - 'proto/ijoin-triage-ci'
 
+env:
+  BASE: 41bafeb50c
+  FIX: origin/fork/fix-e2e-compaction-group-race
+
 jobs:
   triage:
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Pre-assembly of rc11 (failed once in the full validation).
-          - { name: rc11pre-selbar-on, commit: c052c3d9ea, profile: selbar-on, runs: 6 }
-          - { name: rc11pre-selbar-off, commit: c052c3d9ea, profile: selbar, runs: 6 }
-          - { name: rc11pre-selbar-on-prefix, commit: c052c3d9ea, profile: selbar-on, runs: 1, mode: prefix }
-          # Last good (rc10).
-          - { name: rc10-selbar-on, commit: 21c52ae72e, profile: selbar-on, runs: 6 }
-          # rc10 plus the integration merges (sum, locality buffer, sink group, hash agg spill),
-          # without the backport of upstream #26776.
-          - { name: mid-integration-selbar-on, commit: 9ed1c1c9db, profile: selbar-on, runs: 6 }
-          # Plus the key self-join and batch memory merges, still without #26776.
-          - { name: mid-batchmem-selbar-on, commit: 4c3376604d, profile: selbar-on, runs: 6 }
+          - { name: race-before, fix: false, udf: false, runs: 'selbar-on:e2e_test/ijoin_race/race2.slt:2 selbar-on-fastmerge:e2e_test/streaming/join/main.slt:2' }
+          - { name: race-after, fix: true, udf: false, runs: 'selbar-on:e2e_test/ijoin_race/race3.slt:2 selbar-on-fastmerge:e2e_test/streaming/join/main.slt:2 selbar:e2e_test/streaming/join/main.slt:1' }
+          - { name: ctl-before, fix: false, udf: true, pyo3: false }
+          - { name: ctl-after, fix: false, udf: true, pyo3: true }
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
@@ -51,11 +53,15 @@ jobs:
           sudo swapon /swapfile-build
       - name: Install build and test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get -y install --no-install-recommends \
-            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
-            curl git unzip tmux psmisc postgresql-client \
-            libssl-dev libsasl2-dev libblas-dev liblapack-dev libomp-dev
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip tmux psmisc postgresql-client \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev \
+              && exit 0
+            sleep 30
+          done
+          exit 1
       - name: Install Rust toolchain
         run: |
           if ! command -v rustup >/dev/null; then
@@ -80,30 +86,61 @@ jobs:
           curl -L --proto '=https' --tlsv1.2 -sSf \
             https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
           cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
-      - name: Check out the commit under test, keep the triage script and profiles
+      - name: Check out the tree under test
         run: |
-          cp ci/scripts/ijoin_triage.sh "$RUNNER_TEMP/"
-          cp -r scripts/selective_barriers "$RUNNER_TEMP/selective_barriers"
-          git checkout --force --detach "${{ matrix.commit }}"
-          git log --oneline -1
-          rm -rf scripts/selective_barriers
-          cp -r "$RUNNER_TEMP/selective_barriers" scripts/selective_barriers
+          cp -r ci/ijoin "$RUNNER_TEMP/ijoin"
+          git checkout --force --detach "$BASE"
+          if [ "${{ matrix.fix }}" = true ]; then
+            git -c user.name=ci -c user.email=ci@localhost cherry-pick "$(git rev-parse "$FIX")"
+          fi
+          git log --oneline -2
+          mkdir -p e2e_test/ijoin_race
+          cp "$RUNNER_TEMP"/ijoin/*.slt "$RUNNER_TEMP"/ijoin/*.sh e2e_test/ijoin_race/
+          cp "$RUNNER_TEMP/ijoin/selective-on-fastmerge.toml" scripts/selective_barriers/
           cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
-          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\n' > risedev-components.user.env
+          python3 - <<'EOF'
+          p = 'risedev-profiles.user.yml'
+          s = open(p).read()
+          blk = s[s.index('# Selective barriers on.\nselbar-on:'):s.index('# Selective barriers on, a checkpoint every 30')]
+          s += '\n' + blk.replace('selbar-on:', 'selbar-on-fastmerge:').replace('selective-on.toml', 'selective-on-fastmerge.toml')
+          open(p, 'w').write(s)
+          EOF
+          if [ "${{ matrix.udf }}" = true ]; then
+            printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\nENABLE_UDF=true\n' > risedev-components.user.env
+          else
+            printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\n' > risedev-components.user.env
+          fi
+          if [ "${{ matrix.pyo3 }}" = true ]; then
+            echo "PYO3_PYTHON=$(command -v python3.12)" >> "$GITHUB_ENV"
+          fi
       - name: Build
         run: |
           start=$(date +%s)
           ./risedev b
           echo "build seconds: $(( $(date +%s) - start ))"
-      - name: Run the test file
+      - name: Run the race scenarios
+        if: ${{ matrix.runs }}
         run: |
           start=$(date +%s)
-          bash "$RUNNER_TEMP/ijoin_triage.sh" "${{ matrix.profile }}" "${{ matrix.runs }}" out "${{ matrix.mode || 'single' }}"
+          bash e2e_test/ijoin_race/run.sh out ${{ matrix.runs }}
           echo "test seconds: $(( $(date +%s) - start ))"
+      - name: Time the first risectl call of an SLT file
+        if: ${{ matrix.udf }}
+        run: |
+          mkdir -p out
+          ./risedev d selbar-on > out/dev.log 2>&1
+          printf 'system ok\n./risedev ctl --help > /dev/null\n' > out/ctl.slt
+          for i in 1 2; do
+            start=$(date +%s)
+            ./risedev slt -p 4577 -d dev out/ctl.slt > out/ctl-$i.log 2>&1
+            echo "ctl call $i from an SLT file: $(( $(date +%s) - start )) s, compiled: $(grep -a -o 'Compiling [a-z0-9_-]*' out/ctl-$i.log | sort -u | tr '\n' ' ')" | tee -a out/summary.txt
+          done
+          ./risedev k > /dev/null 2>&1 || true
       - name: Summary
         if: ${{ always() }}
         run: |
-          { echo "## ${{ matrix.name }}"; echo '```'; cat out/summary.txt 2>/dev/null; cat out/run-*/diagnose.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## ${{ matrix.name }}"; echo '```'; cat out/summary.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat out/summary.txt 2>/dev/null || true
           ./risedev k >/dev/null 2>&1 || true
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}

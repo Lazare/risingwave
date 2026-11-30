@@ -1,0 +1,5 @@
+[meta]
+periodic_scheduling_compaction_group_merge_interval_sec = 5
+
+[meta.developer]
+enable_selective_barrier = true
