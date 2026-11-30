@@ -87,8 +87,16 @@ impl ExprVisitor for ImpureAnalyzer {
                 self.impure = Some(func_type.as_str_name().into());
             }
             Type::UserDefined => {
-                let name = &func_call.user_defined.as_ref().unwrap().name;
-                self.impure = Some(format!("user-defined table function `{name}`").into());
+                let catalog = func_call.user_defined.as_ref().unwrap();
+                // Fork: a table function declared `IMMUTABLE` is pure when its arguments are.
+                // Upstream rejects the declaration and treats every user-defined table function
+                // as impure.
+                if catalog.is_immutable {
+                    func_call.args.iter().for_each(|expr| self.visit_expr(expr));
+                } else {
+                    let name = &catalog.name;
+                    self.impure = Some(format!("user-defined table function `{name}`").into());
+                }
             }
         }
     }
@@ -424,8 +432,8 @@ impl ExprVisitor for ImpureAnalyzer {
 /// - Built-in scalar and table functions are pure when they are deterministic, as classified by
 ///   [`ImpureAnalyzer`]. `NOW`, `PROCTIME` and secret references are impure.
 /// - User-defined scalar functions are pure when they are declared `IMMUTABLE`. The planner
-///   trusts the declaration; it cannot verify the implementation. User-defined table functions
-///   are always impure.
+///   trusts the declaration; it cannot verify the implementation. In this fork, the same holds
+///   for user-defined table functions, which upstream always treats as impure.
 ///
 /// A pure expression may still have its evaluated results materialized on retract streams: a UDF
 /// keeps materialization unless it sets `unsafe_skip_materializing_exprs`. Whether an expression
@@ -483,10 +491,105 @@ pub fn needs_materialization(expr: &ExprImpl) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use risingwave_common::catalog::FunctionId;
     use risingwave_common::types::DataType;
     use risingwave_pb::expr::expr_node::Type;
 
-    use crate::expr::{ExprImpl, FunctionCall, InputRef, is_impure, is_pure};
+    use crate::catalog::function_catalog::{FunctionCatalog, FunctionKind};
+    use crate::expr::{
+        Expr, ExprImpl, FunctionCall, InputRef, TableFunction, UserDefinedFunction, is_impure,
+        is_pure, needs_materialization,
+    };
+
+    fn function_catalog(
+        kind: FunctionKind,
+        is_immutable: bool,
+        unsafe_skip_materializing_exprs: bool,
+        args: &[ExprImpl],
+    ) -> Arc<FunctionCatalog> {
+        Arc::new(FunctionCatalog {
+            id: FunctionId::placeholder(),
+            name: "foo".to_owned(),
+            owner: 1.into(),
+            kind,
+            arg_names: vec![],
+            arg_types: args.iter().map(|a| a.return_type()).collect(),
+            return_type: DataType::Int32,
+            language: "javascript".to_owned(),
+            runtime: None,
+            name_in_runtime: None,
+            body: None,
+            link: None,
+            compressed_binary: None,
+            always_retry_on_network_error: false,
+            unsafe_skip_materializing_exprs,
+            is_immutable,
+            is_async: None,
+            is_batched: None,
+            created_at_epoch: None,
+            created_at_cluster_version: None,
+        })
+    }
+
+    fn udf(
+        is_immutable: bool,
+        unsafe_skip_materializing_exprs: bool,
+        args: Vec<ExprImpl>,
+    ) -> ExprImpl {
+        let catalog = function_catalog(
+            FunctionKind::Scalar,
+            is_immutable,
+            unsafe_skip_materializing_exprs,
+            &args,
+        );
+        UserDefinedFunction::new(catalog, args).into()
+    }
+
+    fn udtf(is_immutable: bool, args: Vec<ExprImpl>) -> ExprImpl {
+        let catalog = function_catalog(FunctionKind::Table, is_immutable, false, &args);
+        TableFunction::new_user_defined(catalog, args).into()
+    }
+
+    fn input() -> ExprImpl {
+        InputRef::new(0, DataType::Int32).into()
+    }
+
+    fn random() -> ExprImpl {
+        let random: ExprImpl = FunctionCall::new(Type::Random, vec![]).unwrap().into();
+        random.cast_explicit(&DataType::Int32).unwrap()
+    }
+
+    #[test]
+    fn test_udf_purity() {
+        expect_impure(&udf(false, false, vec![input()]));
+        expect_pure(&udf(true, false, vec![input()]));
+        expect_pure(&udf(true, true, vec![input()]));
+        // An immutable function with impure arguments is still impure.
+        expect_impure(&udf(true, true, vec![random()]));
+
+        // Only an immutable function with the option is not materialized.
+        assert!(needs_materialization(&udf(false, false, vec![input()])));
+        assert!(needs_materialization(&udf(true, false, vec![input()])));
+        assert!(!needs_materialization(&udf(true, true, vec![input()])));
+        assert!(needs_materialization(&udf(true, true, vec![random()])));
+        assert!(needs_materialization(&udf(
+            true,
+            true,
+            vec![udf(true, false, vec![input()])]
+        )));
+    }
+
+    /// Fork: a table function declared `IMMUTABLE` is pure when its arguments are.
+    #[test]
+    fn test_udtf_purity() {
+        expect_impure(&udtf(false, vec![input()]));
+        expect_pure(&udtf(true, vec![input()]));
+        expect_impure(&udtf(true, vec![random()]));
+        expect_impure(&udtf(true, vec![udf(false, false, vec![input()])]));
+        expect_pure(&udtf(true, vec![udf(true, false, vec![input()])]));
+    }
 
     fn expect_pure(expr: &ExprImpl) {
         assert!(is_pure(expr));

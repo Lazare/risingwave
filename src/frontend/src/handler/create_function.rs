@@ -39,14 +39,17 @@ pub(crate) fn reject_variant_in_udf_signature(
     Ok(())
 }
 
-/// `IMMUTABLE` is currently supported only for scalar UDFs, so every other kind of function
-/// rejects it. `STABLE` and `VOLATILE` are always treated as no-ops and pass through unchanged.
+/// `IMMUTABLE` is supported for scalar and table UDFs, and rejected for aggregate functions.
+/// `STABLE` and `VOLATILE` are always treated as no-ops and pass through unchanged.
+///
+/// Fork: upstream also rejects `IMMUTABLE` for table functions. Here a table function declared
+/// `IMMUTABLE` is pure when its arguments are, see `ImpureAnalyzer::visit_table_function`.
 ///
 /// TODO: revisit `STABLE` and `VOLATILE` once they get a meaning in RisingWave.
 pub(crate) fn should_reject_function_behavior(behavior: &FunctionBehavior, kind: UdfKind) -> bool {
     match (behavior, kind) {
-        (FunctionBehavior::Immutable, UdfKind::Table | UdfKind::Aggregate) => true,
-        (FunctionBehavior::Immutable, UdfKind::Scalar) => false,
+        (FunctionBehavior::Immutable, UdfKind::Aggregate) => true,
+        (FunctionBehavior::Immutable, UdfKind::Scalar | UdfKind::Table) => false,
         (FunctionBehavior::Stable | FunctionBehavior::Volatile, _) => false,
     }
 }

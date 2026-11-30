@@ -15,6 +15,11 @@
         return v;
     }
     $$ with (unsafe_skip_materializing_exprs = true);
+    create function f_series_immutable(n int) returns table (x int) language javascript immutable as $$
+    export function* f_series_immutable(n) {
+        yield n;
+    }
+    $$;
     create table t (k int, v int);
     create table s (k int, v int);
   expected_outputs: []
@@ -72,5 +77,12 @@
     - create_udfs_and_tables
   sql: |
     select f_skip_materializing(v) as x from t;
+  expected_outputs:
+    - stream_plan
+- name: (fork) an immutable user-defined table function is accepted in the select list on a retract stream
+  before:
+    - create_udfs_and_tables
+  sql: |
+    select k, f_series_immutable(v) as x from t;
   expected_outputs:
     - stream_plan

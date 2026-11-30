@@ -23,13 +23,7 @@ select sum(a) filter (where random() > 0.5) from t;
 
 # `IMMUTABLE` and `unsafe_skip_materializing_exprs` are supported only for scalar UDFs. Table,
 # aggregate and SQL functions reject them instead of ignoring them.
-skipif madsim
-statement error `IMMUTABLE` is not supported for table functions
-create function rejected_immutable_series(n int) returns table (x int) language javascript immutable as $$
-export function* rejected_immutable_series(n) {
-    yield { x: n };
-}
-$$;
+# Fork: `IMMUTABLE` is also accepted for table functions, see `udf_purity_fork.slt`.
 
 skipif madsim
 statement error `unsafe_skip_materializing_exprs` is not supported for table functions
