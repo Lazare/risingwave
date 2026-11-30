@@ -38,9 +38,19 @@ pub struct StreamingConfig {
     pub in_flight_barrier_nums: usize,
 
     /// The maximum number of lagged barriers allowed when merging a snapshot backfill job into
-    /// the database graph.
+    /// the database graph. A lagged barrier is one that the job has not collected yet; the barriers
+    /// it has collected but that wait for the commit of the database graph are not counted.
     #[serde(default = "default::streaming::snapshot_backfill_finish_max_lagged_barriers")]
     pub snapshot_backfill_finish_max_lagged_barriers: usize,
+
+    /// A job being created with snapshot backfill that is not caught up (more than one lagged
+    /// barrier) is merged into the database graph only once its lag (the upstream barriers it has not
+    /// processed yet) has not decreased for this many seconds, or for three times the longest
+    /// interval between two of its barriers if longer: a job whose lag still decreases catches up on
+    /// its own graph first instead of making the database wait. 0 disables the wait (upstream
+    /// behaviour).
+    #[serde(default = "default::streaming::snapshot_backfill_finish_wait_converging_secs")]
+    pub snapshot_backfill_finish_wait_converging_secs: u64,
 
     /// The multiplier applied to `in_flight_barrier_nums` when limiting pending barriers in a
     /// snapshot backfill partial graph. A value of 0 is treated as 1. The resulting limit must
@@ -410,6 +420,11 @@ pub mod default {
 
         pub fn snapshot_backfill_finish_max_lagged_barriers() -> usize {
             100
+        }
+
+        pub fn snapshot_backfill_finish_wait_converging_secs() -> u64 {
+            // Fork setting.
+            10
         }
 
         pub fn snapshot_backfill_barrier_amplification_factor() -> usize {

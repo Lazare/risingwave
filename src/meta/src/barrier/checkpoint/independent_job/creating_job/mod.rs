@@ -13,14 +13,16 @@
 // limitations under the License.
 
 mod barrier_control;
+mod lag;
 mod status;
 
 use std::cmp::max;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::mem::take;
 use std::ops::Bound::{Excluded, Unbounded};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use lag::JobLagTracker;
 use risingwave_common::catalog::{DatabaseId, TableId};
 use risingwave_common::id::JobId;
 use risingwave_common::metrics::LabelGuardedIntGauge;
@@ -81,6 +83,35 @@ pub(crate) struct CreatingJobInfo {
     pub stream_actors: HashMap<ActorId, StreamActor>,
 }
 
+/// A job with at most this many barriers not collected is caught up: it is processing the
+/// barrier injected at the previous upstream barrier.
+const CAUGHT_UP_UNCOLLECTED_BARRIER_NUM: usize = 1;
+
+/// Whether a job being created with snapshot backfill, whose change log has been entirely
+/// injected into its partial graph, can be connected to its upstream.
+///
+/// Once connected, the database graph waits at the hand-off barrier until the job has processed
+/// its remaining barriers: the barriers that the actors of the job have not collected yet. The
+/// barriers that the job has collected but not committed are not counted: they only wait for the
+/// commit of the database graph, which the job does not delay.
+///
+/// - A job that is caught up is handed off.
+/// - A job with more than `snapshot_backfill_finish_max_lagged_barriers` lagged barriers is not
+///   (as upstream).
+/// - In between, a job whose lag still decreases waits until it is caught up, so that the database
+///   does not wait for work that the job would have done on its own graph; a job whose lag has
+///   stopped decreasing (`may_hand_off_lagging`) is handed off at once: it is not going to catch up
+///   by waiting (its graph may be slower than the upstream barriers), and the back-pressure of the
+///   database graph then paces it.
+fn can_hand_off(
+    uncollected_barrier_num: usize,
+    max_lagged_barrier_num: usize,
+    may_hand_off_lagging: bool,
+) -> bool {
+    uncollected_barrier_num <= max_lagged_barrier_num
+        && (uncollected_barrier_num <= CAUGHT_UP_UNCOLLECTED_BARRIER_NUM || may_hand_off_lagging)
+}
+
 #[derive(Debug)]
 pub(crate) struct CreatingStreamingJobControl {
     job_id: JobId,
@@ -95,6 +126,7 @@ pub(crate) struct CreatingStreamingJobControl {
     status: CreatingStreamingJobStatus,
     max_lagged_barrier_num: usize,
     max_pending_barrier_num: usize,
+    lag_tracker: JobLagTracker,
 
     upstream_lag: LabelGuardedIntGauge,
 }
@@ -228,6 +260,7 @@ impl CreatingStreamingJobControl {
             opts.in_flight_barrier_nums,
             opts.snapshot_backfill_barrier_amplification_factor,
         );
+        let lag_tracker = JobLagTracker::new(opts.snapshot_backfill_finish_wait_converging_secs);
 
         let IndependentCheckpointJobControl::CreatingStreamingJob(job) = entry.insert(
             IndependentCheckpointJobControl::CreatingStreamingJob(Self {
@@ -239,6 +272,7 @@ impl CreatingStreamingJobControl {
                 status: CreatingStreamingJobStatus::PlaceHolder, // filled in later code
                 max_lagged_barrier_num,
                 max_pending_barrier_num,
+                lag_tracker,
                 upstream_lag: GLOBAL_META_METRICS
                     .snapshot_backfill_lag
                     .with_guarded_label_values(&[&format!("{}", job_id)]),
@@ -712,6 +746,7 @@ impl CreatingStreamingJobControl {
             opts.in_flight_barrier_nums,
             opts.snapshot_backfill_barrier_amplification_factor,
         );
+        let lag_tracker = JobLagTracker::new(opts.snapshot_backfill_finish_wait_converging_secs);
 
         partial_graph_recoverer.recover_graph(
             partial_graph_id,
@@ -734,6 +769,7 @@ impl CreatingStreamingJobControl {
             status,
             max_lagged_barrier_num,
             max_pending_barrier_num,
+            lag_tracker,
             upstream_lag: GLOBAL_META_METRICS
                 .snapshot_backfill_lag
                 .with_guarded_label_values(&[&format!("{}", job_id)]),
@@ -908,6 +944,11 @@ impl CreatingStreamingJobControl {
                 None,
             )?;
         }
+        if let Some(queued_barrier_num) = self.status.log_store_queued_barrier_num() {
+            let lagged_barrier_num = queued_barrier_num
+                + partial_graph_manager.uncollected_barrier_num(self.partial_graph_id);
+            self.lag_tracker.observe(lagged_barrier_num, Instant::now());
+        }
         Ok(())
     }
 
@@ -920,14 +961,23 @@ impl CreatingStreamingJobControl {
 
     /// Returns whether the next barrier should be forced to a checkpoint.
     pub(crate) fn collect(&mut self, collected_barrier: CollectedBarrier<'_>) -> bool {
-        let pending_barrier_num = collected_barrier.pending_barrier_num;
+        let uncollected_barrier_num = collected_barrier.uncollected_barrier_num;
+        let now = Instant::now();
+        if self.status.log_store_queued_barrier_num().is_some() {
+            self.lag_tracker.on_collected(now);
+        }
         self.status.update_progress(
             collected_barrier
                 .resps
                 .values()
                 .flat_map(|resp| &resp.create_mview_progress),
         );
-        self.is_ready_to_consume_upstream() && pending_barrier_num <= self.max_lagged_barrier_num
+        self.is_ready_to_consume_upstream()
+            && can_hand_off(
+                uncollected_barrier_num,
+                self.max_lagged_barrier_num,
+                self.lag_tracker.may_hand_off_lagging(now),
+            )
     }
 
     fn is_ready_to_consume_upstream(&self) -> bool {
@@ -958,8 +1008,11 @@ impl CreatingStreamingJobControl {
 
         // A job that is ready to consume upstream has finished initialization and is not
         // resetting, so its partial graph must be running.
-        partial_graph_manager.pending_barrier_num(self.partial_graph_id)
-            <= self.max_lagged_barrier_num
+        can_hand_off(
+            partial_graph_manager.uncollected_barrier_num(self.partial_graph_id),
+            self.max_lagged_barrier_num,
+            self.lag_tracker.may_hand_off_lagging(Instant::now()),
+        )
     }
 
     /// Whether the job can be dropped now. A job whose delayed upstream edge is being activated
@@ -1159,7 +1212,122 @@ impl CreatingStreamingJobControl {
 
 #[cfg(test)]
 mod tests {
+    use risingwave_common::util::epoch::EpochPair;
+
     use super::*;
+    use crate::barrier::utils::BarrierItemCollector;
+
+    /// The barriers of the partial graph of a job: `collected` barriers collected by its actors
+    /// but not committed (their commit waits for the database graph), then `uncollected` ones.
+    fn job_graph(collected: u64, uncollected: u64) -> BarrierItemCollector<u32, (), ()> {
+        let worker_id = 1;
+        let mut graph = BarrierItemCollector::new(true);
+        for prev_epoch in 1..=collected + uncollected {
+            graph.enqueue(
+                EpochPair::new(prev_epoch + 1, prev_epoch),
+                HashSet::from([worker_id]),
+                (),
+            );
+        }
+        for prev_epoch in 1..=collected {
+            graph.collect(prev_epoch, worker_id, ());
+            assert!(graph.barrier_collected().is_some());
+        }
+        graph
+    }
+
+    #[test]
+    fn test_caught_up_job_hands_off_while_database_barriers_are_in_flight() {
+        // The job has collected all its barriers, but none can be committed because the database
+        // graph has not collected them yet.
+        let graph = job_graph(30, 0);
+        assert!(can_hand_off(graph.inflight_barrier_num(), 100, false));
+        // Even with a limit of 0.
+        assert!(can_hand_off(graph.inflight_barrier_num(), 0, false));
+        // Counting the collected barriers too (the criterion before the fork change) would keep
+        // it from handing off with a small limit as long as the database graph lags.
+        assert!(graph.inflight_barrier_num() + graph.collected_barrier_num() > 5);
+
+        // One barrier being processed by the job: caught up.
+        let graph = job_graph(30, 1);
+        assert!(can_hand_off(graph.inflight_barrier_num(), 100, false));
+    }
+
+    #[test]
+    fn test_converging_job_waits() {
+        // Within the limit, but more than one barrier left while the lag still decreases.
+        let graph = job_graph(10, 3);
+        assert!(!can_hand_off(graph.inflight_barrier_num(), 100, false));
+        // Once the lag no longer decreases, it is handed off.
+        assert!(can_hand_off(graph.inflight_barrier_num(), 100, true));
+        // Never above the limit.
+        let graph = job_graph(0, 101);
+        assert!(!can_hand_off(graph.inflight_barrier_num(), 100, true));
+    }
+
+    /// A job graph slower than the upstream (its lag grows at every barrier) is handed off after
+    /// the converging window; one that catches up waits until it is caught up.
+    #[test]
+    fn test_hand_off_by_lag_trend() {
+        let start = Instant::now();
+        let sec = Duration::from_secs(1);
+
+        // Not converging: 2 more barriers every 3 upstream barriers, a collect every 1.5 s.
+        let mut tracker = JobLagTracker::new(10);
+        assert!(!tracker.may_hand_off_lagging(start));
+        let mut handed_off_at = None;
+        for t in 0..60u32 {
+            let now = start + t * sec;
+            if t % 3 != 0 {
+                tracker.on_collected(now);
+            }
+            tracker.observe(20 + (t as usize * 2) / 3, now);
+            if handed_off_at.is_none()
+                && can_hand_off(
+                    20 + (t as usize * 2) / 3,
+                    100,
+                    tracker.may_hand_off_lagging(now),
+                )
+            {
+                handed_off_at = Some(t);
+            }
+        }
+        assert_eq!(tracker.converging_window(), 10 * sec);
+        assert_eq!(handed_off_at, Some(10));
+
+        // Converging: one barrier less per upstream barrier, down to its pipeline depth of 3.
+        let mut tracker = JobLagTracker::new(10);
+        let mut handed_off_at = None;
+        for t in 0..60u32 {
+            let now = start + t * sec;
+            tracker.on_collected(now);
+            let barriers = 30usize.saturating_sub(t as usize).max(3);
+            tracker.observe(barriers, now);
+            if handed_off_at.is_none()
+                && can_hand_off(barriers, 100, tracker.may_hand_off_lagging(now))
+            {
+                handed_off_at = Some(t);
+            }
+        }
+        // Lag 3 reached at 27 s, then constant: handed off 10 s later, not before.
+        assert_eq!(handed_off_at, Some(37));
+    }
+
+    #[test]
+    fn test_converging_window_follows_slow_collects() {
+        let start = Instant::now();
+        let sec = Duration::from_secs(1);
+        let mut tracker = JobLagTracker::new(10);
+        tracker.on_collected(start);
+        tracker.on_collected(start + 2 * sec);
+        assert_eq!(tracker.converging_window(), 10 * sec);
+        // A barrier that took 30 s to collect: the lag is judged over 90 s.
+        tracker.on_collected(start + 32 * sec);
+        assert_eq!(tracker.converging_window(), 90 * sec);
+        // Disabled: no wait.
+        let tracker = JobLagTracker::new(0);
+        assert!(tracker.may_hand_off_lagging(start));
+    }
 
     #[test]
     fn test_snapshot_backfill_max_pending_barrier_num() {

@@ -168,6 +168,18 @@ impl CreatingStreamingJobStatus {
         info
     }
 
+    /// In the log store phase, the number of barriers of the change log not injected yet.
+    pub(super) fn log_store_queued_barrier_num(&self) -> Option<usize> {
+        if let CreatingStreamingJobStatus::ConsumingLogStore {
+            pending_barriers, ..
+        } = self
+        {
+            Some(pending_barriers.len())
+        } else {
+            None
+        }
+    }
+
     pub(super) fn start_finishing(&mut self, barrier_info: &BarrierInfo) -> CreatingJobInfo {
         let CreatingStreamingJobStatus::ConsumingUpstream { tracking_job, info } =
             replace(self, CreatingStreamingJobStatus::PlaceHolder)

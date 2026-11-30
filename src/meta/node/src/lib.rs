@@ -393,6 +393,9 @@ pub fn start(
                     .parallelism_control_trigger_first_delay_sec,
                 in_flight_barrier_nums,
                 snapshot_backfill_finish_max_lagged_barriers,
+                snapshot_backfill_finish_wait_converging_secs: config
+                    .streaming
+                    .snapshot_backfill_finish_wait_converging_secs,
                 snapshot_backfill_barrier_amplification_factor,
                 max_idle_ms,
                 compaction_deterministic_test: config.meta.enable_compaction_deterministic,

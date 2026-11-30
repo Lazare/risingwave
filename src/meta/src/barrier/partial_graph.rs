@@ -109,6 +109,14 @@ impl PartialGraphRunningState {
             + usize::from(self.completing_epoch.is_some())
     }
 
+    /// The number of injected barriers that some actor of the graph has not collected yet: the
+    /// work the graph still has to do. Unlike [`Self::pending_barrier_num`], it does not count the
+    /// barriers that are collected but not committed yet, e.g. because they wait for the commit of
+    /// another graph.
+    fn uncollected_barrier_num(&self) -> usize {
+        self.barrier_item_collector.inflight_barrier_num()
+    }
+
     fn enqueue(&mut self, node_to_collect: NodeToCollect, info: PartialGraphBarrierInfo) {
         let epoch = info.barrier_info.epoch();
         assert_ne!(info.barrier_info.kind, BarrierKind::Initial);
@@ -145,7 +153,7 @@ impl PartialGraphRunningState {
                 self.barrier_item_collector.inflight_barrier_num(),
                 self.barrier_item_collector.collected_barrier_num(),
             );
-            Some(temp_ref.collected_barrier(epoch, self.pending_barrier_num()))
+            Some(temp_ref.collected_barrier(epoch, self.uncollected_barrier_num()))
         } else {
             None
         }
@@ -236,12 +244,12 @@ impl CollectedBarrierTempRef {
     fn collected_barrier(
         &self,
         epoch: EpochPair,
-        pending_barrier_num: usize,
+        uncollected_barrier_num: usize,
     ) -> CollectedBarrier<'_> {
         CollectedBarrier {
             epoch,
             resps: self.resps,
-            pending_barrier_num,
+            uncollected_barrier_num,
         }
     }
 
@@ -254,7 +262,7 @@ impl CollectedBarrierTempRef {
             PartialGraphManagerEvent::PartialGraph(partial_graph_id, event) => {
                 let event = match event {
                     PartialGraphEvent::BarrierCollected(collected) => {
-                        let pending_barrier_num = collected.pending_barrier_num;
+                        let uncollected_barrier_num = collected.uncollected_barrier_num;
                         let state = manager.running_graph(partial_graph_id);
                         let (epoch, resps, _) = state
                             .barrier_item_collector
@@ -264,7 +272,7 @@ impl CollectedBarrierTempRef {
                         PartialGraphEvent::BarrierCollected(CollectedBarrier {
                             epoch,
                             resps,
-                            pending_barrier_num,
+                            uncollected_barrier_num,
                         })
                     }
                     PartialGraphEvent::Reset(resps) => PartialGraphEvent::Reset(resps),
@@ -284,7 +292,8 @@ impl CollectedBarrierTempRef {
 pub(super) struct CollectedBarrier<'a> {
     pub epoch: EpochPair,
     pub resps: &'a HashMap<WorkerId, BarrierCompleteResponse>,
-    pub pending_barrier_num: usize,
+    /// The number of barriers of the graph that are still uncollected once this one is collected.
+    pub uncollected_barrier_num: usize,
 }
 
 pub(super) enum PartialGraphEvent<'a> {
@@ -539,6 +548,12 @@ impl PartialGraphManager {
 
     pub(super) fn pending_barrier_num(&self, partial_graph_id: PartialGraphId) -> usize {
         self.running_graph(partial_graph_id).pending_barrier_num()
+    }
+
+    /// See [`PartialGraphRunningState::uncollected_barrier_num`].
+    pub(super) fn uncollected_barrier_num(&self, partial_graph_id: PartialGraphId) -> usize {
+        self.running_graph(partial_graph_id)
+            .uncollected_barrier_num()
     }
 
     pub(super) fn first_inflight_barrier(
@@ -933,5 +948,36 @@ mod tests {
             .expect("the first barrier should be collected");
         state.completing_epoch = Some(1);
         assert_eq!(state.pending_barrier_num(), 2);
+    }
+
+    #[test]
+    fn test_uncollected_barrier_num_excludes_collected_and_completing() {
+        let mut state = PartialGraphRunningState::new(Box::new(TestPartialGraphStat));
+        let worker_id: WorkerId = 1.into();
+        for prev_epoch in 1..=3 {
+            state.barrier_item_collector.enqueue(
+                EpochPair::new(prev_epoch + 1, prev_epoch),
+                HashSet::from([worker_id]),
+                barrier_info(prev_epoch, prev_epoch + 1),
+            );
+        }
+        assert_eq!(state.uncollected_barrier_num(), 3);
+
+        // Collected but not committed: no longer counted.
+        state
+            .barrier_item_collector
+            .collect(1, worker_id, BarrierCompleteResponse::default());
+        state.barrier_item_collector.barrier_collected();
+        assert_eq!(state.uncollected_barrier_num(), 2);
+        assert_eq!(state.pending_barrier_num(), 3);
+
+        // Being completed: not counted either.
+        state
+            .barrier_item_collector
+            .take_collected_if(|epoch| epoch.prev == 1)
+            .expect("the first barrier should be collected");
+        state.completing_epoch = Some(1);
+        assert_eq!(state.uncollected_barrier_num(), 2);
+        assert_eq!(state.pending_barrier_num(), 3);
     }
 }
