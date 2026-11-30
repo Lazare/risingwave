@@ -22,7 +22,7 @@ use std::mem::take;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::time::{Duration, Instant};
 
-use lag::JobLagTracker;
+use lag::{JobLagTracker, LagSample, LagWarning};
 use risingwave_common::catalog::{DatabaseId, TableId};
 use risingwave_common::id::JobId;
 use risingwave_common::metrics::LabelGuardedIntGauge;
@@ -36,7 +36,7 @@ use risingwave_pb::stream_plan::barrier_mutation::Mutation;
 use risingwave_pb::stream_plan::{AddMutation, StopMutation};
 use risingwave_pb::stream_service::BarrierCompleteResponse;
 use status::CreatingStreamingJobStatus;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::super::state::RenderResult;
 use super::IndependentCheckpointJobControl;
@@ -260,7 +260,11 @@ impl CreatingStreamingJobControl {
             opts.in_flight_barrier_nums,
             opts.snapshot_backfill_barrier_amplification_factor,
         );
-        let lag_tracker = JobLagTracker::new(opts.snapshot_backfill_finish_wait_converging_secs);
+        let lag_tracker = JobLagTracker::new(
+            opts.snapshot_backfill_finish_wait_converging_secs,
+            opts.snapshot_backfill_lag_warn_threshold_secs,
+            opts.snapshot_backfill_lag_warn_max_interval_secs,
+        );
 
         let IndependentCheckpointJobControl::CreatingStreamingJob(job) = entry.insert(
             IndependentCheckpointJobControl::CreatingStreamingJob(Self {
@@ -746,7 +750,11 @@ impl CreatingStreamingJobControl {
             opts.in_flight_barrier_nums,
             opts.snapshot_backfill_barrier_amplification_factor,
         );
-        let lag_tracker = JobLagTracker::new(opts.snapshot_backfill_finish_wait_converging_secs);
+        let lag_tracker = JobLagTracker::new(
+            opts.snapshot_backfill_finish_wait_converging_secs,
+            opts.snapshot_backfill_lag_warn_threshold_secs,
+            opts.snapshot_backfill_lag_warn_max_interval_secs,
+        );
 
         partial_graph_recoverer.recover_graph(
             partial_graph_id,
@@ -865,6 +873,9 @@ impl CreatingStreamingJobControl {
             prev_epoch = barrier_info.prev_epoch(),
             "start consuming upstream"
         );
+        if let Some(line) = self.lag_tracker.end(Instant::now()) {
+            log_lag_warning(self.job_id, "upstream", &line);
+        }
         self.status.start_consume_upstream(barrier_info)
     }
 
@@ -945,9 +956,16 @@ impl CreatingStreamingJobControl {
             )?;
         }
         if let Some(queued_barrier_num) = self.status.log_store_queued_barrier_num() {
-            let lagged_barrier_num = queued_barrier_num
-                + partial_graph_manager.uncollected_barrier_num(self.partial_graph_id);
-            self.lag_tracker.observe(lagged_barrier_num, Instant::now());
+            let lag = LagSample {
+                epoch_lag_ms: Epoch(barrier_info.prev_epoch())
+                    .physical_time()
+                    .saturating_sub(Epoch(progress_epoch).physical_time()),
+                barriers: queued_barrier_num
+                    + partial_graph_manager.uncollected_barrier_num(self.partial_graph_id),
+            };
+            if let Some(line) = self.lag_tracker.observe(lag, Instant::now()) {
+                log_lag_warning(self.job_id, "log_store", &line);
+            }
         }
         Ok(())
     }
@@ -1175,6 +1193,9 @@ impl CreatingStreamingJobControl {
             CreatingStreamingJobStatus::ConsumingSnapshot { .. }
             | CreatingStreamingJobStatus::ConsumingLogStore { .. }
             | CreatingStreamingJobStatus::ConsumingUpstream { .. } => {
+                if let Some(line) = self.lag_tracker.end(Instant::now()) {
+                    log_lag_warning(self.job_id, "dropped", &line);
+                }
                 partial_graph_manager.reset_partial_graphs([self.partial_graph_id]);
                 self.status = CreatingStreamingJobStatus::Resetting(
                     notifier
@@ -1206,6 +1227,75 @@ impl CreatingStreamingJobControl {
             CreatingStreamingJobStatus::PlaceHolder => {
                 unreachable!()
             }
+        }
+    }
+}
+
+/// Writes a line about the lag of a job in the log store phase. Ids and numbers only.
+fn log_lag_warning(job_id: JobId, phase: &str, line: &LagWarning) {
+    fn change(lag: &LagSample, previous: &LagSample) -> (i64, i64) {
+        (
+            (lag.epoch_lag_ms / 1000) as i64 - (previous.epoch_lag_ms / 1000) as i64,
+            lag.barriers as i64 - previous.barriers as i64,
+        )
+    }
+    match line {
+        LagWarning::NotDecreasing {
+            warning,
+            not_decreasing_for,
+            lag,
+            previous,
+        } => {
+            let (lag_secs_change, lag_barriers_change) = change(lag, previous);
+            warn!(
+                %job_id,
+                phase,
+                warning,
+                not_decreasing_secs = not_decreasing_for.as_secs(),
+                lag_secs = lag.epoch_lag_ms / 1000,
+                lag_barriers = lag.barriers,
+                lag_secs_change,
+                lag_barriers_change,
+                "snapshot backfill job not catching up: its lag behind the upstream has not decreased"
+            );
+        }
+        LagWarning::DecreasingAgain {
+            warnings,
+            not_decreasing_for,
+            lag,
+            previous,
+        } => {
+            let (lag_secs_change, lag_barriers_change) = change(lag, previous);
+            warn!(
+                %job_id,
+                phase,
+                warnings,
+                not_decreasing_secs = not_decreasing_for.as_secs(),
+                lag_secs = lag.epoch_lag_ms / 1000,
+                lag_barriers = lag.barriers,
+                lag_secs_change,
+                lag_barriers_change,
+                "snapshot backfill job catching up again: its lag behind the upstream decreases"
+            );
+        }
+        LagWarning::Ended {
+            warnings,
+            behind_for,
+            lag,
+            previous,
+        } => {
+            let (lag_secs_change, lag_barriers_change) = change(lag, previous);
+            warn!(
+                %job_id,
+                phase,
+                warnings,
+                behind_secs = behind_for.as_secs(),
+                lag_secs = lag.epoch_lag_ms / 1000,
+                lag_barriers = lag.barriers,
+                lag_secs_change,
+                lag_barriers_change,
+                "snapshot backfill job left the log store phase after lag warnings"
+            );
         }
     }
 }
@@ -1271,9 +1361,13 @@ mod tests {
     fn test_hand_off_by_lag_trend() {
         let start = Instant::now();
         let sec = Duration::from_secs(1);
+        let lag = |barriers| LagSample {
+            epoch_lag_ms: 0,
+            barriers,
+        };
 
         // Not converging: 2 more barriers every 3 upstream barriers, a collect every 1.5 s.
-        let mut tracker = JobLagTracker::new(10);
+        let mut tracker = JobLagTracker::new(10, 300, 1800);
         assert!(!tracker.may_hand_off_lagging(start));
         let mut handed_off_at = None;
         for t in 0..60u32 {
@@ -1281,7 +1375,7 @@ mod tests {
             if t % 3 != 0 {
                 tracker.on_collected(now);
             }
-            tracker.observe(20 + (t as usize * 2) / 3, now);
+            tracker.observe(lag(20 + (t as usize * 2) / 3), now);
             if handed_off_at.is_none()
                 && can_hand_off(
                     20 + (t as usize * 2) / 3,
@@ -1296,13 +1390,13 @@ mod tests {
         assert_eq!(handed_off_at, Some(10));
 
         // Converging: one barrier less per upstream barrier, down to its pipeline depth of 3.
-        let mut tracker = JobLagTracker::new(10);
+        let mut tracker = JobLagTracker::new(10, 300, 1800);
         let mut handed_off_at = None;
         for t in 0..60u32 {
             let now = start + t * sec;
             tracker.on_collected(now);
             let barriers = 30usize.saturating_sub(t as usize).max(3);
-            tracker.observe(barriers, now);
+            tracker.observe(lag(barriers), now);
             if handed_off_at.is_none()
                 && can_hand_off(barriers, 100, tracker.may_hand_off_lagging(now))
             {
@@ -1317,7 +1411,7 @@ mod tests {
     fn test_converging_window_follows_slow_collects() {
         let start = Instant::now();
         let sec = Duration::from_secs(1);
-        let mut tracker = JobLagTracker::new(10);
+        let mut tracker = JobLagTracker::new(10, 300, 1800);
         tracker.on_collected(start);
         tracker.on_collected(start + 2 * sec);
         assert_eq!(tracker.converging_window(), 10 * sec);
@@ -1325,7 +1419,7 @@ mod tests {
         tracker.on_collected(start + 32 * sec);
         assert_eq!(tracker.converging_window(), 90 * sec);
         // Disabled: no wait.
-        let tracker = JobLagTracker::new(0);
+        let tracker = JobLagTracker::new(0, 300, 1800);
         assert!(tracker.may_hand_off_lagging(start));
     }
 

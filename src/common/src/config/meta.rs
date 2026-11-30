@@ -603,6 +603,19 @@ pub struct MetaDeveloperConfig {
 
     #[serde(default = "default::developer::table_change_log_delete_batch_size")]
     pub table_change_log_delete_batch_size: u64,
+
+    /// The meta node writes a warning when the lag of a job being created with snapshot backfill
+    /// (the upstream barriers it has not processed yet, while it replays the change log of its
+    /// upstream) has not decreased for this many seconds, then at intervals that double up to
+    /// `snapshot_backfill_lag_warn_max_interval_secs`, one line when the lag decreases again and one
+    /// when the job leaves that phase. Ids and numbers only. 0 disables the warning.
+    #[serde(default = "default::developer::snapshot_backfill_lag_warn_threshold_secs")]
+    pub snapshot_backfill_lag_warn_threshold_secs: u64,
+
+    /// The longest interval between two warnings about the lag of the same job being created with
+    /// snapshot backfill, see `snapshot_backfill_lag_warn_threshold_secs`.
+    #[serde(default = "default::developer::snapshot_backfill_lag_warn_max_interval_secs")]
+    pub snapshot_backfill_lag_warn_max_interval_secs: u64,
 }
 
 #[serde_with::apply(Option => #[serde(with = "none_as_empty_string")])]

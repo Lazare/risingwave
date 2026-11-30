@@ -396,6 +396,14 @@ pub fn start(
                 snapshot_backfill_finish_wait_converging_secs: config
                     .streaming
                     .snapshot_backfill_finish_wait_converging_secs,
+                snapshot_backfill_lag_warn_threshold_secs: config
+                    .meta
+                    .developer
+                    .snapshot_backfill_lag_warn_threshold_secs,
+                snapshot_backfill_lag_warn_max_interval_secs: config
+                    .meta
+                    .developer
+                    .snapshot_backfill_lag_warn_max_interval_secs,
                 snapshot_backfill_barrier_amplification_factor,
                 max_idle_ms,
                 compaction_deterministic_test: config.meta.enable_compaction_deterministic,

@@ -473,6 +473,14 @@ pub mod default {
             1000
         }
 
+        pub fn snapshot_backfill_lag_warn_threshold_secs() -> u64 {
+            300
+        }
+
+        pub fn snapshot_backfill_lag_warn_max_interval_secs() -> u64 {
+            1800
+        }
+
         pub fn enable_state_table_vnode_stats_pruning() -> bool {
             false
         }
