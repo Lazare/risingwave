@@ -1614,13 +1614,29 @@ mod tests {
             arg_types,
             return_type: Some(test_data_type.clone()),
             language: "python".to_owned(),
+            always_retry_on_network_error: true,
+            unsafe_skip_materializing_exprs: true,
+            is_immutable: true,
             kind: Some(risingwave_pb::catalog::function::Kind::Scalar(
                 Default::default(),
             )),
             ..Default::default()
         };
         mgr.create_function(pb_function.clone()).await?;
-        assert!(mgr.create_function(pb_function).await.is_err());
+        assert!(mgr.create_function(pb_function.clone()).await.is_err());
+
+        // Fork: what a frontend that stored the volatility as an enum sends for any declared
+        // volatility is refused.
+        let error = mgr
+            .create_function(PbFunction {
+                name: "test_function_from_old_frontend".to_owned(),
+                unsafe_skip_materializing_exprs: true,
+                is_immutable: false,
+                ..pb_function
+            })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("the frontend is older"));
 
         let function = Function::find()
             .inner_join(Object)
@@ -1636,6 +1652,9 @@ mod tests {
         assert_eq!(function.return_type.to_protobuf(), test_data_type);
         assert_eq!(function.arg_types.to_protobuf().len(), 1);
         assert_eq!(function.language, "python");
+        assert!(function.always_retry_on_network_error);
+        assert!(function.unsafe_skip_materializing_exprs);
+        assert!(function.is_immutable);
 
         mgr.create_schema(PbSchema {
             database_id: TEST_DATABASE_ID,
