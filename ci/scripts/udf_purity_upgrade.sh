@@ -42,6 +42,12 @@ fail() {
   FAILURES=$((FAILURES + 1))
 }
 
+# DDL fails until the compute node has registered.
+compute_node_is_running() {
+  [[ "$("${PSQL[@]}" -At -c "select count(*) > 0 from rw_catalog.rw_worker_nodes
+    where type like '%COMPUTE%' and state like '%RUNNING%'" 2>/dev/null)" == t ]]
+}
+
 start_node() {
   local bin=$1 log=$2 waited=0 status=""
   if [[ "$BACKEND" == postgres ]]; then
@@ -54,7 +60,7 @@ start_node() {
   NODE=$!
   # The cluster recovers its streaming jobs after a restart and refuses DML until then: the
   # database is ready when FLUSH succeeds.
-  until [[ "$status" == "RUNNING" ]] && "${PSQL[@]}" -c "flush" >/dev/null 2>&1; do
+  until [[ "$status" == "RUNNING" ]] && compute_node_is_running && "${PSQL[@]}" -c "flush" >/dev/null 2>&1; do
     if ! kill -0 "$NODE" 2>/dev/null; then
       echo "FAILED: the node exited, see $log"
       tail -40 "$log" | cut -c1-400
@@ -166,17 +172,36 @@ list_functions() {
     where s.name = '$1' order by 1, 2"
 }
 
-# The calls of scalar functions persisted in the stream plans, with their options.
+# The calls of user-defined functions persisted in the stream plans, with their options: name,
+# number of arguments, `is_immutable`, `unsafe_skip_materializing_exprs`.
 list_persisted_calls() {
-  "${PSQL[@]}" -At -F' ' -c "
-    with calls as (
-      select jsonb_path_query(node, '\$.**.udf') as udf from rw_catalog.rw_fragment_infos
-    )
-    select udf->>'name', coalesce(jsonb_array_length(udf->'argTypes'), 0),
-      coalesce(udf->>'isImmutable', 'false'), coalesce(udf->>'unsafeSkipMaterializingExprs', 'false'),
-      count(*) > 0
-    from calls where udf ? 'language'
-    group by 1, 2, 3, 4 order by 1, 2, 3, 4"
+  "${PSQL[@]}" -At -c "select node from rw_catalog.rw_fragment_infos" | python3 -I -c '
+import json, sys
+
+calls = set()
+
+def walk(value):
+    if isinstance(value, dict):
+        udf = value.get("udf")
+        if isinstance(udf, dict) and "language" in udf:
+            calls.add((
+                udf.get("name", ""),
+                len(udf.get("argTypes", [])),
+                str(bool(udf.get("isImmutable", False))).lower(),
+                str(bool(udf.get("unsafeSkipMaterializingExprs", False))).lower(),
+            ))
+        for child in value.values():
+            walk(child)
+    elif isinstance(value, list):
+        for child in value:
+            walk(child)
+
+for line in sys.stdin:
+    if line.strip():
+        walk(json.loads(line))
+for call in sorted(calls):
+    print(*call)
+'
 }
 
 # How many state tables hold materialized results of expressions, per job.
@@ -264,14 +289,14 @@ expect "function catalog after the upgrade" "$EXPECTED_FUNCTIONS" "$ACTUAL"
 
 # The calls in the stream plans of the jobs created by the old binary. Table functions carry no
 # option in a plan.
-EXPECTED_CALLS="count_char 2 false false t
-gcd 2 true true t
-gcd 3 false false t
-int_42 0 false false t
-js_double 1 true true t
-js_series 1 false false t
-py_inc 1 true true t
-series 1 false false t"
+EXPECTED_CALLS="count_char 2 false false
+gcd 2 true true
+gcd 3 false false
+int_42 0 false false
+js_double 1 true true
+js_series 1 false false
+py_inc 1 true true
+series 1 false false"
 ACTUAL=$(list_persisted_calls)
 echo "$ACTUAL" >"$OUT/calls-new.txt"
 expect "calls persisted in the stream plans after the upgrade" "$EXPECTED_CALLS" "$ACTUAL"
