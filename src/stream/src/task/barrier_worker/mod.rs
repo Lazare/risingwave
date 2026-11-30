@@ -294,6 +294,13 @@ impl Display for LocalBarrierWorkerDebugInfo<'_> {
     }
 }
 
+/// How often [`LocalBarrierWorker::warn_on_stalled_barriers`] looks at the barriers.
+const BARRIER_STALL_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A barrier that is not collected after this time is reported by
+/// [`LocalBarrierWorker::warn_on_stalled_barriers`], then again at each check.
+const BARRIER_STALL_WARN_THRESHOLD: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// [`LocalBarrierWorker`] manages barrier control flow.
 /// Specifically, [`LocalBarrierWorker`] serves barrier injection from meta server, sends the
 /// barriers to and collects them from all actors, and finally reports the progress.
@@ -371,10 +378,76 @@ impl LocalBarrierWorker {
         .await
     }
 
+    /// Writes a warning for each partial graph whose oldest barrier has not been collected for
+    /// [`BARRIER_STALL_WARN_THRESHOLD`]: the actors that hold it, where the first ones are
+    /// suspended (await tree), and the memory counters of the node. A stall is otherwise silent:
+    /// nothing fails, and by the time someone looks the state that explains it is gone.
+    fn warn_on_stalled_barriers(&self) {
+        const MAX_ACTORS: usize = 16;
+        const MAX_TRACES: usize = 3;
+        const MAX_TRACE_LEN: usize = 4000;
+        for (partial_graph_id, status) in &self.state.partial_graphs {
+            let PartialGraphStatus::Running(graph) = status else {
+                continue;
+            };
+            let Some((barrier, elapsed, remaining_actors)) =
+                graph.graph_state.oldest_uncollected_barrier()
+            else {
+                continue;
+            };
+            if elapsed < BARRIER_STALL_WARN_THRESHOLD {
+                continue;
+            }
+            let traces = match self.actor_manager.await_tree_reg.as_ref() {
+                Some(reg) => reg
+                    .collect::<crate::task::await_tree_key::Actor>()
+                    .into_iter()
+                    .filter(|(actor, _)| remaining_actors.contains(&actor.0))
+                    .sorted_by_key(|(actor, _)| actor.0)
+                    .take(MAX_TRACES)
+                    .map(|(actor, tree)| {
+                        let mut tree = tree.to_string();
+                        if tree.len() > MAX_TRACE_LEN {
+                            let mut end = MAX_TRACE_LEN;
+                            while !tree.is_char_boundary(end) {
+                                end -= 1;
+                            }
+                            tree.truncate(end);
+                            tree.push_str("...");
+                        }
+                        format!("actor {}:\n{}", actor.0, tree)
+                    })
+                    .join("\n"),
+                None => "await tree disabled".to_owned(),
+            };
+            let metrics = &self.actor_manager.streaming_metrics;
+            warn!(
+                %partial_graph_id,
+                prev_epoch = barrier.epoch.prev,
+                curr_epoch = barrier.epoch.curr,
+                kind = ?barrier.kind,
+                elapsed_secs = elapsed.as_secs(),
+                remaining_actor_count = remaining_actors.len(),
+                remaining_actors = ?remaining_actors.iter().take(MAX_ACTORS).collect_vec(),
+                jemalloc_allocated_mb = metrics.jemalloc_allocated_bytes.get() >> 20,
+                jemalloc_active_mb = metrics.jemalloc_active_bytes.get() >> 20,
+                lru_eviction_policy = metrics.lru_eviction_policy.get(),
+                lru_watermark_sequence = metrics.lru_watermark_sequence.get(),
+                "barrier not collected, await trees of the first remaining actors:\n{}",
+                traces
+            );
+        }
+    }
+
     async fn run(mut self, mut actor_op_rx: UnboundedReceiver<LocalActorOperation>) {
+        let mut stall_check = tokio::time::interval(BARRIER_STALL_CHECK_INTERVAL);
+        stall_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             select! {
                 biased;
+                _ = stall_check.tick() => {
+                    self.warn_on_stalled_barriers();
+                }
                 event = self.state.next_event() => {
                     match event {
                         ManagedBarrierStateEvent::BarrierCollected{

@@ -54,6 +54,10 @@ struct IssuedState {
     pub remaining_actors: BTreeSet<ActorId>,
 
     pub barrier_inflight_latency: HistogramTimer,
+
+    /// When the barrier was issued to the actors, see
+    /// [`PartialGraphManagedBarrierState::oldest_uncollected_barrier`].
+    pub issued_at: Instant,
 }
 
 impl Debug for IssuedState {
@@ -659,6 +663,25 @@ pub(crate) struct PartialGraphState {
 
     barrier_event_rx: UnboundedReceiver<LocalBarrierEvent>,
     pub(super) actor_failure_rx: UnboundedReceiver<(ActorId, StreamError)>,
+}
+
+impl PartialGraphManagedBarrierState {
+    /// The oldest barrier that some actors have not collected yet: the barrier, how long ago it
+    /// was issued, and these actors. A database stalls behind such a barrier.
+    pub(super) fn oldest_uncollected_barrier(
+        &self,
+    ) -> Option<(&Barrier, Duration, &BTreeSet<ActorId>)> {
+        self.epoch_barrier_state_map
+            .values()
+            .find_map(|state| match &state.inner {
+                ManagedBarrierStateInner::Issued(issued) => Some((
+                    &state.barrier,
+                    issued.issued_at.elapsed(),
+                    &issued.remaining_actors,
+                )),
+                ManagedBarrierStateInner::AllCollected { .. } => None,
+            })
+    }
 }
 
 impl PartialGraphState {
@@ -1602,6 +1625,7 @@ impl PartialGraphManagedBarrierState {
                 inner: ManagedBarrierStateInner::Issued(IssuedState {
                     remaining_actors: BTreeSet::from_iter(actor_ids_to_collect),
                     barrier_inflight_latency: timer,
+                    issued_at: Instant::now(),
                 }),
                 table_ids,
             },
