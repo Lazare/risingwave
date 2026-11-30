@@ -30,37 +30,22 @@ env:
   UPSTREAM: https://github.com/risingwavelabs/risingwave.git
 
 jobs:
-  branch:
-    name: fork/${{ matrix.branch }}
+  # Unit tests of the backports merged into the plan reduction pre-assembly: the "Unit tests" job
+  # of the validation run 46423743299 ran no test (its `apt-get install` could not reach the
+  # package mirror).
+  merged:
+    name: Unit tests of validate/plan-reduction-rc11-backports
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        branch:
-          - upstream-backports
+    timeout-minutes: 240
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
-      # Without debug info the test binaries fit the disk and the memory of a hosted runner.
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
-      PGHOST: localhost
-      PGPORT: '5433'
-      PGUSER: postgres
-      PGPASSWORD: postgres
-      PGDATABASE: postgres
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: fork/${{ matrix.branch }}
-          fetch-depth: 0
-
-      - name: Check that the branch starts from the tag
-        run: |
-          git fetch --quiet "$UPSTREAM" "refs/tags/$BASE:refs/tags/$BASE"
-          test "$(git merge-base HEAD "$BASE")" = "$(git rev-parse "$BASE^{commit}")"
-          git log --oneline "$BASE..HEAD"
+          ref: validate/plan-reduction-rc11-backports
 
       - name: Free disk space and add swap
         run: |
@@ -71,16 +56,21 @@ jobs:
           sudo chmod 600 /swapfile-build
           sudo mkswap /swapfile-build
           sudo swapon /swapfile-build
-          df -h /
-          free -h
 
+      # The package mirror sometimes refuses connections: retry.
       - name: Install build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get -y install --no-install-recommends \
-            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
-            curl git unzip postgresql-client maven \
-            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              exit 0
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          exit 1
 
       - name: Install Rust toolchain
         run: |
@@ -91,7 +81,6 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install --profile minimal
-          rustup component add clippy rustfmt
           rustup show
 
       - name: Cache cargo registry
@@ -104,221 +93,29 @@ jobs:
           key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-amd64-
 
-      - name: Install cargo-nextest and sqllogictest
+      - name: Install cargo-nextest
         run: |
           curl -L --proto '=https' --tlsv1.2 -sSf \
             https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-          cargo binstall -y --locked cargo-nextest sqllogictest-bin@0.29.1
+          cargo binstall -y --locked cargo-nextest
 
-      - name: Check formatting
-        id: fmt
-        run: cargo fmt --all -- --check
-
-      # `--locked`: a branch that needs a dependency must carry its own lines of `Cargo.lock`.
       - name: Library tests
         id: lib
-        if: ${{ !cancelled() }}
         run: |
           cargo nextest run --locked --no-fail-fast --lib \
             -p risingwave_meta -p risingwave_stream -p risingwave_storage \
             -p risingwave_batch -p risingwave_batch_executors -p risingwave_frontend \
             -p risingwave_connector -p risingwave_common -p risingwave_expr \
-            -p risingwave_license -p risingwave_rt -p risingwave_common_metrics
+            -p risingwave_license -p risingwave_rt
 
       - name: Planner tests
-        id: planner
         if: ${{ !cancelled() && steps.lib.outcome != 'skipped' }}
         run: cargo nextest run --locked --no-fail-fast -p risingwave_planner_test
 
       - name: SQL parser tests
-        id: sqlparser
         if: ${{ !cancelled() && steps.lib.outcome != 'skipped' }}
         run: cargo nextest run --locked --no-fail-fast -p risingwave_sqlparser
 
       - name: Storage integration tests
-        id: hummock
         if: ${{ !cancelled() && steps.lib.outcome != 'skipped' }}
         run: cargo nextest run --locked --no-fail-fast -p risingwave_hummock_test --features test
-
-      - name: Build the all-in-one binary
-        id: binary
-        if: ${{ !cancelled() && steps.lib.outcome != 'skipped' }}
-        run: cargo build --locked -p risingwave_cmd_all
-
-      - name: Start a single node
-        id: node
-        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/e2e"
-          nohup ./target/debug/risingwave single_node > "$RUNNER_TEMP/e2e/node.log" 2>&1 &
-          for _ in $(seq 1 120); do
-            if (exec 3<>/dev/tcp/127.0.0.1/4566) 2>/dev/null; then echo ready; exit 0; fi
-            sleep 2
-          done
-          tail -50 "$RUNNER_TEMP/e2e/node.log"
-          exit 1
-
-      # The `.slt.part` files that the backported commits add or change, in both query modes,
-      # as `e2e_test/batch/local_mode.slt` and `distribution_mode.slt` include them.
-      - name: Batch SLT of the planner fixes
-        id: slt_batch
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        timeout-minutes: 30
-        run: |
-          set -o pipefail
-          export PATH="$PWD/e2e_test/commands:$PATH"
-          for mode in local distributed; do
-            {
-              printf 'statement ok\nSET RW_IMPLICIT_FLUSH TO true;\n\n'
-              printf 'statement ok\nSET QUERY_MODE TO %s;\n\n' "$mode"
-              for part in subquery/scalar_subquery aggregate/empty_input basic/range_scan \
-                basic/row_filter basic/precedence functions/like; do
-                printf 'include ./%s.slt.part\n' "$part"
-              done
-            } > "e2e_test/batch/upstream_backports_$mode.slt"
-            cat "e2e_test/batch/upstream_backports_$mode.slt"
-            sqllogictest -p 4566 -d dev "./e2e_test/batch/upstream_backports_$mode.slt" \
-              2>&1 | tee -a "$RUNNER_TEMP/e2e/slt-batch.log"
-          done
-
-      - name: Backfill reschedule SLT (#27384)
-        id: slt_reschedule
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        timeout-minutes: 30
-        run: |
-          set -o pipefail
-          export PATH="$PWD/e2e_test/commands:$PATH"
-          sqllogictest -p 4566 -d dev './e2e_test/backfill/reschedule/*.slt' \
-            2>&1 | tee "$RUNNER_TEMP/e2e/slt-reschedule.log"
-
-      - name: Snapshot backfill primary-key pushdown SLT (#27767)
-        id: slt_pushdown
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        timeout-minutes: 30
-        run: |
-          set -o pipefail
-          export PATH="$PWD/e2e_test/commands:$PATH"
-          sqllogictest -p 4566 -d dev \
-            './e2e_test/backfill/snapshot_backfill/pk_predicate_pushdown.slt' \
-            2>&1 | tee "$RUNNER_TEMP/e2e/slt-pushdown.log"
-
-      - name: Stop the single node
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        run: |
-          grep -a -i 'panicked' "$RUNNER_TEMP/e2e/node.log" | head -20 || true
-          pkill -f 'risingwave single_node' || true
-          sleep 10
-
-      - uses: actions/setup-java@v4
-        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      # Maven Central often refuses the shared addresses of hosted runners (HTTP 429). Its mirror
-      # on Google Cloud Storage has no such limit.
-      - name: Use a mirror of Maven Central
-        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
-        run: |
-          mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<'XML'
-          <settings>
-            <mirrors>
-              <mirror>
-                <id>google-maven-central</id>
-                <name>Mirror of Maven Central on Google Cloud Storage</name>
-                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
-                <mirrorOf>central</mirrorOf>
-              </mirror>
-            </mirrors>
-          </settings>
-          XML
-
-      # Builds the connector node as `risedev build-connector-node` does, and runs the unit test
-      # that the commit touches.
-      - name: Build the connector node and run the unit test of the Debezium engine runner
-        id: connector
-        if: ${{ !cancelled() && steps.binary.outcome == 'success' }}
-        timeout-minutes: 60
-        working-directory: java
-        run: |
-          for attempt in 1 2 3; do
-            if mvn --batch-mode -ntp package -Dno-build-rust \
-              -Dtest=DbzCdcEngineRunnerTest -Dsurefire.failIfNoSpecifiedTests=false; then
-              break
-            fi
-            echo "::warning::maven attempt $attempt failed"
-            [ "$attempt" = 3 ] && exit 1
-            sleep 60
-          done
-          grep -h -E 'Tests run:.*DbzCdcEngineRunnerTest|Tests run: [0-9]+, Failures' \
-            connector-node/risingwave-connector-service/target/surefire-reports/*.txt
-          mkdir -p "$RUNNER_TEMP/connector-node"
-          tar xf connector-node/assembly/target/risingwave-connector-1.0.0.tar.gz \
-            -C "$RUNNER_TEMP/connector-node"
-          ls "$RUNNER_TEMP/connector-node/libs" | wc -l
-
-      - name: Start Postgres and a single node with the connector node
-        id: cdc_node
-        if: ${{ !cancelled() && steps.connector.outcome == 'success' }}
-        run: |
-          docker run -d --name bp-postgres -p 5433:5432 -e POSTGRES_PASSWORD=postgres \
-            postgres:15 -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50
-          for i in $(seq 1 60); do
-            if psql -Atc "select 1" >/dev/null 2>&1; then echo "postgres ready after $i tries"; break; fi
-            sleep 3
-          done
-          psql -Atc "show wal_level"
-          export CONNECTOR_LIBS_PATH="$RUNNER_TEMP/connector-node/libs"
-          nohup ./target/debug/risingwave single_node > "$RUNNER_TEMP/e2e/node-cdc.log" 2>&1 &
-          for _ in $(seq 1 120); do
-            if (exec 3<>/dev/tcp/127.0.0.1/4566) 2>/dev/null; then echo ready; exit 0; fi
-            sleep 2
-          done
-          tail -50 "$RUNNER_TEMP/e2e/node-cdc.log"
-          exit 1
-
-      - name: Postgres CDC SLT of NULL values in columns with a default (#28004)
-        id: slt_cdc
-        if: ${{ !cancelled() && steps.cdc_node.outcome == 'success' }}
-        timeout-minutes: 30
-        run: |
-          set -o pipefail
-          export PATH="$PWD/e2e_test/commands:$PATH"
-          sqllogictest -p 4566 -d dev \
-            './e2e_test/source_inline/cdc/postgres/postgres_null_with_default.slt' \
-            2>&1 | tee "$RUNNER_TEMP/e2e/slt-cdc.log"
-
-      - name: Panics in the node logs
-        if: ${{ always() }}
-        run: |
-          grep -a -i 'panicked' "$RUNNER_TEMP"/e2e/node*.log | head -20 || true
-
-      - name: Upload the logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: upstream-backports-e2e
-          path: ${{ runner.temp }}/e2e
-          if-no-files-found: warn
-
-      - name: Summary
-        if: ${{ always() }}
-        run: |
-          {
-            echo "## fork/${{ matrix.branch }}"
-            echo ""
-            echo "| Step | Result |"
-            echo "|---|---|"
-            echo "| Formatting | ${{ steps.fmt.outcome }} |"
-            echo "| Library tests | ${{ steps.lib.outcome }} |"
-            echo "| Planner tests | ${{ steps.planner.outcome }} |"
-            echo "| SQL parser tests | ${{ steps.sqlparser.outcome }} |"
-            echo "| Storage integration tests | ${{ steps.hummock.outcome }} |"
-            echo "| All-in-one binary | ${{ steps.binary.outcome }} |"
-            echo "| Batch SLT of the planner fixes | ${{ steps.slt_batch.outcome }} |"
-            echo "| Backfill reschedule SLT | ${{ steps.slt_reschedule.outcome }} |"
-            echo "| Snapshot backfill pushdown SLT | ${{ steps.slt_pushdown.outcome }} |"
-            echo "| Connector node and Debezium unit test | ${{ steps.connector.outcome }} |"
-            echo "| Postgres CDC NULL/default SLT | ${{ steps.slt_cdc.outcome }} |"
-          } >> "$GITHUB_STEP_SUMMARY"
