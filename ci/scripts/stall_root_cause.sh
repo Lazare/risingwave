@@ -36,6 +36,12 @@ SNAPSHOT_BACKFILL=${SNAPSHOT_BACKFILL:-true}
 EXTRA_CONFIG=${EXTRA_CONFIG:-}
 # A binary to run instead of the one of the image (same container, same libraries).
 BIN_OVERRIDE=${BIN_OVERRIDE:-}
+# `[streaming] snapshot_backfill_finish_max_lagged_barriers`: a job created with snapshot backfill
+# is merged into the database graph once it has at most this number of uncollected barriers.
+MAX_LAGGED=${MAX_LAGGED:-}
+[ -n "$MAX_LAGGED" ] && EXTRA_CONFIG="$EXTRA_CONFIG
+[streaming]
+snapshot_backfill_finish_max_lagged_barriers = $MAX_LAGGED"
 
 mkdir -p "$OUT/heap" "$OUT/dumps" "$OUT/cfg"
 chmod -R 777 "$OUT"
@@ -268,7 +274,7 @@ docker logs rw > "$OUT/node.log" 2>&1 || true
 # --- summary -------------------------------------------------------------------------------------
 {
   echo "barrier stall warnings in the node log: $(grep -c 'barrier not collected' "$OUT/node.log" 2> /dev/null)"
-  echo "variant: bin_override=${BIN_OVERRIDE:-none} max_creating=$MAX_CREATING burst_passes=$BURST_PASSES selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
+  echo "variant: bin_override=${BIN_OVERRIDE:-none} max_lagged=${MAX_LAGGED:-default} max_creating=$MAX_CREATING burst_passes=$BURST_PASSES selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
   cat "$OUT/timeline.log"
   awk '$2 != "NA" {if ($2 + 0 > m) {m = $2 + 0; t = $1} if ($3 + 0 > r) {r = $3 + 0; rt = $1}} $2 == "NA" {na++}
     END {printf "max_commit_lag_s=%.1f at %s; max_rss_mb=%d at %s; probe_failures=%d\n", m, t, r, rt, na}' "$OUT/lag.log"
