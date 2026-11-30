@@ -421,13 +421,7 @@ pub mod default {
         }
 
         pub fn snapshot_backfill_finish_max_lagged_barriers() -> usize {
-            // Fork default, upstream uses 100. Since the delayed runtime edges of upstream
-            // #26776, the database graph waits at the hand-off barrier until the job has replayed
-            // all its lagged barriers, so this limit bounds that stall: with 1 s barriers, 100
-            // stalls the upstream for up to ~16 s (minutes with a heavy job), 5 for under 1 s.
-            // Completed non-checkpoint barriers are not counted, so values below the checkpoint
-            // frequency still let a job hand off.
-            5
+            100
         }
 
         pub fn snapshot_backfill_barrier_amplification_factor() -> usize {
