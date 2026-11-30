@@ -3,12 +3,13 @@
 # - build head: `work/snapshot-backfill-handoff-default` (hand-off limit 5 by default, test script),
 #   plus the unit test that compares `src/config/example.toml` and `docs.md` with the defaults.
 # - build before: de61ff85ef, the backport without c5a3f514ba.
-# - scenario: `scripts/snapshot_backfill/recovered_caught_up_job.sh` (kill -9 while the job is in the
-#   `Upstream` phase with an idle upstream). Expected to pass on head and to fail on before.
+# - scenario: `scripts/snapshot_backfill/recovered_caught_up_job.sh` (kill -9 while the job is caught up
+#   in the log store phase). Expected to pass on head and to fail on before. Reuses the binaries.
 name: Handoff Default Check
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -16,6 +17,8 @@ on:
       - 'proto/handoff-default-ci'
 
 env:
+  # Binaries built by the first run of this branch (the script is not part of them).
+  BIN_RUN_ID: '46419773894'
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '3'
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -24,89 +27,17 @@ env:
   SHA_before: de61ff85ef
 
 jobs:
-  build:
-    name: build ${{ matrix.variant }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [head, before]
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - name: Check out the code of the variant
-        run: |
-          sha=$(printenv "SHA_${{ matrix.variant }}")
-          git checkout --detach "$sha"
-          git log --oneline -3
-      - name: Free disk space and add swap
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift
-          sudo docker image prune --all --force || true
-          sudo fallocate -l 16G /swapfile-build
-          sudo chmod 600 /swapfile-build
-          sudo mkswap /swapfile-build
-          sudo swapon /swapfile-build
-          df -h /
-          free -h
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get -y install --no-install-recommends \
-            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
-            curl git unzip postgresql-client zstd \
-            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
-      - name: Install Rust toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- --no-modify-path --default-toolchain none -y
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install --profile minimal
-          rustup show
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-amd64-
-      - name: Build the all-in-one binary
-        run: |
-          cargo build --locked -p risingwave_cmd_all
-          zstd -T0 -3 target/debug/risingwave -o risingwave.zst
-          ls -l target/debug/risingwave risingwave.zst
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bin-${{ matrix.variant }}
-          path: risingwave.zst
-          retention-days: 3
-      - name: Example configuration and docs up to date
-        if: ${{ matrix.variant == 'head' }}
-        run: |
-          rm -f target/debug/risingwave
-          cargo test --locked -p risingwave_common --lib -- config::tests
-
   scenario:
     name: ${{ matrix.name }}
-    needs: build
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: recovered-caught-up-head, bin: head, expect: pass, delay: 3 }
-          - { name: recovered-caught-up-head-delay12, bin: head, expect: pass, delay: 12 }
-          - { name: recovered-caught-up-before, bin: before, expect: fail, delay: 3 }
+          - { name: recovered-caught-up-head, bin: head, expect: pass }
+          - { name: recovered-caught-up-head-2, bin: head, expect: pass }
+          - { name: recovered-caught-up-before, bin: before, expect: fail }
     steps:
       - uses: actions/checkout@v5
       - name: Install the PostgreSQL client
@@ -117,11 +48,13 @@ jobs:
         with:
           name: bin-${{ matrix.bin }}
           path: bin
+          run-id: ${{ env.BIN_RUN_ID }}
+          github-token: ${{ github.token }}
       - name: Run the scenario (expected to ${{ matrix.expect }})
         run: |
           zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
           set +e
-          KILL_DELAY_S=${{ matrix.delay }} bash scripts/snapshot_backfill/recovered_caught_up_job.sh \
+          bash scripts/snapshot_backfill/recovered_caught_up_job.sh \
             "$PWD/bin/risingwave" out
           rc=$?
           echo "scenario exit code: $rc (expected to ${{ matrix.expect }})"

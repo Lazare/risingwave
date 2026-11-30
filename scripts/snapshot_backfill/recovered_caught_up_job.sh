@@ -7,11 +7,21 @@
 # its backfill actors to report that they are done. The snapshot backfill executor must then report
 # it on its first barrier, otherwise the job is never created.
 #
-# How the path is forced: the upstream table is idle, so the job commits the same epochs as the
-# database. Once the job is handed off to its upstream (progress `Upstream`), it stays in that phase
-# until the next periodic checkpoint, and no epoch is committed in between: with 1 s barriers and
-# checkpoint_frequency = 30, the window lasts about 30 s. The node is killed with kill -9 a few
-# seconds into that window and restarted.
+# How the path is forced: the upstream table is idle, and the job only commits checkpoint epochs of
+# the database once it replays its change log, so the job and the database can only have the same
+# committed epoch when a periodic checkpoint of the database falls during the snapshot and the job
+# is not handed off right after replaying it. Two knobs make this happen:
+# - a backfill rate limit makes the snapshot last longer than a checkpoint interval (20 s: 1 s
+#   barriers, checkpoint_frequency = 20);
+# - `snapshot_backfill_finish_max_lagged_barriers = 0`: normally the job forces a checkpoint that
+#   hands it off as soon as it collects a barrier with at most that many pending barriers; a
+#   collected barrier counts itself, so with 0 the job is only handed off by the next periodic
+#   checkpoint and stays caught up in the log store phase until then.
+# The node is killed with kill -9 as soon as the progress shows the log store phase and every state
+# table, the job's included, has the same committed epoch (`rw_hummock_snapshot`), which is the
+# condition the meta node checks at recovery, then restarted. If the snapshot ends right before a
+# checkpoint, the job is handed off before this state is seen: the job is dropped and created again
+# (at most 3 attempts).
 #
 # Checks: (i) the restarted node took the path (log line above), (ii) the job is created within
 # MAX_CREATION_S seconds after the restart, (iii) the materialized view equals the same query run in
@@ -23,10 +33,11 @@ set -uo pipefail
 
 BIN=$1
 OUT=$2
-ROWS=${ROWS:-200000}
-KILL_DELAY_S=${KILL_DELAY_S:-3}
+ROWS=${ROWS:-20000}
+RATE_LIMIT=${RATE_LIMIT:-250}
 MAX_CREATION_S=${MAX_CREATION_S:-180}
 mkdir -p "$OUT"
+printf '[streaming]\nsnapshot_backfill_finish_max_lagged_barriers = 0\n' > "$OUT/rw.toml"
 
 NODE=
 cleanup() { [ -n "$NODE" ] && kill -9 "$NODE" 2>/dev/null; true; }
@@ -36,7 +47,7 @@ PSQL=(psql -h localhost -p 4566 -d dev -U root -v ON_ERROR_STOP=1 -X -q)
 log() { echo "$(date +%s) $*" | tee -a "$OUT/events.log"; }
 start_node() {
   # <log name>
-  "$BIN" single-node --store-directory "$OUT/store" > "$OUT/$1.log" 2>&1 &
+  "$BIN" single-node --store-directory "$OUT/store" --config-path "$OUT/rw.toml" > "$OUT/$1.log" 2>&1 &
   NODE=$!
   for _ in $(seq 1 180); do
     "${PSQL[@]}" -c 'select 1' > /dev/null 2>&1 && return 0
@@ -56,38 +67,43 @@ created() {
 start_node node1 || exit 1
 "${PSQL[@]}" <<EOF || exit 1
 alter system set barrier_interval_ms = 1000;
-alter system set checkpoint_frequency = 30;
+alter system set checkpoint_frequency = 20;
 create table t1 (id int primary key, k int, v int);
 insert into t1 select g, g % 100, g % 7 from generate_series(1, $ROWS) g;
 flush;
 EOF
+TABLES_BEFORE=$("${PSQL[@]}" -t -A -c "select count(*) from rw_catalog.rw_hummock_snapshot")
 
 MV1="select k, count(*) c, sum(v) s from t1 group by k"
-log "create mv1"
-"${PSQL[@]}" -c "set streaming_use_snapshot_backfill = true; set background_ddl = true; create materialized view mv1 as $MV1;" \
-  >> "$OUT/ddl.log" 2>&1 || { log "create failed"; exit 1; }
-
-# Wait for the hand-off. No statement that injects a barrier (FLUSH, DDL) may run from now on,
-# otherwise it forces a checkpoint and ends the window early.
+SET="set streaming_parallelism = 2; set streaming_use_snapshot_backfill = true; set background_ddl = true; set backfill_rate_limit = $RATE_LIMIT;"
 EXERCISED=no
-END_WAIT=$(( $(date +%s) + 300 ))
-while [ "$(date +%s)" -lt "$END_WAIT" ]; do
-  P=$(progress)
-  echo "$(date +%s) $P" >> "$OUT/progress.log"
-  if echo "$P" | grep -q 'Upstream'; then
-    log "phase reached: $P"
-    sleep "$KILL_DELAY_S"
+for ATTEMPT in 1 2 3; do
+  log "attempt $ATTEMPT: create mv1"
+  "${PSQL[@]}" -c "$SET create materialized view mv1 as $MV1;" >> "$OUT/ddl.log" 2>&1 \
+    || { log "create failed"; exit 1; }
+  # Wait until the job is caught up in the log store phase. No statement that injects a barrier
+  # (FLUSH, DDL) may run meanwhile, otherwise it forces a checkpoint that hands the job off.
+  END_WAIT=$(( $(date +%s) + 600 ))
+  while [ "$(date +%s)" -lt "$END_WAIT" ]; do
     P=$(progress)
-    log "progress at kill: $P"
-    echo "$P" | grep -q 'Upstream' && EXERCISED=yes
-    break
-  fi
-  if created; then
-    log "mv1 created before the hand-off was seen"
-    break
-  fi
-  sleep 0.5
+    # distinct committed epochs, state tables
+    E=$("${PSQL[@]}" -t -A -F' ' -c "select count(distinct committed_epoch), count(*) from rw_catalog.rw_hummock_snapshot" 2>/dev/null)
+    echo "$(date +%s) $P| epochs, tables: $E" >> "$OUT/progress.log"
+    if echo "$P" | grep -q 'LogStore' && [ "${E%% *}" = 1 ] && [ "${E##* }" -gt "$TABLES_BEFORE" ]; then
+      log "caught up in the log store phase: $P, distinct committed epochs and state tables: $E"
+      EXERCISED=yes
+      break
+    fi
+    if created; then
+      log "mv1 created before it was seen caught up in the log store phase"
+      break
+    fi
+    sleep 0.5
+  done
+  [ "$EXERCISED" = yes ] && break
+  "${PSQL[@]}" -c "drop materialized view if exists mv1;" >> "$OUT/ddl.log" 2>&1
 done
+[ "$EXERCISED" = yes ] || { log "the job was never seen caught up in the log store phase"; exit 1; }
 
 log "kill -9 the node"
 kill -9 "$NODE"
@@ -119,7 +135,7 @@ if [ "$CREATED" = yes ]; then
 fi
 
 {
-  echo "rows=$ROWS kill_delay_s=$KILL_DELAY_S killed_in_upstream_phase=$EXERCISED"
+  echo "rows=$ROWS rate_limit=$RATE_LIMIT attempts=$ATTEMPT killed_caught_up_in_log_store=$EXERCISED"
   echo "path_taken=$PATH_TAKEN created=$CREATED creation_after_restart_s=$CREATION_S mv1_vs_batch_diff=$DIFF"
   echo "recovery_lines=$(grep -h -o -E 'recovered creating snapshot backfill job [0-9]+( catch up with upstream already)?' "$OUT/node2.log" | sort | uniq -c | tr '\n' ';')"
 } | tee "$OUT/summary.txt"
