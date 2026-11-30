@@ -34,6 +34,8 @@ MAX_MINUTES=${MAX_MINUTES:-60}
 STALL_S=${STALL_S:-60}
 SNAPSHOT_BACKFILL=${SNAPSHOT_BACKFILL:-true}
 EXTRA_CONFIG=${EXTRA_CONFIG:-}
+# A binary to run instead of the one of the image (same container, same libraries).
+BIN_OVERRIDE=${BIN_OVERRIDE:-}
 
 mkdir -p "$OUT/heap" "$OUT/dumps" "$OUT/cfg"
 chmod -R 777 "$OUT"
@@ -48,8 +50,10 @@ $EXTRA_CONFIG
 EOF
 
 docker rm -f rw > /dev/null 2>&1 || true
+BIN_MOUNT=()
+[ -n "$BIN_OVERRIDE" ] && BIN_MOUNT=(-v "$(realpath "$BIN_OVERRIDE"):/risingwave/bin/risingwave:ro")
 docker run -d --name rw --network host \
-  -v "$OUT:/out" \
+  -v "$OUT:/out" "${BIN_MOUNT[@]}" \
   -e MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
   -e _RJEM_MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
   "$IMAGE" single_node --config-path /out/cfg/rw.toml --store-directory /data \
@@ -260,9 +264,11 @@ sleep 30
 dump after
 "${RW[@]}" -c "select name, total_key_count, (total_key_size + total_value_size) / 1048576 as mb from rw_catalog.rw_table_stats s join rw_catalog.rw_relations r on r.id = s.id order by 3 desc limit 40;" > "$OUT/table_stats.txt" 2>&1 || true
 
+docker logs rw > "$OUT/node.log" 2>&1 || true
 # --- summary -------------------------------------------------------------------------------------
 {
-  echo "variant: max_creating=$MAX_CREATING burst_passes=$BURST_PASSES selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
+  echo "barrier stall warnings in the node log: $(grep -c 'barrier not collected' "$OUT/node.log" 2> /dev/null)"
+  echo "variant: bin_override=${BIN_OVERRIDE:-none} max_creating=$MAX_CREATING burst_passes=$BURST_PASSES selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
   cat "$OUT/timeline.log"
   awk '$2 != "NA" {if ($2 + 0 > m) {m = $2 + 0; t = $1} if ($3 + 0 > r) {r = $3 + 0; rt = $1}} $2 == "NA" {na++}
     END {printf "max_commit_lag_s=%.1f at %s; max_rss_mb=%d at %s; probe_failures=%d\n", m, t, r, rt, na}' "$OUT/lag.log"

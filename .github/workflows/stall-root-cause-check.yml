@@ -5,6 +5,7 @@ name: Stall Root Cause Check
 
 permissions:
   contents: read
+  actions: read
 
 on:
   push:
@@ -15,8 +16,167 @@ env:
   IMAGE_TAG: integration-v3.1.2-plan-reduction-rc10
 
 jobs:
+  # Debug build of this branch (the deployed revision plus the barrier stall warning).
+  build-watchdog:
+    name: build (stall warning)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip zstd \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked -p risingwave_cmd_all
+          zstd -T0 -3 target/debug/risingwave -o risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-watchdog
+          path: risingwave.zst
+          retention-days: 3
+
+  # The same scenario, smaller, with debug binaries: this branch, and the binaries built by the
+  # check of the backport of the delayed snapshot backfill edges (another scratch branch).
+  repro-debug:
+    name: debug ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: drain-fixes-no-selective, artifact: bin-before, run_id: '46393175627', env_line: 'SELECTIVE=off' }
+          - { name: delayed-edges-no-selective, artifact: bin-after, run_id: '46393175627', env_line: 'SELECTIVE=off' }
+          - { name: delayed-edges-selective, artifact: bin-integration, run_id: '46393175627', env_line: '' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: bin
+          run-id: ${{ matrix.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends postgresql-client zstd
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE_TAG"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+      - name: Run the scenario
+        run: |
+          env BIN_OVERRIDE=bin/risingwave ROWS_A=30000 FANOUT=4 BURST_ROWS=30000 MAX_MINUTES=75 \
+            ${{ matrix.env_line }} bash ci/scripts/stall_root_cause.sh "$IMAGE" out
+          grep -m 3 -A 12 'barrier not collected' out/node.log | cut -c1-1500 || true
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out
+          rm -f out/heap/*.heap
+          {
+            echo "## debug ${{ matrix.name }}"; echo '```'
+            cat out/summary.txt 2> /dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: stall-debug-${{ matrix.name }}
+          path: out/
+
+  repro-watchdog:
+    name: debug ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    needs: build-watchdog
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: stall-warning, artifact: bin-watchdog, run_id: '', env_line: '' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: bin
+          run-id: ${{ matrix.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends postgresql-client zstd
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE_TAG"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+      - name: Run the scenario
+        run: |
+          env BIN_OVERRIDE=bin/risingwave ROWS_A=30000 FANOUT=4 BURST_ROWS=30000 MAX_MINUTES=75 \
+            ${{ matrix.env_line }} bash ci/scripts/stall_root_cause.sh "$IMAGE" out
+          grep -m 3 -A 12 'barrier not collected' out/node.log | cut -c1-1500 || true
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out
+          rm -f out/heap/*.heap
+          {
+            echo "## debug ${{ matrix.name }}"; echo '```'
+            cat out/summary.txt 2> /dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: stall-debug-${{ matrix.name }}
+          path: out/
+
+  # The scenario with the published image. Only when the commit message asks for it, so that a
+  # push that changes something else does not run it again.
   repro:
     name: ${{ matrix.name }}
+    if: ${{ contains(github.event.head_commit.message, '[repro]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
