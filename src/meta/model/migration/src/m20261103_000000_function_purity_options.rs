@@ -1,5 +1,7 @@
 use sea_orm_migration::prelude::{Table as MigrationTable, *};
 
+use crate::fork_udf_volatility_compat;
+
 #[derive(DeriveMigrationName)]
 pub struct Migration;
 
@@ -13,7 +15,20 @@ impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         assert!(manager.has_table(Function::Table.to_string()).await?);
 
+        // Fork: translate what the builds that stored `UdfVolatility` have persisted, see
+        // `fork_udf_volatility_compat`. The stored expressions first: they do not depend on the
+        // new columns.
+        fork_udf_volatility_compat::rewrite_persisted_exprs(manager).await?;
+
         for column in COLUMNS {
+            // Fork: skip a column that is already there, so that the migration can be applied
+            // again after it was interrupted on a backend that does not run it in a transaction.
+            if manager
+                .has_column(Function::Table.to_string(), column.to_string())
+                .await?
+            {
+                continue;
+            }
             manager
                 .alter_table(
                     MigrationTable::alter()
@@ -23,6 +38,9 @@ impl MigrationTrait for Migration {
                 )
                 .await?;
         }
+
+        // Fork: see above.
+        fork_udf_volatility_compat::translate_function_rows(manager).await?;
 
         Ok(())
     }
