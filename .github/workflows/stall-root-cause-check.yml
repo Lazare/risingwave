@@ -35,6 +35,10 @@ jobs:
             env_line: 'BURST_ROWS=0'
           - name: arrangement-backfill
             env_line: 'SNAPSHOT_BACKFILL=false'
+          - name: blackhole-sinks
+            env_line: 'SINK=1'
+          - name: barrier-500ms-checkpoint-20
+            env_line: 'BARRIER_MS=500 CKPT_FREQ=20'
     steps:
       - uses: actions/checkout@v5
         with:
@@ -58,14 +62,16 @@ jobs:
         run: |
           set +e
           ls -la out/heap | head -30
+          # The profile maps addresses to the path of the binary inside the container.
           id=$(docker create "$IMAGE")
-          docker cp "$id:/risingwave/bin/risingwave" /tmp/risingwave
+          sudo mkdir -p /risingwave/bin
+          sudo docker cp "$id:/risingwave/bin/risingwave" /risingwave/bin/risingwave
           docker cp "$id:/usr/local/bin/jeprof" /tmp/jeprof
           docker rm "$id" > /dev/null
           chmod +x /tmp/jeprof
           for f in out/heap/*.heap; do
             [ -e "$f" ] || continue
-            timeout 900 /tmp/jeprof --collapsed /tmp/risingwave "$f" > "$f.collapsed" 2> "$f.err"
+            timeout 900 /tmp/jeprof --collapsed /risingwave/bin/risingwave "$f" > "$f.collapsed" 2> "$f.err"
             python3 ci/scripts/stall_root_cause_heap.py "$f.collapsed" > "$f.top.txt" 2>&1
             echo "== $f"; head -45 "$f.top.txt"
           done

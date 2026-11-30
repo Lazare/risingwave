@@ -23,12 +23,14 @@ SELECTIVE=${SELECTIVE:-on}
 BARRIER_MS=${BARRIER_MS:-2000}
 CKPT_FREQ=${CKPT_FREQ:-15}
 ROWS_A=${ROWS_A:-200000}
-FANOUT=${FANOUT:-6}
-BURST_ROWS=${BURST_ROWS:-100000}
+FANOUT=${FANOUT:-8}
+BURST_ROWS=${BURST_ROWS:-200000}
+BURST_PASSES=${BURST_PASSES:-2}
+MAX_CREATING=${MAX_CREATING:-12}
 BURST_DELAY=${BURST_DELAY:-30}
 JOBSET=${JOBSET:-h1 h2 l1 l2 l3}
 SINK=${SINK:-0}
-MAX_MINUTES=${MAX_MINUTES:-45}
+MAX_MINUTES=${MAX_MINUTES:-60}
 STALL_S=${STALL_S:-60}
 SNAPSHOT_BACKFILL=${SNAPSHOT_BACKFILL:-true}
 EXTRA_CONFIG=${EXTRA_CONFIG:-}
@@ -76,6 +78,7 @@ rss_mb() { sudo awk '/VmRSS/ {printf "%d", $2/1024}' "/proc/$NODE_PID/status" 2>
 "${RW[@]}" <<EOF || exit 2
 alter system set barrier_interval_ms = $BARRIER_MS;
 alter system set checkpoint_frequency = $CKPT_FREQ;
+alter system set max_concurrent_creating_streaming_jobs = $MAX_CREATING;
 create table a (id int primary key, grp int, kind varchar, amount bigint, payload varchar);
 create table b (a_id int primary key, st varchar, r1 varchar, decided_at timestamptz, note varchar);
 create table d (grp int, k int, label varchar, primary key (grp, k));
@@ -111,14 +114,19 @@ echo "compute worker id: ${WORKER:-unknown}" | tee -a "$OUT/timeline.log"
 # --- monitors -----------------------------------------------------------------------------
 heartbeat() {
   while true; do
-    timeout 10 "${RW[@]}" -c "update hb set ts = now() where id = 0;" > /dev/null 2>&1 || true
+    timeout 10 "${RW[@]}" -c "update hb set ts = '$(date -u +%Y-%m-%dT%H:%M:%S.%3N)Z' where id = 0;" > /dev/null 2>&1 || true
     sleep 1
   done
 }
 lag_probe() {
   while true; do
-    lag=$(timeout 20 "${RW[@]}" -c "select round(extract(epoch from (now() - max(ts)))::numeric, 1) from hb;" 2> /dev/null | head -1)
-    echo "$(ts) ${lag:-NA} $(rss_mb)" >> "$OUT/lag.log"
+    # Commit lag of the database graph: age of the last committed barrier (meta metric), and age
+    # of the newest committed heartbeat row as seen by a batch query.
+    committed=$(curl -s -m 5 http://localhost:1250/metrics | awk '/^last_committed_barrier_time/ {print $2; exit}')
+    lag=$(awk -v c="${committed:-0}" -v n="$(date +%s)" 'BEGIN{if (c + 0 > 0) printf "%.0f", n - c; else print "NA"}')
+    seen=$(timeout 20 "${RW[@]}" -c "select round(extract(epoch from max(ts))::numeric, 1) from hb;" 2> /dev/null | head -1)
+    hb_lag=$(awk -v c="${seen:-0}" -v n="$(date +%s.%N)" 'BEGIN{if (c + 0 > 0) printf "%.1f", n - c; else print "NA"}')
+    echo "$(ts) ${lag:-NA} $(rss_mb) $hb_lag" >> "$OUT/lag.log"
     sleep 2
   done
 }
@@ -218,10 +226,12 @@ if [ "$BURST_ROWS" -gt 0 ]; then
   (
     sleep "$BURST_DELAY"
     echo "$(ts) burst start" >> "$OUT/timeline.log"
-    for lo in $(seq 1 25000 "$BURST_ROWS"); do
-      hi=$((lo + 24999)); [ $hi -gt "$BURST_ROWS" ] && hi=$BURST_ROWS
-      timeout 600 "${RW[@]}" -c "update a set amount = amount + 7, payload = repeat(md5((id + 1)::varchar), 3) where id between $lo and $hi; update b set note = md5((a_id + 2)::varchar), decided_at = now() where a_id between $lo and $hi;" > /dev/null 2>&1 \
-        || echo "$(ts) burst statement failed or timed out ($lo)" >> "$OUT/timeline.log"
+    for pass in $(seq 1 "$BURST_PASSES"); do
+      for lo in $(seq 1 25000 "$BURST_ROWS"); do
+        hi=$((lo + 24999)); [ $hi -gt "$BURST_ROWS" ] && hi=$BURST_ROWS
+        timeout 600 "${RW[@]}" -c "update a set amount = amount + 7, payload = repeat(md5((id + $pass)::varchar), 3) where id between $lo and $hi; update b set note = md5((a_id + $pass + 1)::varchar), decided_at = decided_at + interval '1 second' where a_id between $lo and $hi;" > /dev/null 2>&1 \
+          || echo "$(ts) burst statement failed or timed out ($lo)" >> "$OUT/timeline.log"
+      done
     done
     echo "$(ts) burst end" >> "$OUT/timeline.log"
   ) &
@@ -252,7 +262,7 @@ dump after
 
 # --- summary -------------------------------------------------------------------------------------
 {
-  echo "variant: selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
+  echo "variant: max_creating=$MAX_CREATING burst_passes=$BURST_PASSES selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
   cat "$OUT/timeline.log"
   awk '$2 != "NA" {if ($2 + 0 > m) {m = $2 + 0; t = $1} if ($3 + 0 > r) {r = $3 + 0; rt = $1}} $2 == "NA" {na++}
     END {printf "max_commit_lag_s=%.1f at %s; max_rss_mb=%d at %s; probe_failures=%d\n", m, t, r, rt, na}' "$OUT/lag.log"
