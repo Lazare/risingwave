@@ -1,0 +1,11 @@
+# Node configuration of the differential test `lastseen-evict`: hash aggregations flush their
+# dirty groups after every chunk (instead of when they exceed 64 MiB in one epoch), and the memory
+# manager evicts every cache entry older than its last tick (ticks every 10 ms) as if the node
+# were short of memory. A group flushed in the middle of an epoch is then often evicted and read
+# back from the intermediate state table before the barrier.
+[streaming.developer]
+hash_agg_max_dirty_groups_heap_size = 1
+memory_controller_threshold_aggressive = 0.003
+memory_controller_threshold_graceful = 0.002
+memory_controller_threshold_stable = 0.001
+memory_controller_update_interval_ms = 10

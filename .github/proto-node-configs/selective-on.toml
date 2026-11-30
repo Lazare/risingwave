@@ -1,0 +1,3 @@
+# Selective barriers on, default barrier interval (1 s) and checkpoint frequency (1).
+[meta.developer]
+enable_selective_barrier = true
