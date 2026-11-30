@@ -105,7 +105,7 @@ create function @@py_inc(n int) returns int language python immutable as \$\$
 def py_inc(n):
     return n + 1
 \$\$##;
-create function @@sql_plus_one(n int) returns int language sql immutable as 'select \$1 + 1';
+create function @@sql_plus_one(n int) returns int language sql immutable as 'select n + 1';
 EOF
 }
 
