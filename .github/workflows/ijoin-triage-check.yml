@@ -1,0 +1,113 @@
+# Temporary workflow of a scratch branch: is the failure of
+# `e2e_test/streaming/join/interval_join.slt.part:182` (left state row older than the watermark
+# kept after a manual compaction) deterministic, and which merge brings it? Each job builds one
+# commit of the bisect and runs `ci/scripts/ijoin_triage.sh` (from this branch) on it.
+name: Interval Join Triage Check
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'proto/ijoin-triage-ci'
+
+jobs:
+  triage:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pre-assembly of rc11 (failed once in the full validation).
+          - { name: rc11pre-selbar-on, commit: c052c3d9ea, profile: selbar-on, runs: 6 }
+          - { name: rc11pre-selbar-off, commit: c052c3d9ea, profile: selbar, runs: 6 }
+          - { name: rc11pre-selbar-on-prefix, commit: c052c3d9ea, profile: selbar-on, runs: 1, mode: prefix }
+          # Last good (rc10).
+          - { name: rc10-selbar-on, commit: 21c52ae72e, profile: selbar-on, runs: 6 }
+          # rc10 plus the integration merges (sum, locality buffer, sink group, hash agg spill),
+          # without the backport of upstream #26776.
+          - { name: mid-integration-selbar-on, commit: 9ed1c1c9db, profile: selbar-on, runs: 6 }
+          # Plus the key self-join and batch memory merges, still without #26776.
+          - { name: mid-batchmem-selbar-on, commit: 4c3376604d, profile: selbar-on, runs: 6 }
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install --no-install-recommends \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip tmux psmisc postgresql-client \
+            libssl-dev libsasl2-dev libblas-dev liblapack-dev libomp-dev
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Install risedev tools
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+      - name: Check out the commit under test, keep the triage script and profiles
+        run: |
+          cp ci/scripts/ijoin_triage.sh "$RUNNER_TEMP/"
+          cp -r scripts/selective_barriers "$RUNNER_TEMP/selective_barriers"
+          git checkout --force --detach "${{ matrix.commit }}"
+          git log --oneline -1
+          rm -rf scripts/selective_barriers
+          cp -r "$RUNNER_TEMP/selective_barriers" scripts/selective_barriers
+          cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
+          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\n' > risedev-components.user.env
+      - name: Build
+        run: |
+          start=$(date +%s)
+          ./risedev b
+          echo "build seconds: $(( $(date +%s) - start ))"
+      - name: Run the test file
+        run: |
+          start=$(date +%s)
+          bash "$RUNNER_TEMP/ijoin_triage.sh" "${{ matrix.profile }}" "${{ matrix.runs }}" out "${{ matrix.mode || 'single' }}"
+          echo "test seconds: $(( $(date +%s) - start ))"
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          { echo "## ${{ matrix.name }}"; echo '```'; cat out/summary.txt 2>/dev/null; cat out/run-*/diagnose.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ./risedev k >/dev/null 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: ijoin-${{ matrix.name }}
+          path: out/
+          retention-days: 7
