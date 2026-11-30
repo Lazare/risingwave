@@ -175,7 +175,7 @@ impl LagWarner {
         state.last = lag;
         let not_decreasing_for = state.trend.not_decreasing_for(now);
         if state.trend.observe(lag.barriers, now, threshold) {
-            let line = (state.warnings > 0).then(|| LagWarning::DecreasingAgain {
+            let line = (state.warnings > 0).then_some(LagWarning::DecreasingAgain {
                 warnings: state.warnings,
                 not_decreasing_for,
                 lag,
