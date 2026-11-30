@@ -4,7 +4,7 @@
 # purity options (`is_immutable`, `unsafe_skip_materializing_exprs`).
 #
 # With the old binary: creates functions of every language and kind with every declared
-# volatility, tables, materialized views, an index and a generated column that call them, and
+# volatility, tables, materialized views and a generated column that call them, and
 # saves the plan of every materialized view. Then restarts on the same data with the new binary
 # and checks the function catalog, the calls persisted in the stream plans, that every job still
 # runs, and that the same definitions get the same plans as before, with the migrated functions
@@ -26,9 +26,10 @@ mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 STORE="$OUT/store"
 rm -rf "$STORE"
-# Embedded Python functions are off by default.
+# Embedded Python functions are off by default. A debug build compiles the WASM module of every
+# actor slowly enough at a restart to starve the heartbeats of the compute node: give it time.
 CONFIG="$OUT/config.toml"
-printf '[udf]\nenable_embedded_python_udf = true\n' >"$CONFIG"
+printf '[udf]\nenable_embedded_python_udf = true\n\n[meta]\nmax_heartbeat_interval_secs = 900\n' >"$CONFIG"
 WASM="fs://e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm"
 [[ -f "${WASM#fs://}" ]] || { echo "FAILED: ${WASM#fs://} is missing"; exit 1; }
 
@@ -46,19 +47,20 @@ start_node() {
   if [[ "$BACKEND" == postgres ]]; then
     RW_BACKEND=postgres RW_SQL_ENDPOINT="$META_PG_ENDPOINT" RW_SQL_USERNAME="$META_PG_USER" \
       RW_SQL_PASSWORD="$META_PG_PASSWORD" RW_SQL_DATABASE="$META_PG_DATABASE" \
-      "$bin" single-node --config-path "$CONFIG" --store-directory "$STORE" >"$log" 2>&1 &
+      "$bin" single-node --config-path "$CONFIG" --store-directory "$STORE" --parallelism 2 >"$log" 2>&1 &
   else
-    "$bin" single-node --config-path "$CONFIG" --store-directory "$STORE" >"$log" 2>&1 &
+    "$bin" single-node --config-path "$CONFIG" --store-directory "$STORE" --parallelism 2 >"$log" 2>&1 &
   fi
   NODE=$!
-  # The cluster recovers its streaming jobs after a restart and refuses DML until then.
-  until [[ "$status" == "RUNNING" ]]; do
+  # The cluster recovers its streaming jobs after a restart and refuses DML until then: the
+  # database is ready when FLUSH succeeds.
+  until [[ "$status" == "RUNNING" ]] && "${PSQL[@]}" -c "flush" >/dev/null 2>&1; do
     if ! kill -0 "$NODE" 2>/dev/null; then
       echo "FAILED: the node exited, see $log"
       tail -40 "$log" | cut -c1-400
       return 1
     fi
-    if ((waited >= 300)); then
+    if ((waited >= 900)); then
       echo "FAILED: the node is not running after ${waited}s (status: ${status:-unreachable})"
       tail -40 "$log" | cut -c1-400
       return 1
@@ -120,7 +122,7 @@ mv_js|select id, js_double(a) as d from t where js_double(b) > 10
 mv_js_series|select id, js_series(b % 3) as x from t
 mv_py|select id, py_inc(a) as p from t
 mv_sql|select id, sql_plus_one(a) as s from t where sql_plus_one(b) > 4
-mv_agg|select gcd(a, b) as g, count(*) as n from t group by gcd(a, b)"
+mv_agg|select g, count(*) as n from (select gcd(a, b) as g from t) s group by g"
 
 mv_names() { cut -d'|' -f1 <<<"$MVS"; }
 mv_query() { grep "^$1|" <<<"$MVS" | cut -d'|' -f2-; }
@@ -139,11 +141,16 @@ save_plans() {
 # A materialized view must hold what a batch query computes now.
 check_mvs() {
   local label=$1 name
-  "${PSQL[@]}" -c "flush" >/dev/null
+  if ! kill -0 "$NODE" 2>/dev/null; then
+    fail "$label: the node exited"
+    exit 1
+  fi
+  "${PSQL[@]}" -c "flush" >/dev/null || fail "$label: flush"
   for name in $(mv_names); do
-    "${PSQL[@]}" -At -c "select * from $name order by 1, 2" >"$OUT/mv.txt" 2>&1
-    "${PSQL[@]}" -At -c "select * from ($(mv_query "$name")) q order by 1, 2" >"$OUT/batch.txt" 2>&1
-    if [[ -s "$OUT/mv.txt" ]] && cmp -s "$OUT/mv.txt" "$OUT/batch.txt"; then
+    local ok=1
+    "${PSQL[@]}" -At -c "select * from $name order by 1, 2" >"$OUT/mv.txt" 2>&1 || ok=0
+    "${PSQL[@]}" -At -c "select * from ($(mv_query "$name")) q order by 1, 2" >"$OUT/batch.txt" 2>&1 || ok=0
+    if ((ok)) && [[ -s "$OUT/mv.txt" ]] && cmp -s "$OUT/mv.txt" "$OUT/batch.txt"; then
       echo "ok   $label: $name ($(wc -l <"$OUT/mv.txt") rows)"
     else
       fail "$label: $name differs from the batch query"
@@ -209,17 +216,15 @@ create table tg_feed (id int primary key, a int, b int);
 insert into tg_feed values (10, 21, 14);
 flush;
 EOF
-# A generated column and an index: their expressions are stored in the catalog. The checks of
-# an object that the old binary refuses are skipped.
+# A generated column: its expression is stored in the catalog of the table. Its checks are
+# skipped if the old binary refuses it. (An index on a call of a user-defined function is not
+# supported, by the old binary or the new one.)
 HAVE_TG=1
 "${PSQL[@]}" >>"$OUT/setup.log" 2>&1 <<EOF || { HAVE_TG=0; echo "skipped: the old binary refuses the generated column: $(grep -a -m1 ERROR "$OUT/setup.log")"; }
 create table tg (id int primary key, a int, b int, g int as gcd(a, b));
 insert into tg values (1, 12, 18), (2, 25, 15);
 create materialized view mv_tg as select g, count(*) as n from tg group by g;
 EOF
-HAVE_INDEX=1
-"${PSQL[@]}" -c "create index idx_t_gcd on t (gcd(a, b))" >>"$OUT/setup.log" 2>&1 \
-  || { HAVE_INDEX=0; echo "skipped: the old binary refuses the index: $(grep -a ERROR "$OUT/setup.log" | tail -1)"; }
 for name in $(mv_names); do
   "${PSQL[@]}" -c "create materialized view $name as $(mv_query "$name")" >>"$OUT/setup.log" 2>&1 \
     || { fail "create $name with the old binary"; tail -5 "$OUT/setup.log"; }
@@ -298,11 +303,6 @@ if ((HAVE_TG)); then
 11 4" "$("${PSQL[@]}" -At -F' ' -c 'select id, g from tg where id >= 10 order by id')"
   expect "the sink does not materialize the generated column" "sink_tg 0" "$(list_materialized_exprs '^sink_tg$')"
 fi
-if ((HAVE_INDEX)); then
-  expect "index on a function call" "2" \
-    "$("${PSQL[@]}" -At -c 'select count(*) from t where gcd(a, b) = 5')"
-fi
-
 # The same definitions get the same plans as with the old binary.
 save_plans "$OUT/plans-new" public
 for name in $(mv_names); do
