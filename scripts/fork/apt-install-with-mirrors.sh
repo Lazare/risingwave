@@ -94,6 +94,7 @@ fi
 [[ $# -gt 0 ]] || die "no package given"
 [[ $(id -u) = 0 ]] || die "must run as root"
 [[ "$rounds" =~ ^[1-9][0-9]*$ ]] || die "--rounds must be a positive integer"
+# shellcheck source=/dev/null
 . /etc/os-release
 codename=${VERSION_CODENAME:?no VERSION_CODENAME in /etc/os-release}
 keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
