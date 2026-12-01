@@ -21,7 +21,7 @@
 # BURST_DELAY, JOBSET (space separated list among h1 h2 l1 l2 l3), SINK (0|1), MAX_MINUTES,
 # EXTRA_CONFIG (lines appended to the configuration file), SNAPSHOT_BACKFILL (true|false),
 # MEM_LIMIT_MB (memory limit of the container, 0 = none), TOTAL_MEM_MB (`--total-memory-bytes`,
-# 0 = detected), STORE (fs|minio), BY_ROWS (rows of the bystander table, 0 = no bystander),
+# 0 = detected), STORE (fs|minio|azurite), BY_ROWS (rows of the bystander table, 0 = no bystander),
 # EXTRA_MVS (number of trivial materialized views behind the upstream table), DUMP_EVERY_S,
 # MAX_DUMPS, LAUNCH (single_node|standalone). With `standalone`, the four components get their
 # options explicitly, like a deployment of the `standalone` command: COMPUTE_MEM_MB is the
@@ -125,6 +125,30 @@ if [ "$STORE" = minio ]; then
   [ $up = 1 ] || { echo "the object store did not start"; tail -20 "$OUT/objstore.log" 2> /dev/null; exit 2; }
   STORE_URL="hummock+minio://hummockadmin:hummockadmin@127.0.0.1:9301/hummock001"
 fi
+if [ "$STORE" = azurite ]; then
+  # An emulator of Azure Blob Storage, with an account key generated for this run.
+  AZ_ACCOUNT=lrustall
+  AZ_KEY=$(head -c 32 /dev/urandom | base64)
+  AZ_ENDPOINT="http://127.0.0.1:10000/$AZ_ACCOUNT"
+  docker rm -f objstore > /dev/null 2>&1 || true
+  docker run -d --name objstore --network host -e "AZURITE_ACCOUNTS=$AZ_ACCOUNT:$AZ_KEY" \
+    mcr.microsoft.com/azure-storage/azurite \
+    azurite-blob --blobHost 127.0.0.1 --blobPort 10000 --skipApiVersionCheck --loose -l /data \
+    > /dev/null || exit 2
+  up=0
+  for _ in $(seq 1 60); do
+    curl -s -o /dev/null -m 2 http://127.0.0.1:10000/ && { up=1; break; }
+    sleep 1
+  done
+  [ $up = 1 ] || { echo "the object store did not start"; docker logs objstore 2>&1 | tail -20; exit 2; }
+  python3 "$(dirname "$0")/lru_stall_azure_container.py" "$AZ_ENDPOINT" "$AZ_ACCOUNT" "$AZ_KEY" hummock001 \
+    || az storage container create -n hummock001 --only-show-errors \
+      --connection-string "DefaultEndpointsProtocol=http;AccountName=$AZ_ACCOUNT;AccountKey=$AZ_KEY;BlobEndpoint=$AZ_ENDPOINT;" \
+    || { echo "cannot create the container"; docker logs objstore 2>&1 | tail -20; exit 2; }
+  STORE_URL="hummock+azblob://hummock001"
+fi
+OBJ_ENV=()
+[ "$STORE" = azurite ] && OBJ_ENV=(-e "AZBLOB_ENDPOINT=$AZ_ENDPOINT" -e "AZBLOB_ACCOUNT_NAME=$AZ_ACCOUNT" -e "AZBLOB_ACCOUNT_KEY=$AZ_KEY")
 CFG=/out/cfg/rw.toml
 if [ "$LAUNCH" = standalone ]; then
   [ "$COMPUTE_MEM_MB" -gt 0 ] || { echo "COMPUTE_MEM_MB is required with LAUNCH=standalone"; exit 2; }
@@ -140,10 +164,10 @@ else
   NODE_CMD=(single_node --config-path "$CFG" --store-directory /data --prometheus-listener-addr 0.0.0.0:1250)
   [ "$TOTAL_MEM_MB" -gt 0 ] && NODE_CMD+=(--total-memory-bytes $((TOTAL_MEM_MB * 1048576)))
   STORE_ENV=()
-  [ "$STORE" = minio ] && STORE_ENV=(-e "RW_STATE_STORE=$STORE_URL" -e RW_DATA_DIRECTORY=hummock_001)
+  [ "$STORE" != fs ] && STORE_ENV=(-e "RW_STATE_STORE=$STORE_URL" -e RW_DATA_DIRECTORY=hummock_001)
 fi
 docker run -d --name rw --network host "${MEM_FLAGS[@]}" \
-  -v "$OUT:/out" -v "$DATA:/data" "${BIN_MOUNT[@]}" "${STORE_ENV[@]}" \
+  -v "$OUT:/out" -v "$DATA:/data" "${BIN_MOUNT[@]}" "${STORE_ENV[@]}" "${OBJ_ENV[@]}" \
   -e MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
   -e _RJEM_MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
   "$IMAGE" "${NODE_CMD[@]}" > "$OUT/container_id" || exit 2
