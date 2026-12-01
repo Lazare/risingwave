@@ -23,7 +23,10 @@
 # MEM_LIMIT_MB (memory limit of the container, 0 = none), TOTAL_MEM_MB (`--total-memory-bytes`,
 # 0 = detected), STORE (fs|minio), BY_ROWS (rows of the bystander table, 0 = no bystander),
 # EXTRA_MVS (number of trivial materialized views behind the upstream table), DUMP_EVERY_S,
-# MAX_DUMPS.
+# MAX_DUMPS, LAUNCH (single_node|standalone). With `standalone`, the four components get their
+# options explicitly, like a deployment of the `standalone` command: COMPUTE_MEM_MB is the
+# `--total-memory-bytes` of the compute node, SIDE_MEM_MB the memory of the frontend and of the
+# compactor, MM_TARGET_MB the `--memory-manager-target-bytes` (0 = not passed).
 set -uo pipefail
 
 IMAGE=$1
@@ -50,6 +53,10 @@ BY_ROWS=${BY_ROWS:-0}
 EXTRA_MVS=${EXTRA_MVS:-0}
 DUMP_EVERY_S=${DUMP_EVERY_S:-120}
 MAX_DUMPS=${MAX_DUMPS:-14}
+LAUNCH=${LAUNCH:-single_node}
+COMPUTE_MEM_MB=${COMPUTE_MEM_MB:-0}
+SIDE_MEM_MB=${SIDE_MEM_MB:-512}
+MM_TARGET_MB=${MM_TARGET_MB:-0}
 # A binary to run instead of the one of the image (same container, same libraries).
 BIN_OVERRIDE=${BIN_OVERRIDE:-}
 # `[streaming] snapshot_backfill_finish_max_lagged_barriers`: a job created with snapshot backfill
@@ -76,9 +83,12 @@ BIN_MOUNT=()
 [ -n "$BIN_OVERRIDE" ] && BIN_MOUNT=(-v "$(realpath "$BIN_OVERRIDE"):/risingwave/bin/risingwave:ro")
 MEM_FLAGS=()
 [ "$MEM_LIMIT_MB" -gt 0 ] && MEM_FLAGS=(--memory "${MEM_LIMIT_MB}m" --memory-swap "${MEM_LIMIT_MB}m")
-NODE_ARGS=()
-[ "$TOTAL_MEM_MB" -gt 0 ] && NODE_ARGS=(--total-memory-bytes $((TOTAL_MEM_MB * 1048576)))
-STORE_ENV=()
+# The data of the node, on the host and outside the output directory.
+DATA=/mnt/lru-stall-data
+sudo rm -rf "$DATA"
+sudo mkdir -p "$DATA/state_store" "$DATA/meta_store"
+sudo chmod -R 777 "$DATA"
+STORE_URL="hummock+fs:///data/state_store"
 if [ "$STORE" = minio ]; then
   docker rm -f objstore > /dev/null 2>&1 || true
   docker run -d --name objstore --network host \
@@ -90,14 +100,30 @@ if [ "$STORE" = minio ]; then
     curl -s -o /dev/null -m 2 http://127.0.0.1:9301/minio/health/live && break
     sleep 1
   done
-  STORE_ENV=(-e "RW_STATE_STORE=hummock+minio://hummockadmin:hummockadmin@127.0.0.1:9301/hummock001" -e RW_DATA_DIRECTORY=hummock_001)
+  STORE_URL="hummock+minio://hummockadmin:hummockadmin@127.0.0.1:9301/hummock001"
+fi
+CFG=/out/cfg/rw.toml
+if [ "$LAUNCH" = standalone ]; then
+  [ "$COMPUTE_MEM_MB" -gt 0 ] || { echo "COMPUTE_MEM_MB is required with LAUNCH=standalone"; exit 2; }
+  TARGET_OPT=""
+  [ "$MM_TARGET_MB" -gt 0 ] && TARGET_OPT="--memory-manager-target-bytes $((MM_TARGET_MB * 1048576))"
+  NODE_CMD=(standalone
+    "--meta-opts=--listen-addr 127.0.0.1:5690 --advertise-addr 127.0.0.1:5690 --dashboard-host 0.0.0.0:5691 --prometheus-host 0.0.0.0:1250 --backend sqlite --sql-endpoint /data/meta_store/standalone.db --state-store $STORE_URL --data-directory hummock_001 --config-path $CFG"
+    "--compute-opts=--config-path $CFG --listen-addr 127.0.0.1:5688 --advertise-addr 127.0.0.1:5688 --prometheus-listener-addr 0.0.0.0:1250 --parallelism 4 --total-memory-bytes $((COMPUTE_MEM_MB * 1048576)) --role both --meta-address http://127.0.0.1:5690 $TARGET_OPT"
+    "--frontend-opts=--config-path $CFG --listen-addr 0.0.0.0:4566 --advertise-addr 127.0.0.1:4566 --prometheus-listener-addr 0.0.0.0:1250 --health-check-listener-addr 0.0.0.0:6786 --meta-addr http://127.0.0.1:5690 --frontend-total-memory-bytes=$((SIDE_MEM_MB * 1048576))"
+    "--compactor-opts=--config-path $CFG --listen-addr 127.0.0.1:6660 --advertise-addr 127.0.0.1:6660 --prometheus-listener-addr 0.0.0.0:1250 --meta-address http://127.0.0.1:5690 --compactor-total-memory-bytes=$((SIDE_MEM_MB * 1048576))")
+  STORE_ENV=()
+else
+  NODE_CMD=(single_node --config-path "$CFG" --store-directory /data --prometheus-listener-addr 0.0.0.0:1250)
+  [ "$TOTAL_MEM_MB" -gt 0 ] && NODE_CMD+=(--total-memory-bytes $((TOTAL_MEM_MB * 1048576)))
+  STORE_ENV=()
+  [ "$STORE" = minio ] && STORE_ENV=(-e "RW_STATE_STORE=$STORE_URL" -e RW_DATA_DIRECTORY=hummock_001)
 fi
 docker run -d --name rw --network host "${MEM_FLAGS[@]}" \
-  -v "$OUT:/out" "${BIN_MOUNT[@]}" "${STORE_ENV[@]}" \
+  -v "$OUT:/out" -v "$DATA:/data" "${BIN_MOUNT[@]}" "${STORE_ENV[@]}" \
   -e MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
   -e _RJEM_MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
-  "$IMAGE" single_node --config-path /out/cfg/rw.toml --store-directory /data \
-  --prometheus-listener-addr 0.0.0.0:1250 "${NODE_ARGS[@]}" > "$OUT/container_id" || exit 2
+  "$IMAGE" "${NODE_CMD[@]}" > "$OUT/container_id" || exit 2
 
 cleanup() {
   kill $(jobs -p) 2> /dev/null || true
@@ -117,7 +143,7 @@ for _ in $(seq 1 90); do
   if "${RW[@]}" -c 'select 1' > /dev/null 2>&1; then ok=1; break; fi
   sleep 2
 done
-[ "$ok" = 1 ] || { echo "the node did not start"; docker logs rw 2>&1 | tail -50; exit 2; }
+[ "$ok" = 1 ] || { echo "the node did not start"; docker logs rw 2>&1 | grep -v DEBUG | tail -60 | cut -c1-600; exit 2; }
 NODE_PID=$(docker inspect -f '{{.State.Pid}}' rw)
 ts() { date -u +%H:%M:%S; }
 rss_mb() { sudo awk '/VmRSS/ {printf "%d", $2/1024}' "/proc/$NODE_PID/status" 2> /dev/null; }
@@ -355,6 +381,7 @@ if [ $dead = 0 ]; then
   dump after
 fi
 echo "$(ts) node state at the end: $(node_state) cgroup=$(cg_mem)" | tee -a "$OUT/timeline.log"
+echo "node state at the end: $(node_state)" > "$OUT/exit_state_end.txt"
 sudo dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process' | tail -5 > "$OUT/dmesg_oom.txt" || true
 "${RW[@]}" -c "select name, total_key_count, (total_key_size + total_value_size) / 1048576 as mb from rw_catalog.rw_table_stats s join rw_catalog.rw_relations r on r.id = s.id order by 3 desc limit 40;" > "$OUT/table_stats.txt" 2>&1 || true
 
@@ -362,7 +389,8 @@ docker logs rw > "$OUT/node.log" 2>&1 || true
 # --- summary -------------------------------------------------------------------------------------
 {
   echo "barrier stall warnings in the node log: $(grep -c 'barrier not collected' "$OUT/node.log" 2> /dev/null)"
-  echo "memory: limit_mb=$MEM_LIMIT_MB total_mem_mb=$TOTAL_MEM_MB store=$STORE by_rows=$BY_ROWS extra_mvs=$EXTRA_MVS"
+  echo "memory: launch=$LAUNCH limit_mb=$MEM_LIMIT_MB total_mem_mb=$TOTAL_MEM_MB compute_mem_mb=$COMPUTE_MEM_MB side_mem_mb=$SIDE_MEM_MB mm_target_mb=$MM_TARGET_MB store=$STORE by_rows=$BY_ROWS extra_mvs=$EXTRA_MVS"
+  cat "$OUT/exit_state_end.txt" 2> /dev/null
   grep -m 1 -o 'LRU watermark controller: .*' "$OUT/node.log" | cut -c1-200
   cut -c1-200 "$OUT/dmesg_oom.txt" 2> /dev/null
   echo "variant: bin_override=${BIN_OVERRIDE:-none} max_lagged=${MAX_LAGGED:-default} max_creating=$MAX_CREATING burst_passes=$BURST_PASSES selective=$SELECTIVE barrier_ms=$BARRIER_MS ckpt_freq=$CKPT_FREQ rows_a=$ROWS_A fanout=$FANOUT burst_rows=$BURST_ROWS jobset='$JOBSET' sink=$SINK snapshot_backfill=$SNAPSHOT_BACKFILL"
