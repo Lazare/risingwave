@@ -1,0 +1,272 @@
+# Temporary workflow of a scratch branch: a CDC backfill woken up by a barrier that skips epochs
+# (selective barriers). Unit tests with and without the fix, and the existing end-to-end tests of
+# selective barriers (SLT, chaos tests, shared CDC source).
+name: Selective Barriers CDC Backfill Check
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'proto/selbar-cdc-ci'
+
+env:
+  # The commit that the fix starts from.
+  BASE: fb61a88afacf38f9075c4ab7030e4d39f8173b53
+
+jobs:
+  unit:
+    name: Unit tests, ${{ matrix.variant }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-unit]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [with-fix, without-fix]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Remove the fix, keep its unit tests
+        if: ${{ matrix.variant == 'without-fix' }}
+        run: |
+          # The code comes from the base commit, the test module of the executor from the fix.
+          f=src/stream/src/executor/backfill/cdc/cdc_backfill.rs
+          git show "$BASE:$f" > /tmp/base.rs
+          python3 - "$f" /tmp/base.rs <<'PY'
+          import sys
+          fixed, base = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+          marker = "#[cfg(test)]\nmod tests {"
+          assert fixed.count(marker) == 1 and base.count(marker) == 1
+          open(sys.argv[1], "w").write(base[:base.index(marker)] + fixed[fixed.index(marker):])
+          PY
+          git checkout "$BASE" -- \
+            src/stream/src/common/table/state_table.rs \
+            src/stream/src/executor/backfill/cdc/state.rs \
+            src/stream/src/executor/backfill/cdc/state_v2.rs \
+            src/stream/src/executor/backfill/cdc/cdc_backill_v2.rs
+          git diff --stat HEAD
+          # Only the tests may differ from the base in the sources.
+          git diff --stat "$BASE" -- src
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Install cargo-nextest
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-nextest
+
+      # Every library test of the stream and meta crates must pass with the fix.
+      - name: Library tests of the stream and meta crates
+        if: ${{ matrix.variant == 'with-fix' }}
+        run: |
+          cargo nextest run --no-fail-fast --lib -p risingwave_stream -p risingwave_meta
+
+      # Without the fix, the new tests must fail on the assertion of the state table, and the
+      # other tests of the executor must pass.
+      - name: Tests of the CDC backfill executor without the fix
+        if: ${{ matrix.variant == 'without-fix' }}
+        run: |
+          set +e
+          cargo nextest run --no-fail-fast --lib -p risingwave_stream cdc_backfill 2>&1 | tee /tmp/unit.log
+          echo "nextest exit code: ${PIPESTATUS[0]}"
+          set -e
+          sed 's/\x1b\[[0-9;]*m//g' /tmp/unit.log > /tmp/unit.txt
+          grep -E '^\s+(FAIL|PASS) ' /tmp/unit.txt | sort | uniq -c || true
+          echo "--- panics"
+          grep -E 'panicked at|cannot jump from epoch' /tmp/unit.txt | sort | uniq -c || true
+          failed=$(grep -E '^\s+FAIL ' /tmp/unit.txt | grep -o 'tests::[a-z_0-9]*' | sort -u)
+          echo "--- failed tests"
+          echo "$failed"
+          expected=$(printf '%s\n' \
+            tests::test_wake_up_barrier_does_not_end_snapshot \
+            tests::test_wake_up_barrier_does_not_insert_initial_state \
+            tests::test_wake_up_barrier_does_not_persist_recovery_offset \
+            tests::test_wake_up_barrier_does_not_restore_stale_offset \
+            tests::test_wake_up_barrier_keeps_buffered_rows | sort -u)
+          if [ "$failed" != "$expected" ]; then
+            echo "::error::the failed tests are not the five tests of the wake-up barrier"
+            exit 1
+          fi
+          jumps=$(grep -c 'cannot jump from epoch' /tmp/unit.txt)
+          echo "assertions of the state table: $jumps"
+          [ "$jumps" -ge 5 ]
+
+  e2e:
+    name: Selective barrier suite (SLT, chaos, shared CDC)
+    if: ${{ !contains(github.event.head_commit.message, '[no-e2e]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      OUT: ${{ github.workspace }}/selbar-out
+      ROUNDS: '8'
+      PGHOST: localhost
+      PGPORT: '5433'
+      PGUSER: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build and test dependencies
+        run: |
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip tmux psmisc postgresql-client maven python3-psycopg2 \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Use a mirror of Maven Central
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'XML'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Mirror of Maven Central on Google Cloud Storage</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Install risedev tools
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+
+      - name: Start Postgres
+        run: |
+          docker run -d --name sb-postgres -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+            postgres:15 -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50
+          for i in $(seq 1 60); do
+            if psql -Atc "select 1" >/dev/null 2>&1; then
+              echo "Postgres ready after $i tries"
+              break
+            fi
+            sleep 3
+          done
+          psql -Atc "show wal_level"
+
+      - name: Configure risedev
+        run: |
+          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\nENABLE_BUILD_RW_CONNECTOR=true\n' \
+            > risedev-components.user.env
+          cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
+
+      - name: Build and start once
+        id: build
+        run: |
+          for attempt in 1 2 3 4; do
+            if scripts/selective_barriers/ci_validate.sh build; then
+              exit 0
+            fi
+            echo "::warning::build attempt $attempt failed"
+            sleep 120
+          done
+          exit 1
+
+      - name: Selective barrier suite with chaos (off, on, on with checkpoint_frequency = 30)
+        id: suite
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/selective_barriers/ci_validate.sh suite
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: selbar-cdc-e2e
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 14
