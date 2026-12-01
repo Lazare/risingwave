@@ -108,10 +108,13 @@ jobs:
           # - { name: sa-a-fs-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false' }
           # - { name: sa-b-fs-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false' }
           # - { name: sa-a-azurite-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite' }
-          - { name: sa-b-azurite-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite' }
+          - { name: ep-a-azurite-lsv, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=1200000 JOBSET=v1 STORE=azurite' }
+          - { name: ep-a-azurite-max, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=1200000 JOBSET=v2 STORE=azurite' }
+          - { name: ep-a-fs-lsv, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=1200000 JOBSET=v1' }
+          # - { name: sa-b-azurite-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite' }
           # - { name: sa-a-minio-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=minio' }
           # - { name: sa-a-azurite-bp-wide, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite EXTRA_MVS=250' }
-          - { name: sn-a-fs-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false MEM_LIMIT_MB=7000 TOTAL_MEM_MB=8192' }
+          # - { name: sn-a-fs-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false MEM_LIMIT_MB=7000 TOTAL_MEM_MB=8192' }
           # - { name: sn-a-azurite-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false MEM_LIMIT_MB=7000 TOTAL_MEM_MB=8192 STORE=azurite' }
           # - { name: sa-a-azurite-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true STORE=azurite' }
           # - { name: sa-a-fs-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true' }
@@ -213,8 +216,10 @@ jobs:
       matrix:
         include:
           # The published release image (before the delayed runtime edges), limits scaled.
-          - { name: sa-rc10-azurite-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false STORE=azurite' }
-          - { name: sa-rc10-azurite-sb, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=true STORE=azurite' }
+          - { name: ep-rc10-azurite-lsv, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=3000000 W_AMP=200000 STORE=azurite JOBSET=v1' }
+          - { name: ep-rc10-azurite-max, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=3000000 W_AMP=200000 STORE=azurite JOBSET=v2' }
+          # - { name: sa-rc10-azurite-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false STORE=azurite' }
+          # - { name: sa-rc10-azurite-sb, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=true STORE=azurite' }
     steps:
       - uses: actions/checkout@v5
         with:

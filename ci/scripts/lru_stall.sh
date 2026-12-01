@@ -57,6 +57,14 @@ LAUNCH=${LAUNCH:-single_node}
 # The burst of changes is repeated until this number of minutes has passed (0 = BURST_PASSES
 # passes only); the scenario then lasts at least until the end of the burst.
 BURST_MIN=${BURST_MIN:-0}
+# Long epoch scenario (W_ROWS > 0): a wide table `w`, a slow materialized view `blocker` on it,
+# and the jobs `v1` or `v2` (JOBSET) created on `w` with arrangement backfill. The burst then
+# updates `w` so that `blocker` cannot follow: the actors of `w` are blocked, no barrier reaches
+# the backfill of the job, which keeps reading its snapshot in one epoch. `v1` aggregates with
+# `internal_last_seen_value` (columns that depend on the group key), `v2` with `max`.
+W_ROWS=${W_ROWS:-0}
+W_AMP=${W_AMP:-20000}
+W_HOT=${W_HOT:-20000}
 COMPUTE_MEM_MB=${COMPUTE_MEM_MB:-0}
 SIDE_MEM_MB=${SIDE_MEM_MB:-1200}
 MM_TARGET_MB=${MM_TARGET_MB:-0}
@@ -266,6 +274,15 @@ create materialized view ma as select id, grp, kind, amount, payload from a wher
 create materialized view mb as select a_id, st, r1, decided_at, note from b where st is not null;
 flush;
 EOF
+if [ "$W_ROWS" -gt 0 ]; then
+  "${RW[@]}" -c "create table w (id int primary key, grp int, amp int, p1 varchar, p2 varchar, p3 varchar); create table d2 (grp int, k int, primary key (grp, k)); insert into d2 select g, k from generate_series(0, 999) g, generate_series(1, 2) k;" || exit 2
+  for lo in $(seq 1 $SLICE "$W_ROWS"); do
+    hi=$((lo + SLICE - 1)); [ $hi -gt "$W_ROWS" ] && hi=$W_ROWS
+    "${RW[@]}" -c "insert into w select g, g % 1000, 1, repeat(md5(g::varchar), 8), repeat(md5((g + 1)::varchar), 8), repeat(md5((g + 2)::varchar), 8) from generate_series($lo, $hi) g;" || exit 2
+  done
+  "${RW[@]}" -c "flush; set streaming_parallelism = 2; set streaming_use_snapshot_backfill = false; create materialized view blocker as select grp, count(*) as c, sum(g) as s from (select grp, generate_series(1, amp) as g from w) x group by grp; flush;" || exit 2
+  echo "$(ts) wide table loaded rss_mb=$(rss_mb)"
+fi
 BY_DOWN="select id, max(payload) as mp, count(*) as c from (select id + 1000000 as id, payload from idle union all select id, payload from ma) u group by id"
 BY_INDEP="select id, max(payload) as mp, count(*) as c from (select id + 1000000 as id, payload from idle union all select id, payload from idle2) u group by id"
 if [ "$BY_ROWS" -gt 0 ]; then
@@ -391,6 +408,11 @@ select ma.id, p1.v, mb.st from ma join p1 on ma.grp = p1.id join mb on ma.id = m
 SQL[l3]="create materialized view l3 as
 select mb.a_id, mb.st, ma.amount from mb join ma on ma.id = mb.a_id where mb.decided_at > now() - interval '6 hours'"
 
+SQL[v1]="create materialized view v1 as
+select id, grp, p1, p2, p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id, grp, p1, p2, p3"
+SQL[v2]="create materialized view v2 as
+select id, max(grp) as grp, max(p1) as p1, max(p2) as p2, max(p3) as p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id"
+
 SESSION="set streaming_parallelism = 2; set streaming_use_snapshot_backfill = $SNAPSHOT_BACKFILL;"
 for j in $JOBSET; do
   "${RW[@]}" -c "$SESSION explain ${SQL[$j]};" > "$OUT/plan_$j.txt" 2>&1 || true
@@ -419,6 +441,11 @@ if [ "$BURST_ROWS" -gt 0 ]; then
     while true; do
       pass=$((pass + 1))
       if [ "$BURST_MIN" -gt 0 ]; then [ $SECONDS -ge $burst_end ] && break; else [ $pass -gt "$BURST_PASSES" ] && break; fi
+      if [ "$W_ROWS" -gt 0 ]; then
+        timeout 900 "${RW[@]}" -c "update w set amp = $W_AMP + $pass where id <= $W_HOT;" > /dev/null 2>&1 \
+          || echo "$(ts) burst statement failed or timed out (pass $pass)" >> "$OUT/timeline.log"
+        continue
+      fi
       for lo in $(seq 1 25000 "$BURST_ROWS"); do
         hi=$((lo + 24999)); [ $hi -gt "$BURST_ROWS" ] && hi=$BURST_ROWS
         timeout 600 "${RW[@]}" -c "update a set amount = amount + 7, payload = repeat(md5((id + $pass)::varchar), 3) where id between $lo and $hi; update b set note = md5((a_id + $pass + 1)::varchar), decided_at = decided_at + interval '1 second' where a_id between $lo and $hi;" > /dev/null 2>&1 \
@@ -469,6 +496,8 @@ docker logs rw > "$OUT/node.log" 2>&1 || true
 # --- summary -------------------------------------------------------------------------------------
 {
   echo "barrier stall warnings in the node log: $(grep -c 'barrier not collected' "$OUT/node.log" 2> /dev/null)"
+  echo "long epoch: w_rows=$W_ROWS w_amp=$W_AMP w_hot=$W_HOT burst_min=$BURST_MIN"
+  grep -h -o 'StreamHashAgg {[^}]*}' "$OUT"/plan_v*.txt 2> /dev/null | head -4
   echo "memory: launch=$LAUNCH limit_mb=$MEM_LIMIT_MB total_mem_mb=$TOTAL_MEM_MB compute_mem_mb=$COMPUTE_MEM_MB side_mem_mb=$SIDE_MEM_MB mm_target_mb=$MM_TARGET_MB store=$STORE by_rows=$BY_ROWS extra_mvs=$EXTRA_MVS"
   cat "$OUT/exit_state_end.txt" 2> /dev/null
   grep -m 1 -o 'LRU watermark controller: .*' "$OUT/node.log" | cut -c1-200
