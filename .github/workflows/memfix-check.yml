@@ -39,8 +39,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # With `[clippy-only]`, only the clippy of this tree.
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[clippy-only]') && '[{"name":"checks","ref":""}]' || '[{"name":"checks","ref":""},{"name":"alone-block-cache","ref":"fork/block-cache-exact-buffers"},{"name":"alone-memory-manager","ref":"fork/memory-manager-exhausted-warning"},{"name":"bench","ref":""}]') }}
+        # With `[clippy-only]`, only the clippy of this tree and of each branch alone.
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[clippy-only]') && '[{"name":"checks","ref":""},{"name":"alone-block-cache","ref":"fork/block-cache-exact-buffers"},{"name":"alone-memory-manager","ref":"fork/memory-manager-exhausted-warning"}]' || '[{"name":"checks","ref":""},{"name":"alone-block-cache","ref":"fork/block-cache-exact-buffers"},{"name":"alone-memory-manager","ref":"fork/memory-manager-exhausted-warning"},{"name":"bench","ref":""}]') }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -104,10 +104,15 @@ jobs:
         id: clippy
         if: ${{ matrix.name == 'checks' }}
         run: |
-          # The test targets of `risingwave_common` fail clippy on this tree for code that these
-          # branches do not touch (`src/common/src/row/mod.rs`): its library only.
-          cargo clippy --locked -p risingwave_storage -p risingwave_compute --all-targets -- -D warnings
-          cargo clippy --locked -p risingwave_common --lib -- -D warnings
+          # This tree has clippy errors in code that these branches do not touch (other branches
+          # of the assembly): fail on the diagnostics in the files of these branches only. The
+          # branches alone are checked with `-D warnings` below.
+          files='src/storage/src/hummock/sstable/block.rs|src/storage/src/hummock/sstable_store.rs|src/storage/src/hummock/sstable/writer.rs|src/compute/src/memory/|src/compute/src/server.rs|src/common/src/config/|src/storage/benches/bench_block_decode_owned.rs'
+          cargo clippy --locked -p risingwave_storage -p risingwave_compute -p risingwave_common \
+            --all-targets --keep-going --message-format short 2>&1 | tee clippy.txt || true
+          grep -E '^[^ ]+:[0-9]+:[0-9]+: (warning|error)' clippy.txt | sort -u > clippy-all.txt
+          echo "diagnostics in this tree: $(wc -l < clippy-all.txt)"
+          if grep -E "^($files)" clippy-all.txt; then exit 1; fi
       - name: Unit tests of the touched crates
         id: unit
         if: ${{ matrix.name == 'checks' && !cancelled() && !contains(github.event.head_commit.message, '[clippy-only]') }}
@@ -119,16 +124,16 @@ jobs:
         if: ${{ matrix.name == 'checks' && !cancelled() && !contains(github.event.head_commit.message, '[clippy-only]') }}
         run: cargo nextest run --locked --no-fail-fast -p risingwave_hummock_test --features test
 
-      - name: Check of the branch alone
+      - name: Clippy of the branch alone
         id: alone_check
         if: ${{ startsWith(matrix.name, 'alone-') }}
         run: |
           git log --oneline -2
-          cargo check --locked -p risingwave_storage -p risingwave_compute -p risingwave_common \
-            --all-targets
+          cargo clippy --locked -p risingwave_storage -p risingwave_compute -p risingwave_common \
+            --all-targets -- -D warnings
       - name: Tests of the branch alone
         id: alone_tests
-        if: ${{ startsWith(matrix.name, 'alone-') && !cancelled() }}
+        if: ${{ startsWith(matrix.name, 'alone-') && !cancelled() && !contains(github.event.head_commit.message, '[clippy-only]') }}
         run: |
           if [ "${{ matrix.name }}" = alone-block-cache ]; then
             cargo nextest run --locked --no-fail-fast -p risingwave_storage --lib -E 'test(/sstable::block::/)'
@@ -140,7 +145,7 @@ jobs:
       # `./risedev generate-example-config` runs, with the files it would write on failure.
       - name: Config docs up to date
         id: config_docs
-        if: ${{ matrix.name != 'bench' && matrix.name != 'alone-block-cache' && !cancelled() }}
+        if: ${{ matrix.name != 'bench' && matrix.name != 'alone-block-cache' && !cancelled() && !contains(github.event.head_commit.message, '[clippy-only]') }}
         run: |
           if ! cargo test --locked -p risingwave_common --lib config::tests::test_example_up_to_date; then
             UPDATE_EXPECT=1 cargo test --locked -p risingwave_common --lib config::tests::test_example_up_to_date || true
@@ -172,7 +177,7 @@ jobs:
             echo "| Clippy | ${{ steps.clippy.outcome }} |"
             echo "| Unit tests | ${{ steps.unit.outcome }} |"
             echo "| Storage integration tests | ${{ steps.hummock.outcome }} |"
-            echo "| Check alone | ${{ steps.alone_check.outcome }} |"
+            echo "| Clippy alone | ${{ steps.alone_check.outcome }} |"
             echo "| Tests alone | ${{ steps.alone_tests.outcome }} |"
             echo "| Config docs | ${{ steps.config_docs.outcome }} |"
             echo "| Bench | ${{ steps.bench.outcome }} |"
