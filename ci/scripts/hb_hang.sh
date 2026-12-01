@@ -106,6 +106,8 @@ if [ "$STORE" = azurite ]; then
   done
   [ $up = 1 ] || { echo "the object store did not start"; docker logs objstore 2>&1 | tail -20; exit 2; }
   python3 "$(dirname "$0")/hb_hang_azure_container.py" "$AZ_ENDPOINT" "$AZ_ACCOUNT" "$AZ_KEY" hummock001 \
+    || az storage container create -n hummock001 --only-show-errors \
+      --connection-string "DefaultEndpointsProtocol=http;AccountName=$AZ_ACCOUNT;AccountKey=$AZ_KEY;BlobEndpoint=$AZ_ENDPOINT;" \
     || { echo "cannot create the container"; docker logs objstore 2>&1 | tail -20; exit 2; }
   OBJ_ENV=(-e "AZBLOB_ENDPOINT=$AZ_ENDPOINT" -e "AZBLOB_ACCOUNT_NAME=$AZ_ACCOUNT" -e "AZBLOB_ACCOUNT_KEY=$AZ_KEY")
 fi
