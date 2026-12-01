@@ -55,7 +55,7 @@ DUMP_EVERY_S=${DUMP_EVERY_S:-120}
 MAX_DUMPS=${MAX_DUMPS:-14}
 LAUNCH=${LAUNCH:-single_node}
 COMPUTE_MEM_MB=${COMPUTE_MEM_MB:-0}
-SIDE_MEM_MB=${SIDE_MEM_MB:-512}
+SIDE_MEM_MB=${SIDE_MEM_MB:-1200}
 MM_TARGET_MB=${MM_TARGET_MB:-0}
 # A binary to run instead of the one of the image (same container, same libraries).
 BIN_OVERRIDE=${BIN_OVERRIDE:-}
@@ -106,7 +106,9 @@ if [ "$STORE" = minio ]; then
     fi
   done
   if [ $started = 0 ]; then
-    curl -fsSL -m 600 https://dl.min.io/server/minio/release/linux-amd64/minio -o /tmp/minio-server || exit 2
+    # The mirror used by the other scripts of this directory, then the publisher.
+    curl -fsSL -m 600 https://rw-ci-deps-dist.s3.amazonaws.com/minio -o /tmp/minio-server \
+      || curl -fsSL -m 600 https://dl.min.io/server/minio/release/linux-amd64/minio -o /tmp/minio-server || exit 2
     chmod +x /tmp/minio-server
     sudo rm -rf /mnt/lru-stall-objstore
     sudo mkdir -p /mnt/lru-stall-objstore/hummock001

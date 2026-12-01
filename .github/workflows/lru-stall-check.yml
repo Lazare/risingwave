@@ -104,14 +104,14 @@ jobs:
           # are created with arrangement backfill, in the database graph, which they
           # back-pressure. `sb`: with snapshot backfill. `sa`: launched with the `standalone`
           # command and explicit options, `sn`: with `single_node`.
-          - { name: sa-a-fs-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=false' }
-          - { name: sa-b-fs-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=false' }
-          - { name: sa-a-minio-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=false STORE=minio' }
-          - { name: sa-b-minio-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=false STORE=minio' }
-          - { name: sa-a-fs-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=true' }
-          - { name: sa-b-fs-sb, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=true' }
-          - { name: sa-b-fs-bp-wide, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=512 SNAPSHOT_BACKFILL=false EXTRA_MVS=250' }
-          - { name: sn-a-fs-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false' }
+          - { name: sa-a-fs-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false' }
+          - { name: sa-b-fs-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false' }
+          - { name: sa-a-minio-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=minio' }
+          - { name: sa-b-minio-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=minio' }
+          - { name: sa-a-fs-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true' }
+          - { name: sa-b-fs-sb, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true' }
+          - { name: sa-b-fs-bp-wide, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false EXTRA_MVS=250' }
+          - { name: sn-a-fs-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false MEM_LIMIT_MB=7000 TOTAL_MEM_MB=8192' }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -209,9 +209,9 @@ jobs:
       matrix:
         include:
           # The published release image (before the delayed runtime edges), limits scaled.
-          - { name: sa-rc10-fs-sb, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=768 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=true' }
-          - { name: sa-rc10-fs-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=768 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false' }
-          - { name: sa-rc10-minio-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=768 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false STORE=minio' }
+          - { name: sa-rc10-fs-sb, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=true' }
+          - { name: sa-rc10-fs-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false' }
+          - { name: sa-rc10-minio-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false STORE=minio' }
     steps:
       - uses: actions/checkout@v5
         with:
