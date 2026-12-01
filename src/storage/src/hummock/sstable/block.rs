@@ -224,6 +224,18 @@ impl<'de> Deserialize<'de> for Block {
     }
 }
 
+/// How [`Block::decode_inner`] keeps the bytes of an uncompressed block.
+#[derive(Clone, Copy)]
+enum UncompressedBuffer {
+    /// Keep a slice of the input buffer.
+    Slice,
+    /// Always copy the block out of the input buffer.
+    Copy,
+    /// Keep the input buffer only if it is exactly the block's own allocation, see
+    /// [`Block::exact_buffer`].
+    Exact,
+}
+
 impl Block {
     pub const HITMAP_ELEMS: usize = 4;
 
@@ -233,13 +245,40 @@ impl Block {
     }
 
     pub fn decode(buf: Bytes, uncompressed_capacity: usize) -> HummockResult<Self> {
-        Self::decode_with_copy(buf, uncompressed_capacity, false)
+        Self::decode_inner(buf, uncompressed_capacity, UncompressedBuffer::Slice)
+    }
+
+    /// Decodes a block that outlives the read that produced `buf`, typically because it goes
+    /// into the block cache.
+    ///
+    /// An uncompressed block is normally a slice of `buf`, and `buf` may itself be a slice of a
+    /// much larger buffer: an HTTP read buffer of the object store client, or a fixed-size read
+    /// buffer of the local file system engine. Keeping such a slice keeps the whole buffer alive
+    /// while the cache only charges the block's own bytes. This function keeps `buf` only when
+    /// it is the sole handle to an allocation that ends where the block ends (see
+    /// `Block::exact_buffer`), and copies the block out otherwise. Compressed blocks are
+    /// always decompressed into a buffer of their exact size, so they are never copied.
+    pub fn decode_owned(buf: Bytes, uncompressed_capacity: usize) -> HummockResult<Self> {
+        Self::decode_inner(buf, uncompressed_capacity, UncompressedBuffer::Exact)
     }
 
     pub fn decode_with_copy(
         buf: Bytes,
         uncompressed_capacity: usize,
         copy: bool,
+    ) -> HummockResult<Self> {
+        let policy = if copy {
+            UncompressedBuffer::Copy
+        } else {
+            UncompressedBuffer::Slice
+        };
+        Self::decode_inner(buf, uncompressed_capacity, policy)
+    }
+
+    fn decode_inner(
+        buf: Bytes,
+        uncompressed_capacity: usize,
+        policy: UncompressedBuffer,
     ) -> HummockResult<Self> {
         // Verify checksum.
 
@@ -248,18 +287,16 @@ impl Block {
 
         // Decompress.
         let compression = CompressionAlgorithm::decode(&mut &buf[buf.len() - 9..buf.len() - 8])?;
-        let compressed_data = &buf[..buf.len() - 9];
+        let data_end = buf.len() - 9;
 
         let buf = match compression {
-            CompressionAlgorithm::None => {
-                if copy {
-                    Bytes::copy_from_slice(&buf[0..(buf.len() - 9)])
-                } else {
-                    buf.slice(0..(buf.len() - 9))
-                }
-            }
+            CompressionAlgorithm::None => match policy {
+                UncompressedBuffer::Slice => buf.slice(0..data_end),
+                UncompressedBuffer::Copy => Bytes::copy_from_slice(&buf[0..data_end]),
+                UncompressedBuffer::Exact => Self::exact_buffer(buf).slice(0..data_end),
+            },
             CompressionAlgorithm::Lz4 => {
-                let mut decoder = lz4::Decoder::new(compressed_data.reader())
+                let mut decoder = lz4::Decoder::new(buf[..data_end].reader())
                     .map_err(HummockError::decode_error)?;
                 let mut decoded = Vec::with_capacity(uncompressed_capacity);
                 let read_size = decoder
@@ -269,7 +306,7 @@ impl Block {
                 Bytes::from(decoded)
             }
             CompressionAlgorithm::Zstd => {
-                let mut decoder = zstd::Decoder::new(compressed_data.reader())
+                let mut decoder = zstd::Decoder::new(buf[..data_end].reader())
                     .map_err(HummockError::decode_error)?;
                 let mut decoded = Vec::with_capacity(uncompressed_capacity);
                 let read_size = decoder
@@ -281,6 +318,28 @@ impl Block {
         };
 
         Ok(Self::decode_from_raw(buf))
+    }
+
+    /// Returns `buf` itself when it is the only handle to its allocation and its last byte is
+    /// the last byte of that allocation, and an exact-size copy of it otherwise.
+    ///
+    /// `Bytes` does not expose the size of the allocation it points into, so this is the
+    /// strongest check available without copying: a buffer still shared with another handle
+    /// (the rest of an HTTP read buffer, other blocks of the same read, a pooled read buffer)
+    /// or followed by unused capacity is copied, whatever its size, because the copy costs a
+    /// `memcpy` of one block right after an object store read, which is orders of magnitude
+    /// slower. A buffer assembled for this read alone (several network frames concatenated,
+    /// a decompressed block, a block built in memory) passes the check and is not copied.
+    ///
+    /// The bytes of the allocation before `buf` are not visible either. They only stay hidden
+    /// when a producer sliced off and dropped the front of a buffer whose end is exactly the
+    /// end of `buf`, which our readers do not do except by coincidence.
+    pub(crate) fn exact_buffer(buf: Bytes) -> Bytes {
+        match buf.try_into_mut() {
+            Ok(owned) if owned.capacity() == owned.len() => owned.freeze(),
+            Ok(owned) => Bytes::copy_from_slice(&owned),
+            Err(shared) => Bytes::copy_from_slice(&shared),
+        }
     }
 
     pub fn decode_from_raw(buf: Bytes) -> Self {
@@ -1363,5 +1422,138 @@ mod tests {
             assert_eq!(shortened.user_key.table_key.as_ref(), b"abcd");
             assert_invariant(&prev, &shortened, &next);
         }
+    }
+
+    /// Encodes a block of `n` small entries with `compression`; returns the encoded bytes and
+    /// the uncompressed size.
+    fn encode_block_for_test(n: usize, compression: CompressionAlgorithm) -> (Vec<u8>, usize) {
+        let mut builder = BlockBuilder::new(BlockBuilderOptions {
+            compression_algorithm: compression,
+            ..Default::default()
+        });
+        for i in 0..n {
+            let key = format!("key-{i:06}");
+            builder.add_for_test(
+                construct_full_key_struct_for_test(0, key.as_bytes(), 1),
+                b"value",
+            );
+        }
+        let capacity = builder.uncompressed_block_size();
+        (builder.build().to_vec(), capacity)
+    }
+
+    /// Bytes kept alive by the block's data once the block is the only user of its buffer,
+    /// counted from the block's first byte. Panics if another handle still shares the buffer.
+    fn retained_by(block: Box<Block>) -> usize {
+        let data = block.data.clone();
+        drop(block);
+        data.try_into_mut()
+            .expect("the block's buffer is still shared")
+            .capacity()
+    }
+
+    /// Asserts that the block cache charges (nearly) everything the block keeps alive: the
+    /// weight counts `raw().len()` bytes of data, the 9-byte trailer of an uncompressed block
+    /// that was kept in place is the only difference allowed.
+    fn assert_charged_is_retained(block: Box<Block>) {
+        let charged = block.raw().len();
+        assert!(block.estimated_memory_weight() >= charged);
+        let retained = retained_by(block);
+        assert!(
+            retained <= charged + 9,
+            "retained {retained} bytes, charged {charged}"
+        );
+    }
+
+    #[test]
+    fn test_decode_owned_keeps_exact_buffer() {
+        let (encoded, capacity) = encode_block_for_test(200, CompressionAlgorithm::None);
+        let buf = Bytes::from(encoded);
+        let ptr = buf.as_ptr();
+        let block = Box::new(Block::decode_owned(buf, capacity).unwrap());
+        // Not copied: the block points into the buffer it was given.
+        assert_eq!(block.raw().as_ptr(), ptr);
+        assert_charged_is_retained(block);
+    }
+
+    #[test]
+    fn test_decode_owned_copies_out_of_larger_buffer() {
+        let (encoded, capacity) = encode_block_for_test(200, CompressionAlgorithm::None);
+        // Like a read buffer of the local file system engine: 2 MiB reserved, one block used.
+        let mut read_buf = BytesMut::with_capacity(2 << 20);
+        read_buf.put_slice(&encoded);
+        let buf = read_buf.freeze();
+        let ptr = buf.as_ptr();
+
+        // Without the copy, the block keeps the whole read buffer alive.
+        let sliced = Box::new(Block::decode(buf.clone(), capacity).unwrap());
+        assert_eq!(sliced.raw().as_ptr(), ptr);
+        let owned = Box::new(Block::decode_owned(buf, capacity).unwrap());
+        assert_ne!(owned.raw().as_ptr(), ptr);
+        assert_eq!(owned.raw(), sliced.raw());
+        assert!(retained_by(sliced) >= 2 << 20);
+        assert_charged_is_retained(owned);
+    }
+
+    #[test]
+    fn test_decode_owned_copies_out_of_shared_buffer() {
+        let (encoded, capacity) = encode_block_for_test(200, CompressionAlgorithm::None);
+        // Like an HTTP read buffer: the block is a slice, other handles share the buffer.
+        let mut whole = encoded.clone();
+        whole.extend_from_slice(&encoded);
+        let whole = Bytes::from(whole);
+        let first = whole.slice(0..encoded.len());
+        let block = Box::new(Block::decode_owned(first, capacity).unwrap());
+        assert!(!whole.as_ptr_range().contains(&block.raw().as_ptr()));
+        drop(whole);
+        assert_charged_is_retained(block);
+
+        // The last block of a buffer still shared with another handle is copied too.
+        let whole = Bytes::from([&encoded[..], &encoded[..]].concat());
+        let last = whole.slice(encoded.len()..);
+        let block = Box::new(Block::decode_owned(last, capacity).unwrap());
+        assert!(!whole.as_ptr_range().contains(&block.raw().as_ptr()));
+    }
+
+    #[test]
+    fn test_decode_owned_compressed_block() {
+        for compression in [CompressionAlgorithm::Lz4, CompressionAlgorithm::Zstd] {
+            let (encoded, capacity) = encode_block_for_test(200, compression);
+            let mut read_buf = BytesMut::with_capacity(2 << 20);
+            read_buf.put_slice(&encoded);
+            let buf = read_buf.freeze();
+            // A decompressed block owns a buffer of its exact size, with or without the copy.
+            let block = Box::new(Block::decode(buf.clone(), capacity).unwrap());
+            assert_eq!(block.raw().len(), capacity);
+            assert_charged_is_retained(block);
+            let block = Box::new(Block::decode_owned(buf, capacity).unwrap());
+            assert_charged_is_retained(block);
+        }
+    }
+
+    #[test]
+    fn test_exact_buffer() {
+        // Sole owner of an exact allocation: kept.
+        let exact = Bytes::from(vec![7u8; 1000]);
+        let ptr = exact.as_ptr();
+        assert_eq!(Block::exact_buffer(exact).as_ptr(), ptr);
+
+        // Sole owner with unused capacity after it: copied.
+        let mut spare = BytesMut::with_capacity(4096);
+        spare.put_slice(&[7u8; 1000]);
+        let spare = spare.freeze();
+        let ptr = spare.as_ptr();
+        let copied = Block::exact_buffer(spare);
+        assert_ne!(copied.as_ptr(), ptr);
+        assert_eq!(copied.len(), 1000);
+
+        // Shared with another handle: copied.
+        let shared = Bytes::from(vec![7u8; 1000]);
+        let other = shared.clone();
+        assert_ne!(Block::exact_buffer(shared).as_ptr(), other.as_ptr());
+
+        // A static buffer is never unique: copied.
+        let fixed = Bytes::from_static(b"static block bytes");
+        assert_ne!(Block::exact_buffer(fixed.clone()).as_ptr(), fixed.as_ptr());
     }
 }

@@ -513,6 +513,10 @@ impl SstableStore {
         self.recent_filter
             .extend([(object_id, usize::MAX), (object_id, block_index)]);
 
+        // A block that goes into the cache must not keep the read buffer alive, see
+        // `Block::decode_owned`. Other blocks only live as long as the read.
+        let keep_block = matches!(policy, CachePolicy::Fill(_));
+
         // future: fetch block if hybrid cache miss
         let fetch_block = async move {
             let block_data = match store
@@ -531,8 +535,12 @@ impl SstableStore {
                     return Err(HummockError::from(e));
                 }
             };
-            let block = Box::new(Block::decode(block_data, uncompressed_capacity)?);
-            Ok(block)
+            let block = if keep_block {
+                Block::decode_owned(block_data, uncompressed_capacity)?
+            } else {
+                Block::decode(block_data, uncompressed_capacity)?
+            };
+            Ok(Box::new(block))
         };
 
         match policy {

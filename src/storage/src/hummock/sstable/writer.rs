@@ -190,8 +190,9 @@ impl SstableWriter for BatchUploadWriter {
     async fn write_block_bytes(&mut self, block: Bytes, meta: &BlockMeta) -> HummockResult<()> {
         self.buf.extend_from_slice(&block);
         if let CachePolicy::Fill(_) = self.policy {
+            // `block` may be a slice of a larger read buffer: do not cache that buffer.
             self.block_info
-                .push(Block::decode(block, meta.uncompressed_size as usize)?);
+                .push(Block::decode_owned(block, meta.uncompressed_size as usize)?);
         }
         Ok(())
     }
@@ -297,7 +298,8 @@ impl SstableWriter for StreamingUploadWriter {
     async fn write_block_bytes(&mut self, block: Bytes, meta: &BlockMeta) -> HummockResult<()> {
         self.data_len += block.len();
         if let CachePolicy::Fill(_) = self.policy {
-            let block = Block::decode(block.clone(), meta.uncompressed_size as usize)?;
+            // `block` may be a slice of a larger read buffer: do not cache that buffer.
+            let block = Block::decode_owned(block.clone(), meta.uncompressed_size as usize)?;
             self.blocks.push(block);
         }
         self.object_uploader
