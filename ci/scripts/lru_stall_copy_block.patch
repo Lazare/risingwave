@@ -1,0 +1,20 @@
+diff --git a/src/storage/src/hummock/sstable_store.rs b/src/storage/src/hummock/sstable_store.rs
+index cb5ef75ede..53374f86b5 100644
+--- a/src/storage/src/hummock/sstable_store.rs
++++ b/src/storage/src/hummock/sstable_store.rs
+@@ -531,7 +531,14 @@ impl SstableStore {
+                     return Err(HummockError::from(e));
+                 }
+             };
+-            let block = Box::new(Block::decode(block_data, uncompressed_capacity)?);
++            // Prototype: an uncompressed block is a slice of the buffer of the read, which can be
++            // much larger than the block (2 MiB per read with the local file system engine).
++            // Copy it out, so that the cached block only holds its own bytes.
++            let block = Box::new(Block::decode_with_copy(
++                block_data,
++                uncompressed_capacity,
++                true,
++            )?);
+             Ok(block)
+         };
+ 
