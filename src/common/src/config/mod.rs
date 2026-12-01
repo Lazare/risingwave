@@ -347,6 +347,10 @@ pub mod default {
             2.0
         }
 
+        pub fn memory_manager_exhausted_warn_threshold_secs() -> u64 {
+            60
+        }
+
         pub fn memory_controller_eviction_factor_graceful() -> f64 {
             1.5
         }

@@ -34,6 +34,11 @@ pub struct MemoryManagerConfig {
     pub eviction_factor_graceful: f64,
     pub eviction_factor_aggressive: f64,
 
+    /// A warning is written when the memory stays above the aggressive threshold for this many
+    /// seconds, see `streaming.developer.memory_manager_exhausted_warn_threshold_secs`. 0
+    /// disables it.
+    pub exhausted_warn_threshold_secs: u64,
+
     pub metrics: Arc<StreamingMetrics>,
 }
 
