@@ -812,6 +812,17 @@ impl CreatingStreamingJobControl {
         } else {
             (None, None)
         };
+        // Probe of the scratch branch.
+        tracing::info!(
+            target: "epoch_probe",
+            point = "meta_inject",
+            partial_graph_id = %partial_graph_id,
+            epoch = barrier_info.curr_epoch.value().0 >> 16,
+            checkpoint = barrier_info.kind.is_checkpoint(),
+            has_mutation = mutation.is_some(),
+            pending = partial_graph_manager.pending_barrier_num(partial_graph_id),
+            "probe"
+        );
         partial_graph_manager.inject_barrier(
             partial_graph_id,
             mutation,

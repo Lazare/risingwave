@@ -1,0 +1,336 @@
+# Temporary workflow of a scratch branch: length of the epochs downstream of a locality provider
+# while a materialized view is created with snapshot backfill, and what its aggregation holds.
+# Builds this branch (debug and release), which carries timing probes (`epoch_probe` lines of the
+# node log), and runs `ci/scripts/lru_stall.sh` on one wide table, one variant per job.
+# Synthetic data only.
+name: Locality Epoch Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/dirty-groups-*'
+
+concurrency:
+  group: locality-epoch-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_TAG: integration-v3.1.2-plan-reduction-rc10
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+
+jobs:
+  build-debug:
+    name: build debug
+    if: ${{ !contains(github.event.head_commit.message, '[no-debug]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked  -p risingwave_cmd_all
+          zstd -T0 -3 target/debug/risingwave -o risingwave.zst
+          ls -la risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-debug
+          path: risingwave.zst
+          retention-days: 5
+
+  build-release:
+    name: build release
+    if: ${{ !contains(github.event.head_commit.message, '[no-release]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked --release -p risingwave_cmd_all
+          zstd -T0 -3 target/release/risingwave -o risingwave.zst
+          ls -la risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-release
+          path: risingwave.zst
+          retention-days: 5
+
+  locality-debug:
+    # One wide table, a materialized view with one `internal_last_seen_value` and eight `min` and
+    # `max` calls created on it with snapshot backfill, barrier interval 2000 ms and checkpoint
+    # frequency 15 from the start of the cluster, small changes of the table meanwhile.
+    # `lp`: a locality provider in front of the aggregation; `nolp`: without. `nobound`: the
+    # aggregation keeps its dirty groups until the barrier, as before the bound.
+    name: ${{ matrix.name }}
+    needs: build-debug
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-debug]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: lp-nobound-debug, nobound: true, env_line: 'LOCALITY=always W_ROWS=300000 MAX_MINUTES=80 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
+          - { name: lp-bound-debug, nobound: false, env_line: 'LOCALITY=always W_ROWS=300000 MAX_MINUTES=80 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
+          - { name: nolp-nobound-debug, nobound: true, env_line: 'LOCALITY=off W_ROWS=300000 MAX_MINUTES=80 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      # The binaries of an earlier run are used when `ci/scripts/locality_bin_run.txt` names it.
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/locality_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-debug
+          path: bin
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          echo "BIN_OVERRIDE=bin/risingwave" >> "$GITHUB_ENV"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE_TAG"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+          nproc; free -h; df -h / /mnt
+      - name: Run the scenario
+        run: |
+          extra=""
+          if [ "${{ matrix.nobound }}" = true ]; then
+            extra=$(printf '[streaming.developer]\nhash_agg_max_dirty_groups_heap_size = 1152921504606846976')
+          fi
+          env LAUNCH=standalone SIDE_MEM_MB=1200 STORE=azurite ROWS_A=1000 FANOUT=4 BURST_ROWS=0 BY_ROWS=0 \
+            SNAPSHOT_BACKFILL=true JOBSET=v4 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 \
+            BARRIER_MS=2000 CKPT_FREQ=15 DUMP_EVERY_S=120 MAX_DUMPS=40 EXTRA_CONFIG="$extra" \
+            ${{ matrix.env_line }} timeout --signal=TERM --kill-after=120 120m \
+            bash ci/scripts/lru_stall.sh "$IMAGE" out
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          set +e
+          sudo chmod -R a+rX out
+          rm -rf out/heap
+          grep -a 'epoch_probe' out/node.log > out/probe.log
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/system_params.txt out/setup.log 2> /dev/null | tail -4
+            cat out/plan_v4.txt 2> /dev/null | cut -c1-200
+            grep -v 'burst statement' out/summary.txt 2> /dev/null | cut -c1-240
+            awk '/^stream_agg_dirty_groups_heap_size/ && $2 + 0 > m {m = $2 + 0} /^stream_agg_dirty_groups_count/ && $2 + 0 > c {c = $2 + 0}
+                 END {printf "max_dirty_groups_heap_mb_one_actor=%d max_dirty_groups_count_one_actor=%d\n", m / 1048576, c}' out/metrics.log
+            awk '$5 != "NA" && $5 + 0 > m {m = $5 + 0; t = $1} END {printf "max_cgroup_mb=%d at %s\n", m, t}' out/lag.log
+            echo "probe lines: $(wc -l < out/probe.log)"
+            echo "-- the 12 epochs of the aggregation with the most rows"
+            grep -a 'point="agg_barrier"\|point=agg_barrier' out/probe.log | sed -E 's/.*epoch_probe: probe //; s/.*probe point/point/' \
+              | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^rows=/) {split($i, a, "="); print a[2], $0}}' | sort -rn | head -12 | cut -d' ' -f2- | cut -c1-330
+            echo "-- the 12 slowest barriers of the job at meta"
+            grep -a 'meta_collected' out/probe.log | sed -E 's/.*probe point/point/; s/.*epoch_probe: probe //' \
+              | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^latency_ms=/) {split($i, a, "="); print a[2], $0}}' | sort -rn | head -12 | cut -d' ' -f2- | cut -c1-200
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          tail -c 60000000 out/node.log > out/node-tail.log
+          [ "$(wc -c < out/node.log)" -gt 200000000 ] && rm -f out/node.log
+          true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7
+  locality-release:
+    # One wide table, a materialized view with one `internal_last_seen_value` and eight `min` and
+    # `max` calls created on it with snapshot backfill, barrier interval 2000 ms and checkpoint
+    # frequency 15 from the start of the cluster, small changes of the table meanwhile.
+    # `lp`: a locality provider in front of the aggregation; `nolp`: without. `nobound`: the
+    # aggregation keeps its dirty groups until the barrier, as before the bound.
+    name: ${{ matrix.name }}
+    needs: build-release
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-release]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: lp-nobound-release, nobound: true, env_line: 'LOCALITY=always W_ROWS=2000000 MAX_MINUTES=60 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
+          - { name: lp-bound-release, nobound: false, env_line: 'LOCALITY=always W_ROWS=2000000 MAX_MINUTES=60 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
+          - { name: nolp-nobound-release, nobound: true, env_line: 'LOCALITY=off W_ROWS=2000000 MAX_MINUTES=60 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      # The binaries of an earlier run are used when `ci/scripts/locality_bin_run.txt` names it.
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/locality_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-release
+          path: bin
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          echo "BIN_OVERRIDE=bin/risingwave" >> "$GITHUB_ENV"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE_TAG"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+          nproc; free -h; df -h / /mnt
+      - name: Run the scenario
+        run: |
+          extra=""
+          if [ "${{ matrix.nobound }}" = true ]; then
+            extra=$(printf '[streaming.developer]\nhash_agg_max_dirty_groups_heap_size = 1152921504606846976')
+          fi
+          env LAUNCH=standalone SIDE_MEM_MB=1200 STORE=azurite ROWS_A=1000 FANOUT=4 BURST_ROWS=0 BY_ROWS=0 \
+            SNAPSHOT_BACKFILL=true JOBSET=v4 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 \
+            BARRIER_MS=2000 CKPT_FREQ=15 DUMP_EVERY_S=120 MAX_DUMPS=40 EXTRA_CONFIG="$extra" \
+            ${{ matrix.env_line }} timeout --signal=TERM --kill-after=120 120m \
+            bash ci/scripts/lru_stall.sh "$IMAGE" out
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          set +e
+          sudo chmod -R a+rX out
+          rm -rf out/heap
+          grep -a 'epoch_probe' out/node.log > out/probe.log
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/system_params.txt out/setup.log 2> /dev/null | tail -4
+            cat out/plan_v4.txt 2> /dev/null | cut -c1-200
+            grep -v 'burst statement' out/summary.txt 2> /dev/null | cut -c1-240
+            awk '/^stream_agg_dirty_groups_heap_size/ && $2 + 0 > m {m = $2 + 0} /^stream_agg_dirty_groups_count/ && $2 + 0 > c {c = $2 + 0}
+                 END {printf "max_dirty_groups_heap_mb_one_actor=%d max_dirty_groups_count_one_actor=%d\n", m / 1048576, c}' out/metrics.log
+            awk '$5 != "NA" && $5 + 0 > m {m = $5 + 0; t = $1} END {printf "max_cgroup_mb=%d at %s\n", m, t}' out/lag.log
+            echo "probe lines: $(wc -l < out/probe.log)"
+            echo "-- the 12 epochs of the aggregation with the most rows"
+            grep -a 'point="agg_barrier"\|point=agg_barrier' out/probe.log | sed -E 's/.*epoch_probe: probe //; s/.*probe point/point/' \
+              | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^rows=/) {split($i, a, "="); print a[2], $0}}' | sort -rn | head -12 | cut -d' ' -f2- | cut -c1-330
+            echo "-- the 12 slowest barriers of the job at meta"
+            grep -a 'meta_collected' out/probe.log | sed -E 's/.*probe point/point/; s/.*epoch_probe: probe //' \
+              | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^latency_ms=/) {split($i, a, "="); print a[2], $0}}' | sort -rn | head -12 | cut -d' ' -f2- | cut -c1-200
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          tail -c 60000000 out/node.log > out/node-tail.log
+          [ "$(wc -c < out/node.log)" -gt 200000000 ] && rm -f out/node.log
+          true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7

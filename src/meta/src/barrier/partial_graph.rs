@@ -154,6 +154,17 @@ impl PartialGraphRunningState {
         temp_ref: &'a CollectedBarrierTempRef,
     ) -> Option<CollectedBarrier<'a>> {
         if let Some((epoch, info)) = self.barrier_item_collector.barrier_collected() {
+            // Probe of the scratch branch: barriers of a job being created.
+            if epoch.curr < (1 << 40) {
+                tracing::info!(
+                    target: "epoch_probe",
+                    point = "meta_collected",
+                    epoch = epoch.curr >> 16,
+                    latency_ms = (info.elapsed_secs() * 1000.0) as u64,
+                    inflight = self.barrier_item_collector.inflight_barrier_num(),
+                    "probe"
+                );
+            }
             self.stat
                 .observe_barrier_latency(epoch, info.elapsed_secs());
             self.stat.observe_barrier_num(

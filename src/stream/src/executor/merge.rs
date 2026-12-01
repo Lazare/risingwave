@@ -331,8 +331,16 @@ where
                     Message::Chunk(chunk)
                 }
                 DispatcherMessage::Barrier(barrier) => {
+                    // Probe of the scratch branch: barriers of a job being created.
+                    let probe = barrier.epoch.curr < (1 << 40);
+                    if probe {
+                        tracing::info!(target: "epoch_probe", point = "merge_recv", actor_id = %actor_id, epoch = barrier.epoch.curr >> 16, "probe");
+                    }
                     let (barrier, new_inputs) =
                         barrier_buffer.pop_barrier_with_inputs(barrier).await?;
+                    if probe {
+                        tracing::info!(target: "epoch_probe", point = "merge_yield", actor_id = %actor_id, epoch = barrier.epoch.curr >> 16, "probe");
+                    }
 
                     if let Some(Mutation::Update(UpdateMutation { dispatchers, .. })) =
                         barrier.mutation.as_deref()

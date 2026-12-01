@@ -88,6 +88,18 @@ enable_selective_barrier = $([ "$SELECTIVE" = on ] && echo true || echo false)
 dir = "/out/heap"
 $EXTRA_CONFIG
 EOF
+# SYSTEM_IN_CONFIG=1: the barrier interval and the checkpoint frequency are initial values of the
+# cluster instead of ALTER SYSTEM statements after its start (which can leave a node with a
+# SQLite meta store unable to answer).
+SYSTEM_IN_CONFIG=${SYSTEM_IN_CONFIG:-0}
+if [ "$SYSTEM_IN_CONFIG" = 1 ]; then
+  cat >> "$OUT/cfg/rw.toml" <<EOF
+
+[system]
+barrier_interval_ms = $BARRIER_MS
+checkpoint_frequency = $CKPT_FREQ
+EOF
+fi
 
 docker rm -f rw > /dev/null 2>&1 || true
 BIN_MOUNT=()
@@ -248,10 +260,15 @@ node_state() { docker inspect -f '{{.State.Status}} oom_killed={{.State.OOMKille
 
 "${RW[@]}" -c "select version();" | tee "$OUT/version.txt"
 
-"${RW[@]}" <<EOF || exit 2
+if [ "$SYSTEM_IN_CONFIG" != 1 ]; then
+  "${RW[@]}" <<EOF || exit 2
 alter system set barrier_interval_ms = $BARRIER_MS;
 alter system set checkpoint_frequency = $CKPT_FREQ;
 alter system set max_concurrent_creating_streaming_jobs = $MAX_CREATING;
+EOF
+fi
+"${RW[@]}" -c "show parameters;" 2> /dev/null | grep -E 'barrier_interval_ms|checkpoint_frequency' | tee "$OUT/system_params.txt"
+"${RW[@]}" <<EOF || exit 2
 create table a (id int primary key, grp int, kind varchar, amount bigint, payload varchar);
 create table b (a_id int primary key, st varchar, r1 varchar, decided_at timestamptz, note varchar);
 create table d (grp int, k int, label varchar, primary key (grp, k));
@@ -286,7 +303,11 @@ if [ "$W_ROWS" -gt 0 ]; then
     "${RW[@]}" -c "insert into w select g, g % 1000, 1, repeat(md5(g::varchar), 8), repeat(md5((g + 1)::varchar), 8), repeat(md5((g + 2)::varchar), 8) from generate_series($lo, $hi) g;" || exit 2
     echo "$(date -u +%H:%M:%S) w rows up to $hi" >> "$OUT/setup.log"
   done
+  if [ "${NO_BLOCKER:-0}" = 1 ]; then
+    "${RW[@]}" -c "flush;" || exit 2
+  else
   "${RW[@]}" -c "flush; set streaming_parallelism = 2; set streaming_use_snapshot_backfill = false; create materialized view blocker as select grp, count(*) as c, sum(g) as s from (select grp, generate_series(1, amp) as g from w) x group by grp; flush;" || exit 2
+  fi
   echo "$(ts) wide table loaded rss_mb=$(rss_mb)" | tee -a "$OUT/setup.log"
 fi
 BY_DOWN="select id, max(payload) as mp, count(*) as c from (select id + 1000000 as id, payload from idle union all select id, payload from ma) u group by id"
@@ -366,6 +387,11 @@ traffic() {
     i=$((i + 1))
     lo=$(((i * 37) % ROWS_A + 1))
     timeout 20 "${RW[@]}" -c "update a set amount = amount + 1 where id between $lo and $((lo + 20)); update b set note = md5('$i') where a_id between $lo and $((lo + 20));" > /dev/null 2>&1 || true
+    # W_TRAFFIC=1: the wide table changes too while the jobs on it are created.
+    if [ "${W_TRAFFIC:-0}" = 1 ] && [ "$W_ROWS" -gt 0 ]; then
+      wlo=$(((i * 7919) % W_ROWS + 1))
+      timeout 20 "${RW[@]}" -c "update w set amp = amp + 1 where id between $wlo and $((wlo + 50));" > /dev/null 2>&1 || true
+    fi
     sleep 1
   done
 }
@@ -420,6 +446,9 @@ select id, grp, p1, p2, p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, 
 # `max` calls, which keep their input in state tables (the input is not append-only).
 SQL[v3]="create materialized view v3 as
 select id, grp, max(p1) as a1, max(p2) as a2, max(p3) as a3, max(amp) as a4, min(p1) as i1, min(p2) as i2, min(p3) as i3, min(amp) as i4, count(*) as c from (select w.id, w.grp, w.amp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id, grp"
+# `v4`: the mixed aggregation directly on the wide table, one row per group.
+SQL[v4]="create materialized view v4 as
+select id, grp, max(p1) as a1, max(p2) as a2, max(p3) as a3, max(amp) as a4, min(p1) as i1, min(p2) as i2, min(p3) as i3, min(amp) as i4, count(*) as c from w group by id, grp"
 SQL[v2]="create materialized view v2 as
 select id, max(grp) as grp, max(p1) as p1, max(p2) as p2, max(p3) as p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id"
 
@@ -427,6 +456,7 @@ SESSION="set streaming_parallelism = 2; set streaming_use_snapshot_backfill = $S
 # LOCALITY=always: a locality provider in front of the aggregations of the jobs, whose backfill
 # then delivers the rows in the order of the group key.
 [ "${LOCALITY:-}" = always ] && SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = 'always';"
+[ "${LOCALITY:-}" = off ] && SESSION="$SESSION set enable_locality_backfill = false;"
 for j in $JOBSET; do
   "${RW[@]}" -c "$SESSION explain ${SQL[$j]};" > "$OUT/plan_$j.txt" 2>&1 || true
 done

@@ -14,10 +14,9 @@ permissions:
   contents: read
   actions: read
 
+# Disabled while `locality-epoch-check.yml` runs on the branch: started by hand only.
 on:
-  push:
-    branches:
-      - 'proto/dirty-groups-*'
+  workflow_dispatch:
 
 concurrency:
   group: dirty-groups-check-${{ github.ref }}
