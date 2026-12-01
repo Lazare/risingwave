@@ -54,8 +54,12 @@ SLOT = "sbl_slot"
 # the interpreter): tmux sends SIGCONT to the processes of a window whose command is stopped.
 COMPUTE_PATTERN = r"^[^ ]*bin/risingwave/compute-node"
 LOG_DIR = ".risingwave/log"
-# Logged by the backfill executor at a barrier that wakes its fragment up (debug level).
+# Logged by the backfill executor at a barrier that wakes its fragment up, at debug level
+# (RUST_LOG target `risingwave_stream::executor::backfill::cdc::cdc_backfill`).
 WAKE_UP_LOG = "woken up by a barrier that skips epochs"
+# Logged by the scheduler for every periodic barrier, at debug level (RUST_LOG target
+# `risingwave_meta::barrier::checkpoint::selective`).
+PLAN_LOG = "selective barrier plan full="
 
 
 class SqlError(Exception):
@@ -86,6 +90,22 @@ def grep_logs(needle):
                 if needle in line:
                     lines.append(f"{name}: {line.strip()[:400]}")
     return lines
+
+
+def wake_up_plans(since):
+    """Barriers planned since the given time (UTC, ISO format) that wake fragments up without
+    being delivered to every fragment, i.e. because fragments rang. None if the scheduler does
+    not log its plans."""
+    logged, count = False, 0
+    for name in sorted(os.listdir(LOG_DIR)):
+        with open(os.path.join(LOG_DIR, name), errors="replace") as f:
+            for line in f:
+                if PLAN_LOG not in line:
+                    continue
+                logged = True
+                if line[:19] >= since and "full=false" in line and " waking=0 " not in line:
+                    count += 1
+    return count if logged else None
 
 
 def compute_pids():
@@ -250,6 +270,7 @@ class Test:
         writer = threading.Thread(target=self.write_loop, daemon=True)
         writer.start()
         started = time.time()
+        started_utc = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
         self.stall_loop()
         # How far the backfills are when the node stops lagging: they must still be running
         # for the test to mean anything.
@@ -278,9 +299,16 @@ class Test:
             sys.exit(f"FAILED: tables did not converge (upstream, RisingWave): {diffs}")
         self.check_views()
         self.report_panics()
+        # Whether fragments slept and woke up while the node lagged, as far as the debug logs
+        # tell: barriers that woke fragments up (scheduler), and how many times a backfill
+        # executor handled one. "not logged" when the debug level is off for the target.
+        plans = wake_up_plans(started_utc)
         wake_ups = len(grep_logs(WAKE_UP_LOG))
+        if plans == 0:
+            print("WARNING: no fragment woke up during the stops, the test checked nothing")
         print(f"PASSED stalls={self.stalls} upstream_changes={self.changes} "
-              f"backfill_wake_ups_logged={wake_ups}")
+              f"wake_up_barriers={'not logged' if plans is None else plans} "
+              f"backfill_wake_ups={wake_ups if wake_ups else 'not logged'}")
 
 
 def main():
