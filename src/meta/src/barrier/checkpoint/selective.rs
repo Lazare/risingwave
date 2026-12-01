@@ -883,7 +883,7 @@ mod tests {
             }))),
             ..Default::default()
         };
-        let graph = vec![
+        let graph = [
             fragment(1, &[Source, Dml, Mview], vec![], 1, 1, 11),
             fragment(
                 2,
