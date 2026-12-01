@@ -1,0 +1,310 @@
+# Temporary workflow of the validation branch `proto/memory-small-fixes-ci` (synthetic data only):
+# the branches `fork/block-cache-exact-buffers` and `fork/memory-manager-exhausted-warning`.
+# - checks: clippy and unit tests of the touched crates on this tree, config docs up to date;
+# - alone: each fork branch builds and passes its tests alone on the tag;
+# - bench: micro-benchmark of `Block::decode_owned`;
+# - node: release build of this tree, then the scenarios of `ci/scripts/memfix_scenario.sh`
+#   (A/B memory and read cost of the block cache with Azurite and MinIO, warning of the memory
+#   manager).
+# Commit message tags: `[no-checks]` skips checks, alone and bench; `[no-node]` skips the build and
+# the scenarios.
+name: Memfix Check
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'proto/memory-small-fixes-*'
+
+concurrency:
+  group: memfix-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_TARGET_DIR: /mnt/target
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  checks:
+    name: ${{ matrix.name }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-checks]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # This tree: clippy and the unit tests of the touched crates.
+          - { name: checks, ref: '' }
+          # Each fork branch alone on the tag.
+          - { name: alone-block-cache, ref: 'fork/block-cache-exact-buffers' }
+          - { name: alone-memory-manager, ref: 'fork/memory-manager-exhausted-warning' }
+          # Micro-benchmark, release profile.
+          - { name: bench, ref: '' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /mnt/swapfile-build
+          sudo chmod 600 /mnt/swapfile-build
+          sudo mkswap /mnt/swapfile-build
+          sudo swapon /mnt/swapfile-build
+          sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+          df -h / /mnt
+          free -h
+      - name: Install build dependencies
+        run: |
+          # The package mirrors are sometimes unreachable for a few minutes: retry.
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add clippy
+          rustup show
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Install cargo-nextest
+        if: ${{ matrix.name != 'bench' }}
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-nextest
+
+      - name: Clippy of the touched crates
+        id: clippy
+        if: ${{ matrix.name == 'checks' }}
+        run: |
+          cargo clippy --locked -p risingwave_storage -p risingwave_compute -p risingwave_common \
+            --all-targets -- -D warnings
+      - name: Unit tests of the touched crates
+        id: unit
+        if: ${{ matrix.name == 'checks' && !cancelled() }}
+        run: |
+          cargo nextest run --locked --no-fail-fast --lib \
+            -p risingwave_storage -p risingwave_compute -p risingwave_common
+      - name: Storage integration tests
+        id: hummock
+        if: ${{ matrix.name == 'checks' && !cancelled() }}
+        run: cargo nextest run --locked --no-fail-fast -p risingwave_hummock_test --features test
+
+      - name: Check of the branch alone
+        id: alone_check
+        if: ${{ startsWith(matrix.name, 'alone-') }}
+        run: |
+          git log --oneline -2
+          cargo check --locked -p risingwave_storage -p risingwave_compute -p risingwave_common \
+            --all-targets
+      - name: Tests of the branch alone
+        id: alone_tests
+        if: ${{ startsWith(matrix.name, 'alone-') && !cancelled() }}
+        run: |
+          if [ "${{ matrix.name }}" = alone-block-cache ]; then
+            cargo nextest run --locked --no-fail-fast -p risingwave_storage --lib -E 'test(/sstable::block::/)'
+          else
+            cargo nextest run --locked --no-fail-fast -p risingwave_compute --lib -E 'test(/memory::/)'
+          fi
+
+      # The config docs (`src/config/example.toml`, `src/config/docs.md`): the check that
+      # `./risedev generate-example-config` runs, with the files it would write on failure.
+      - name: Config docs up to date
+        id: config_docs
+        if: ${{ matrix.name != 'bench' && matrix.name != 'alone-block-cache' && !cancelled() }}
+        run: |
+          if ! cargo test --locked -p risingwave_common --lib config::tests::test_example_up_to_date; then
+            UPDATE_EXPECT=1 cargo test --locked -p risingwave_common --lib config::tests::test_example_up_to_date || true
+            mkdir -p out && git diff -- src/config > out/config-docs.diff
+            exit 1
+          fi
+
+      - name: Micro-benchmark of the block decode
+        id: bench
+        if: ${{ matrix.name == 'bench' }}
+        env:
+          CARGO_PROFILE_BENCH_DEBUG: '0'
+          CARGO_PROFILE_BENCH_INCREMENTAL: 'false'
+          CARGO_PROFILE_BENCH_SPLIT_DEBUGINFO: 'off'
+        run: |
+          mkdir -p out
+          nproc; lscpu | grep -E 'Model name|MHz' || true
+          cargo bench --locked -p risingwave_storage --features test --bench bench_block_decode_owned \
+            -- --noplot 2>&1 | tee out/bench.txt
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "## ${{ matrix.name }}"
+            echo ""
+            echo "| Step | Result |"
+            echo "|---|---|"
+            echo "| Clippy | ${{ steps.clippy.outcome }} |"
+            echo "| Unit tests | ${{ steps.unit.outcome }} |"
+            echo "| Storage integration tests | ${{ steps.hummock.outcome }} |"
+            echo "| Check alone | ${{ steps.alone_check.outcome }} |"
+            echo "| Tests alone | ${{ steps.alone_tests.outcome }} |"
+            echo "| Config docs | ${{ steps.config_docs.outcome }} |"
+            echo "| Bench | ${{ steps.bench.outcome }} |"
+            if [ -f out/bench.txt ]; then
+              echo '```'
+              grep -E '^block_|time:' out/bench.txt | head -40
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  build:
+    name: build node
+    if: ${{ !contains(github.event.head_commit.message, '[no-node]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      # Release optimizations without debug info.
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+      CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: 'off'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /mnt/swapfile-build
+          sudo chmod 600 /mnt/swapfile-build
+          sudo mkswap /mnt/swapfile-build
+          sudo swapon /mnt/swapfile-build
+          sudo mkdir -p /mnt/target && sudo chown "$USER" /mnt/target
+          df -h / /mnt
+      - name: Install build dependencies
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked -p risingwave_cmd_all --profile release
+          zstd -T0 -3 /mnt/target/release/risingwave -o risingwave.zst
+          ls -l risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-release
+          path: risingwave.zst
+          retention-days: 5
+
+  scenario:
+    name: ${{ matrix.scenario }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [ab-azurite, ab-minio, mm]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-release
+          path: bin
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd \
+              libssl-dev libsasl2-dev python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          ldd bin/risingwave | grep 'not found' || true
+          bin/risingwave --version || true
+          nproc; free -h; df -h / /mnt
+      - name: Run the scenario
+        run: bash ci/scripts/memfix_scenario.sh bin/risingwave out "${{ matrix.scenario }}"
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out || true
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || true
+          gzip -f out/node-*.log 2> /dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.scenario }}
+          path: out/
+          retention-days: 7

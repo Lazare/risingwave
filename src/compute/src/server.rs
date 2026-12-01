@@ -368,6 +368,26 @@ pub async fn compute_node_serve(
         )),
     );
 
+    // Validation branch only: memory held outside the streaming caches, as many MiB as the file
+    // named by `RW_CI_MM_BALLAST_FILE` says, re-read every second.
+    if let Some(path) = std::env::var_os("RW_CI_MM_BALLAST_FILE") {
+        std::thread::spawn(move || {
+            let mut ballast: Vec<u8> = Vec::new();
+            loop {
+                let mib: usize = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0);
+                if mib << 20 != ballast.len() {
+                    ballast = vec![1u8; mib << 20];
+                    tracing::info!(mib, "CI ballast");
+                }
+                std::hint::black_box(&ballast);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
+
     let heap_profiler = HeapProfiler::new(
         opts.total_memory_bytes,
         config.server.heap_profiling.clone(),

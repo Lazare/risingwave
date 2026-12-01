@@ -137,5 +137,10 @@ name = "bench_sstable_decode"
 harness = false
 required-features = ["test"]
 
+[[bench]]
+name = "bench_block_decode_owned"
+harness = false
+required-features = ["test"]
+
 [lints]
 workspace = true

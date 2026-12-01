@@ -101,6 +101,14 @@ macro_rules! impl_vector_index_meta_file {
 
 impl_vector_index_meta_file!(VectorFileMeta, PbHnswGraph);
 
+/// Validation branch only: with `RW_CI_SLICE_CACHED_BLOCKS` set, cached blocks are decoded as
+/// before the change (slices of the read buffer), for A/B measurements with one binary.
+static CI_SLICE_CACHED_BLOCKS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    let on = std::env::var_os("RW_CI_SLICE_CACHED_BLOCKS").is_some();
+    tracing::info!(on, "RW_CI_SLICE_CACHED_BLOCKS");
+    on
+});
+
 pub struct VectorMetaFileHolder<T> {
     _cache_entry: CacheEntry<HummockRawObjectId, HummockVectorIndexMetaFile>,
     ptr: *const T,
@@ -515,7 +523,7 @@ impl SstableStore {
 
         // A block that goes into the cache must not keep the read buffer alive, see
         // `Block::decode_owned`. Other blocks only live as long as the read.
-        let keep_block = matches!(policy, CachePolicy::Fill(_));
+        let keep_block = matches!(policy, CachePolicy::Fill(_)) && !*CI_SLICE_CACHED_BLOCKS;
 
         // future: fetch block if hybrid cache miss
         let fetch_block = async move {
