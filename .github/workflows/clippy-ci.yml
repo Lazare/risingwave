@@ -1,0 +1,128 @@
+# Throwaway clippy run (branch `proto/clippy-ci` only): the first clippy command of the upstream
+# CI (`ci/scripts/check.sh`) on the tree of this branch and, as a control, on the upstream tag.
+# Clippy runs without `-D warnings` so that a crate with warnings does not stop the crates that
+# depend on it; the step fails when any warning or error is reported, and prints them all.
+name: Clippy CI
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'proto/clippy-ci'
+
+concurrency:
+  group: clippy-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: v3.1.2
+  UPSTREAM: https://github.com/risingwavelabs/risingwave.git
+
+jobs:
+  clippy:
+    name: clippy ${{ matrix.tree }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        tree:
+          - branch
+          - tag
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Keep the helper scripts of this commit
+        run: cp scripts/fork/apt-install-with-mirrors.sh "$RUNNER_TEMP/"
+
+      - name: Check out the upstream tag
+        if: ${{ matrix.tree == 'tag' }}
+        run: |
+          git fetch --quiet --depth 1 "$UPSTREAM" "refs/tags/$BASE:refs/tags/$BASE"
+          git checkout --quiet "$BASE"
+          git log --oneline -1
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo --preserve-env=APT_MIRRORS bash "$RUNNER_TEMP/apt-install-with-mirrors.sh" --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip golang-go perl \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add clippy
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      # Same command as `ci/scripts/check.sh` ("dev, all features"), with `--keep-going` and
+      # without `-D warnings` so that every crate is checked.
+      - name: Clippy (dev, all features)
+        run: |
+          set -o pipefail
+          cargo clippy --all-targets --all-features --locked --keep-going --message-format=json \
+            > "$RUNNER_TEMP/clippy.json" || echo "::warning::cargo clippy exited with $?"
+          python3 - "$RUNNER_TEMP/clippy.json" <<'EOF'
+          import json, sys
+          seen, rows = set(), []
+          for line in open(sys.argv[1]):
+              try:
+                  m = json.loads(line)
+              except ValueError:
+                  continue
+              if m.get("reason") != "compiler-message":
+                  continue
+              msg = m["message"]
+              if msg["level"] not in ("warning", "error"):
+                  continue
+              code = (msg.get("code") or {}).get("code") or "-"
+              span = next((s for s in msg["spans"] if s["is_primary"]), msg["spans"][0] if msg["spans"] else None)
+              loc = f'{span["file_name"]}:{span["line_start"]}' if span else "-"
+              key = (loc, code, msg["message"])
+              if key in seen:
+                  continue
+              seen.add(key)
+              rows.append((loc, code, msg["level"], msg["message"], msg.get("rendered") or ""))
+          for loc, code, level, text, rendered in rows:
+              print(rendered)
+          print("==== CLIPPY SUMMARY ====")
+          for loc, code, level, text, rendered in rows:
+              print(f"CLIPPY|{loc}|{code}|{level}|{text}")
+          print(f"CLIPPY TOTAL {len(rows)}")
+          sys.exit(1 if rows else 0)
+          EOF
