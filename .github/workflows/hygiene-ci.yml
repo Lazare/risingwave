@@ -1,0 +1,249 @@
+# Throwaway validation of three test hygiene changes (branch `proto/hygiene-ci` only):
+# - the regenerated differential SLT files whose streaming `sum` workarounds were removed;
+# - the recovery test of a caught-up snapshot backfill job, run as the fork validation runs it;
+# - clippy on the meta crate with its tests.
+name: Hygiene CI
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'proto/hygiene-ci'
+
+concurrency:
+  group: hygiene-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  slt:
+    name: Build, SLT and snapshot backfill recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      OUT: ${{ github.workspace }}/selbar-out
+      PORT: '4577'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build and test dependencies
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip tmux psmisc postgresql-client \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Install risedev tools
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+
+      - name: Configure risedev
+        run: |
+          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\n' > risedev-components.user.env
+          cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
+
+      - name: Build and start once
+        id: build
+        run: |
+          mkdir -p "$OUT"
+          for attempt in 1 2 3; do
+            if ./risedev d selbar-on > "$OUT/dev-build.log" 2>&1; then
+              psql -h localhost -p $PORT -d dev -U root -X -Atc "select version()"
+              ./risedev k > /dev/null 2>&1 || true
+              exit 0
+            fi
+            tail -40 "$OUT/dev-build.log"
+            ./risedev k > /dev/null 2>&1 || true
+            echo "::warning::build attempt $attempt failed"
+            sleep 60
+          done
+          exit 1
+
+      # Same node as the streaming and batch SLT of the fork validation: a fresh `selbar-on`
+      # cluster on port 4577.
+      - name: Regenerated streaming SLT
+        id: streaming
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          tmux -L risedev kill-server > /dev/null 2>&1 || true
+          rm -rf risingwave-test .risingwave/data/sqlite
+          ./risedev d selbar-on > "$OUT/dev-streaming.log" 2>&1
+          rc=0
+          for f in share_and_stacked_aggs unnest_lateral_functions push_agg_below_join \
+            simplify_subquery_unnesting prune_null_union_branches distributed_union \
+            merge_union_scans derive_or_restrictions or_join_to_union simplify_null_join_keys; do
+            echo "== $f"
+            ./risedev slt -p $PORT -d dev "./e2e_test/streaming/$f.slt" > "$OUT/slt-$f.log" 2>&1 \
+              && echo "OK $f" || { echo "FAILED $f"; rc=1; sed 's/\x1b\[[0-9;]*m//g' "$OUT/slt-$f.log" | tail -60 | cut -c1-300; }
+          done
+          mkdir -p "$OUT/logs-streaming"; cp .risingwave/log/*.log "$OUT/logs-streaming/" 2>/dev/null || true
+          ./risedev k > /dev/null 2>&1 || true
+          exit $rc
+
+      - name: Batch SLT
+        id: batch
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          tmux -L risedev kill-server > /dev/null 2>&1 || true
+          rm -rf risingwave-test .risingwave/data/sqlite
+          ./risedev d selbar-on > "$OUT/dev-batch.log" 2>&1
+          rc=0
+          ./risedev slt -p $PORT -d dev ./e2e_test/batch/push_agg_below_join.slt > "$OUT/slt-batch.log" 2>&1 \
+            || { rc=1; sed 's/\x1b\[[0-9;]*m//g' "$OUT/slt-batch.log" | tail -60 | cut -c1-300; }
+          ./risedev k > /dev/null 2>&1 || true
+          exit $rc
+
+      # Exactly the step added to the fork validation.
+      - name: Recovery of a snapshot backfill job caught up with its upstream
+        id: snapshot_backfill_recovery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        run: |
+          ./risedev k >/dev/null 2>&1 || true
+          tmux -L risedev kill-server >/dev/null 2>&1 || true
+          test -x scripts/snapshot_backfill/recovered_caught_up_job.sh
+          test -x target/debug/risingwave
+          scripts/snapshot_backfill/recovered_caught_up_job.sh "$PWD/target/debug/risingwave" \
+            "$OUT/snapshot-backfill-recovery"
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "| Step | Result |"
+            echo "|---|---|"
+            echo "| Build | ${{ steps.build.outcome }} |"
+            echo "| Streaming SLT | ${{ steps.streaming.outcome }} |"
+            echo "| Batch SLT | ${{ steps.batch.outcome }} |"
+            echo "| Snapshot backfill recovery | ${{ steps.snapshot_backfill_recovery.outcome }} |"
+            cat "$OUT/snapshot-backfill-recovery/summary.txt" 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: hygiene-slt
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 7
+
+  clippy:
+    name: Clippy of the meta crate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt clippy
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # The same flags as the run that found the warning, with every target of the crate.
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p risingwave_meta --all-targets -- -D warnings -A clippy::large_futures
