@@ -195,9 +195,18 @@ jobs:
           cp bin/binary-new/udf.wasm e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm
           ls -l bin/*/
           ldd bin/binary-new/risingwave | grep -i "not found" && exit 1
-          curl -L --proto '=https' --tlsv1.2 -sSf \
-            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-          cargo binstall -y --locked sqllogictest-bin@0.29.1
+          # The download of the installer sometimes fails: retry.
+          for attempt in 1 2 3 4 5; do
+            if curl -L --proto '=https' --tlsv1.2 -sSf -o "$RUNNER_TEMP/install-binstall.sh" \
+              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+              && bash "$RUNNER_TEMP/install-binstall.sh" \
+              && cargo binstall -y --locked sqllogictest-bin@0.29.1; then
+              break
+            fi
+            echo "::warning::install attempt $attempt failed"
+            sleep 30
+          done
+          command -v sqllogictest
 
       - name: Upgrade in place, sqlite meta store
         id: sqlite
