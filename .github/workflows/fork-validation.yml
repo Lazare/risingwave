@@ -3,10 +3,11 @@
 # started by risedev, with Postgres, a Kafka API (Redpanda) and MySQL in containers, then the tests
 # of `scripts/selective_barriers` (connector and sink matrix, sinks into tables, chaos tests of
 # selective barriers, `docs/dev/src/design/selective-barriers.md`), the streaming, batch and UDF
-# SLT; the streaming SLT runs on a second runner of the same job. Another job upgrades in place:
-# it creates sources, sinks and functions with the binary of the deployed commit, restarts on the
-# same data with the binary of the commit under test and checks every object. A last job runs the
-# unit tests of the main crates.
+# SLT, and the recovery of a snapshot backfill job caught up with its upstream; the streaming SLT
+# runs on a second runner of the same job. Another job upgrades in place: it creates sources,
+# sinks and functions with the binary of the deployed commit, restarts on the same data with the
+# binary of the commit under test and checks every object. A last job runs the unit tests of the
+# main crates.
 #
 # It builds no image. To run it:
 # - push the commit to validate to a branch named `validate/<anything>`, or
@@ -259,6 +260,23 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
         run: scripts/selective_barriers/ci_validate.sh udf
 
+      # A job created with snapshot backfill, killed while caught up with its upstream, must be
+      # created after the restart (scripts/snapshot_backfill/recovered_caught_up_job.sh). The
+      # script starts its own single node on the default ports with the binary built above, after
+      # the risedev cluster of the previous steps is stopped. It must exist in the tree: a missing
+      # script or binary fails the step.
+      - name: Recovery of a snapshot backfill job caught up with its upstream
+        id: snapshot_backfill_recovery
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        timeout-minutes: 30
+        run: |
+          ./risedev k >/dev/null 2>&1 || true
+          tmux -L risedev kill-server >/dev/null 2>&1 || true
+          test -x scripts/snapshot_backfill/recovered_caught_up_job.sh
+          test -x target/debug/risingwave
+          scripts/snapshot_backfill/recovered_caught_up_job.sh "$PWD/target/debug/risingwave" \
+            "$OUT/snapshot-backfill-recovery"
+
       - name: Summary
         if: ${{ always() }}
         run: |
@@ -278,7 +296,8 @@ jobs:
             echo "| Streaming SLT | ${{ steps.streaming.outcome }} |"
             echo "| Batch SLT | ${{ steps.batch.outcome }} |"
             echo "| User-defined functions (SLT) | ${{ steps.udf.outcome }} |"
-            for f in "$OUT"/matrix-*.log; do
+            echo "| Recovery of a caught-up snapshot backfill job | ${{ steps.snapshot_backfill_recovery.outcome }} |"
+            for f in "$OUT"/matrix-*.log "$OUT"/snapshot-backfill-recovery/summary.txt; do
               [ -f "$f" ] || continue
               echo ""
               echo "### $(basename "$f")"
