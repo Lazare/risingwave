@@ -386,6 +386,32 @@ impl<S: StateStore, Strtg: Strategy> AggGroup<S, Strtg> {
         self.prev_inter_states.is_none()
     }
 
+    /// Whether the intermediate states of the group can be written now and decoded later without
+    /// losing anything, see [`AggregateFunction::encodes_state_exactly`]. When they cannot, the
+    /// group must stay in memory until they can, which is the case at the next barrier at the
+    /// latest.
+    ///
+    /// The row count of the group is given to every value state: the caller checks that the
+    /// functions that use it receive the same rows as the row count call.
+    ///
+    /// [`AggregateFunction::encodes_state_exactly`]: risingwave_expr::aggregate::AggregateFunction::encodes_state_exactly
+    pub fn encodes_states_exactly(&self, funcs: &[BoxedAggregateFunction]) -> bool {
+        let row_count_state = must_match!(
+            self.states[self.row_count_index],
+            AggState::Value(ref state) => state
+        );
+        // Not `curr_row_count`, which hides a negative count.
+        let Some(row_count) = row_count_state.as_datum().as_ref().map(|c| *c.as_int64()) else {
+            return false;
+        };
+        (self.states.iter())
+            .zip_eq_fast(funcs)
+            .all(|(state, func)| match state {
+                AggState::Value(state) => func.encodes_state_exactly(state, row_count),
+                AggState::MaterializedInput(_) => true,
+            })
+    }
+
     /// Apply input chunk to all managed agg states.
     ///
     /// `mappings` contains the column mappings from input chunk to each agg call.

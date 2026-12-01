@@ -74,4 +74,25 @@ where
         self.heap_size.set(0);
         self.inner.drain()
     }
+
+    /// Removes the entries whose value `pred` selects, and returns them.
+    pub fn extract_if(&mut self, mut pred: impl FnMut(&V) -> bool) -> Vec<(K, V)>
+    where
+        K: Clone,
+    {
+        let keys: Vec<K> = (self.inner.iter())
+            .filter(|(_, value)| pred(value))
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.into_iter()
+            .map(|key| {
+                let (key, value) = self
+                    .inner
+                    .remove_entry(&key)
+                    .expect("the key was just seen");
+                self.heap_size.sub(&key, &value);
+                (key, value)
+            })
+            .collect()
+    }
 }

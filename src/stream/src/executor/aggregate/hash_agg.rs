@@ -14,12 +14,14 @@
 
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::LazyLock;
 
 use futures::future::try_join_all;
 use futures::stream;
 use itertools::Itertools;
 use risingwave_common::bitmap::{Bitmap, BitmapBuilder};
 use risingwave_common::hash::{HashKey, PrecomputedBuildHasher};
+use risingwave_common::log::LogSuppressor;
 use risingwave_common::util::epoch::EpochPair;
 use risingwave_common::util::iter_util::ZipEqFast;
 use risingwave_common_estimate_size::EstimateSize;
@@ -52,6 +54,57 @@ impl<S: StateStore> EstimateSize for BoxedAggGroup<S> {
 }
 
 type AggGroupCache<K, S> = ManagedLruCache<K, Option<BoxedAggGroup<S>>, PrecomputedBuildHasher>;
+
+/// Decides how a hash aggregation flushes its dirty groups before the barrier: the heap size of
+/// the dirty groups from which it does (`usize::MAX`: never), and whether such a flush must leave
+/// dirty the groups whose intermediate states cannot be encoded exactly at that moment.
+///
+/// `internal_last_seen_value` gives the right value only when its input is consistent, at a
+/// barrier, and its intermediate state (the value alone) cannot carry the changes it received
+/// since an earlier consistent moment. A group written before the barrier may be evicted and read
+/// back from the intermediate state table, losing these changes, unless its rows all held one
+/// value when it was written: only such groups are flushed before the barrier, the others stay
+/// dirty (see `AggregateFunction::encodes_state_exactly`).
+///
+/// Whether the rows of a group all hold one value is decided from the row count of the group. An
+/// aggregation where `internal_last_seen_value` and the row count call may not see the same rows
+/// (a filter or a deduplication on either of them, a row count call that is not a plain
+/// `count(*)`), or that emits on window close (a group left dirty would miss the watermark that
+/// closes its window), never flushes before the barrier.
+fn flush_before_barrier<S: StateStore>(
+    agg_calls: &[AggCall],
+    storages: &[AggStateStorage<S>],
+    row_count_index: usize,
+    emit_on_window_close: bool,
+    max_dirty_groups_heap_size: usize,
+) -> (usize, bool) {
+    let is_last_seen = |call: &AggCall| {
+        matches!(
+            call.agg_type,
+            AggType::Builtin(PbAggKind::InternalLastSeenValue)
+        )
+    };
+    if !agg_calls.iter().any(is_last_seen) {
+        return (max_dirty_groups_heap_size, false);
+    }
+    let sees_every_row = |call: &AggCall| call.filter.is_none() && !call.distinct;
+    let is_value = |storage: &AggStateStorage<S>| matches!(storage, AggStateStorage::Value);
+    let row_count_call = &agg_calls[row_count_index];
+    let row_count_is_plain = matches!(row_count_call.agg_type, AggType::Builtin(PbAggKind::Count))
+        && row_count_call.args.val_indices().is_empty()
+        && sees_every_row(row_count_call)
+        && is_value(&storages[row_count_index]);
+    let last_seen_are_plain = (agg_calls.iter().zip_eq_fast(storages))
+        .filter(|(call, _)| is_last_seen(call))
+        .all(|(call, storage)| {
+            call.args.val_indices().len() == 1 && sees_every_row(call) && is_value(storage)
+        });
+    if row_count_is_plain && last_seen_are_plain && !emit_on_window_close {
+        (max_dirty_groups_heap_size, true)
+    } else {
+        (usize::MAX, false)
+    }
+}
 
 /// [`HashAggExecutor`] could process large amounts of data using a state backend. It works as
 /// follows:
@@ -125,6 +178,10 @@ struct ExecutorInner<K: HashKey, S: StateStore> {
     /// The maximum heap size of dirty groups. If exceeds, the executor should flush dirty groups.
     max_dirty_groups_heap_size: usize,
 
+    /// Whether a flush before the barrier must leave dirty the groups whose intermediate states
+    /// cannot be encoded exactly at that moment, see [`flush_before_barrier`].
+    keep_inexact_groups_dirty: bool,
+
     /// Should emit on window close according to watermark?
     emit_on_window_close: bool,
 }
@@ -148,6 +205,10 @@ struct ExecutionVars<K: HashKey, S: StateStore> {
 
     /// Changed [`AggGroup`]s in the current epoch (before next flush).
     dirty_groups: EstimatedHashMap<K, BoxedAggGroup<S>>,
+
+    /// The heap size of the dirty groups from which they are flushed before the barrier:
+    /// `max_dirty_groups_heap_size`, raised after a flush that had to leave groups dirty.
+    flush_dirty_groups_heap_size: usize,
 
     /// Distinct deduplicater to deduplicate input rows for each distinct agg call.
     distinct_dedup: DistinctDeduplicater<S>,
@@ -208,21 +269,13 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 .eq(0..group_key_len)
         );
 
-        // `internal_last_seen_value` gives the right value only when its input is consistent, at
-        // a barrier, and its intermediate state (the value alone) cannot carry the changes it
-        // received since. A group flushed before the barrier may be evicted and read back from
-        // the intermediate state table, losing these changes: keep the dirty groups of such an
-        // aggregation until the barrier.
-        let max_dirty_groups_heap_size = if args.agg_calls.iter().any(|call| {
-            matches!(
-                call.agg_type,
-                AggType::Builtin(PbAggKind::InternalLastSeenValue)
-            )
-        }) {
-            usize::MAX
-        } else {
-            args.extra.max_dirty_groups_heap_size
-        };
+        let (max_dirty_groups_heap_size, keep_inexact_groups_dirty) = flush_before_barrier(
+            &args.agg_calls,
+            &args.storages,
+            args.row_count_index,
+            args.extra.emit_on_window_close,
+            args.extra.max_dirty_groups_heap_size,
+        );
 
         Ok(Self {
             input: args.input,
@@ -245,9 +298,31 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 extreme_cache_size: args.extreme_cache_size,
                 chunk_size: args.extra.chunk_size,
                 max_dirty_groups_heap_size,
+                keep_inexact_groups_dirty,
                 emit_on_window_close: args.extra.emit_on_window_close,
             },
         })
+    }
+
+    /// Flushes like the aggregations built before `keep_inexact_groups_dirty` existed: every
+    /// dirty group once the threshold is reached. For the tests that show what it protects from.
+    #[cfg(test)]
+    pub(super) fn flush_inexact_groups_for_test(
+        mut self,
+        max_dirty_groups_heap_size: usize,
+    ) -> Self {
+        self.inner.max_dirty_groups_heap_size = max_dirty_groups_heap_size;
+        self.inner.keep_inexact_groups_dirty = false;
+        self
+    }
+
+    /// The threshold on the dirty groups and whether the inexact groups stay dirty, for tests.
+    #[cfg(test)]
+    pub(super) fn flush_before_barrier_for_test(&self) -> (usize, bool) {
+        (
+            self.inner.max_dirty_groups_heap_size,
+            self.inner.keep_inexact_groups_dirty,
+        )
     }
 
     /// Get visibilities that mask rows in the chunk for each group. The returned visibility
@@ -531,6 +606,80 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
         vars.agg_group_cache.evict();
     }
 
+    /// Flushes the dirty groups before the barrier, because their heap size reached the
+    /// threshold. When `keep_inexact_groups_dirty`, the groups whose intermediate states cannot
+    /// be encoded exactly now are left out: they stay dirty, in memory, with nothing written or
+    /// emitted for them, until a later flush finds them exact or until the barrier.
+    #[try_stream(ok = StreamChunk, error = StreamExecutorError)]
+    async fn flush_data_before_barrier<'a>(
+        this: &'a mut ExecutorInner<K, S>,
+        vars: &'a mut ExecutionVars<K, S>,
+    ) {
+        let kept = if this.keep_inexact_groups_dirty {
+            let funcs = &this.agg_funcs;
+            vars.dirty_groups
+                .extract_if(|agg_group| !agg_group.encodes_states_exactly(funcs))
+        } else {
+            vec![]
+        };
+        let flushed_count = vars.dirty_groups.len();
+
+        #[for_await]
+        for chunk in Self::flush_data(this, vars) {
+            yield chunk?;
+        }
+
+        let kept_count = kept.len();
+        for (key, agg_group) in kept {
+            vars.dirty_groups.insert(key, agg_group);
+        }
+        let kept_heap_size = vars.dirty_groups.estimated_heap_size();
+        // The groups left dirty would trigger a flush on every chunk: wait until the dirty groups
+        // have at least doubled, so that what a flush examines is bounded by what arrived since
+        // the previous one.
+        vars.flush_dirty_groups_heap_size =
+            kept_heap_size.saturating_add(kept_heap_size.max(this.max_dirty_groups_heap_size));
+
+        vars.metrics
+            .agg_dirty_groups_count
+            .set(vars.dirty_groups.len() as i64);
+        vars.metrics
+            .agg_dirty_groups_heap_size
+            .set(kept_heap_size as i64);
+        vars.metrics
+            .agg_pinned_dirty_groups_count
+            .set(kept_count as i64);
+        vars.metrics
+            .agg_pinned_dirty_groups_heap_size
+            .set(kept_heap_size as i64);
+        if this.keep_inexact_groups_dirty {
+            tracing::debug!(
+                actor_id = %this.actor_ctx.id,
+                table_id = %this.intermediate_state_table.table_id(),
+                flushed_count,
+                kept_count,
+                kept_heap_size,
+                "flushed dirty groups before the barrier"
+            );
+        }
+        if kept_count > 0 && kept_heap_size >= this.max_dirty_groups_heap_size {
+            static LOG_SUPPRESSOR: LazyLock<LogSuppressor> =
+                LazyLock::new(|| LogSuppressor::per_minute(1));
+            if let Ok(suppressed_count) = LOG_SUPPRESSOR.check() {
+                tracing::warn!(
+                    suppressed_count,
+                    actor_id = %this.actor_ctx.id,
+                    table_id = %this.intermediate_state_table.table_id(),
+                    kept_count,
+                    kept_heap_size,
+                    "dirty groups over the threshold stay in memory until the barrier: \
+                     the rows of each of them hold several values of a column that \
+                     `internal_last_seen_value` carries"
+                );
+            }
+        }
+    }
+
     fn flush_metrics(_this: &ExecutorInner<K, S>, vars: &mut ExecutionVars<K, S>) {
         vars.metrics
             .agg_lookup_miss_count
@@ -608,6 +757,7 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 PrecomputedBuildHasher,
             ),
             dirty_groups: Default::default(),
+            flush_dirty_groups_heap_size: this.max_dirty_groups_heap_size,
             distinct_dedup: DistinctDeduplicater::new(
                 &this.agg_calls,
                 this.watermark_sequence.clone(),
@@ -656,10 +806,11 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 Message::Chunk(chunk) => {
                     Self::apply_chunk(&mut this, &mut vars, chunk).await?;
 
-                    if vars.dirty_groups.estimated_heap_size() >= this.max_dirty_groups_heap_size {
+                    if vars.dirty_groups.estimated_heap_size() >= vars.flush_dirty_groups_heap_size
+                    {
                         // flush dirty groups if heap size is too large, to better prevent from OOM
                         #[for_await]
-                        for chunk in Self::flush_data(&mut this, &mut vars) {
+                        for chunk in Self::flush_data_before_barrier(&mut this, &mut vars) {
                             yield Message::Chunk(chunk?);
                         }
                     }
@@ -671,6 +822,10 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                     for chunk in Self::flush_data(&mut this, &mut vars) {
                         yield Message::Chunk(chunk?);
                     }
+                    // Every group has been flushed.
+                    vars.flush_dirty_groups_heap_size = this.max_dirty_groups_heap_size;
+                    vars.metrics.agg_pinned_dirty_groups_count.set(0);
+                    vars.metrics.agg_pinned_dirty_groups_heap_size.set(0);
                     Self::flush_metrics(&this, &mut vars);
                     let emit_on_window_close = this.emit_on_window_close;
                     let post_commits = Self::commit_state_tables(&mut this, barrier.epoch).await?;
@@ -726,3 +881,6 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
