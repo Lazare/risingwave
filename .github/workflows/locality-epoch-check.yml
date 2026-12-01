@@ -28,7 +28,7 @@ env:
 jobs:
   build-debug:
     name: build debug
-    if: ${{ !contains(github.event.head_commit.message, '[no-debug]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-debug]') && !contains(github.event.head_commit.message, '[no-build]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -88,7 +88,7 @@ jobs:
 
   build-release:
     name: build release
-    if: ${{ !contains(github.event.head_commit.message, '[no-release]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-release]') && !contains(github.event.head_commit.message, '[no-build]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -147,8 +147,9 @@ jobs:
           retention-days: 5
 
   locality-debug:
-    # One wide table, a materialized view with one `internal_last_seen_value` and eight `min` and
-    # `max` calls created on it with snapshot backfill, barrier interval 2000 ms and checkpoint
+    # One wide table joined with a small one, a materialized view with one
+    # `internal_last_seen_value` and eight `min` and `max` calls created on the join (grouped by
+    # the key of the wide table, which is not the key of the join) with snapshot backfill, barrier interval 2000 ms and checkpoint
     # frequency 15 from the start of the cluster, small changes of the table meanwhile.
     # `lp`: a locality provider in front of the aggregation; `nolp`: without. `nobound`: the
     # aggregation keeps its dirty groups until the barrier, as before the bound.
@@ -161,9 +162,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: lp-nobound-debug, nobound: true, env_line: 'LOCALITY=always W_ROWS=300000 MAX_MINUTES=80 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
-          - { name: lp-bound-debug, nobound: false, env_line: 'LOCALITY=always W_ROWS=300000 MAX_MINUTES=80 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
-          - { name: nolp-nobound-debug, nobound: true, env_line: 'LOCALITY=off W_ROWS=300000 MAX_MINUTES=80 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
+          - { name: lp-nobound-debug, nobound: true, env_line: 'LOCALITY=always W_ROWS=300000 MAX_MINUTES=95 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
+          - { name: lp-bound-debug, nobound: false, env_line: 'LOCALITY=always W_ROWS=300000 MAX_MINUTES=95 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
+          - { name: nolp-nobound-debug, nobound: true, env_line: 'LOCALITY=off W_ROWS=300000 MAX_MINUTES=95 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200' }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -203,7 +204,7 @@ jobs:
             extra=$(printf '[streaming.developer]\nhash_agg_max_dirty_groups_heap_size = 1152921504606846976')
           fi
           env LAUNCH=standalone SIDE_MEM_MB=1200 STORE=azurite ROWS_A=1000 FANOUT=4 BURST_ROWS=0 BY_ROWS=0 \
-            SNAPSHOT_BACKFILL=true JOBSET=v4 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 \
+            SNAPSHOT_BACKFILL=true JOBSET=v3 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 \
             BARRIER_MS=2000 CKPT_FREQ=15 DUMP_EVERY_S=120 MAX_DUMPS=40 EXTRA_CONFIG="$extra" \
             ${{ matrix.env_line }} timeout --signal=TERM --kill-after=120 120m \
             bash ci/scripts/lru_stall.sh "$IMAGE" out
@@ -217,7 +218,7 @@ jobs:
           {
             echo "## ${{ matrix.name }}"; echo '```'
             cat out/system_params.txt out/setup.log 2> /dev/null | tail -4
-            cat out/plan_v4.txt 2> /dev/null | cut -c1-200
+            cat out/plan_v3.txt 2> /dev/null | cut -c1-200
             grep -v 'burst statement' out/summary.txt 2> /dev/null | cut -c1-240
             awk '/^stream_agg_dirty_groups_heap_size/ && $2 + 0 > m {m = $2 + 0} /^stream_agg_dirty_groups_count/ && $2 + 0 > c {c = $2 + 0}
                  END {printf "max_dirty_groups_heap_mb_one_actor=%d max_dirty_groups_count_one_actor=%d\n", m / 1048576, c}' out/metrics.log
@@ -241,8 +242,9 @@ jobs:
           path: out/
           retention-days: 7
   locality-release:
-    # One wide table, a materialized view with one `internal_last_seen_value` and eight `min` and
-    # `max` calls created on it with snapshot backfill, barrier interval 2000 ms and checkpoint
+    # One wide table joined with a small one, a materialized view with one
+    # `internal_last_seen_value` and eight `min` and `max` calls created on the join (grouped by
+    # the key of the wide table, which is not the key of the join) with snapshot backfill, barrier interval 2000 ms and checkpoint
     # frequency 15 from the start of the cluster, small changes of the table meanwhile.
     # `lp`: a locality provider in front of the aggregation; `nolp`: without. `nobound`: the
     # aggregation keeps its dirty groups until the barrier, as before the bound.
@@ -255,9 +257,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: lp-nobound-release, nobound: true, env_line: 'LOCALITY=always W_ROWS=2000000 MAX_MINUTES=60 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
-          - { name: lp-bound-release, nobound: false, env_line: 'LOCALITY=always W_ROWS=2000000 MAX_MINUTES=60 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
-          - { name: nolp-nobound-release, nobound: true, env_line: 'LOCALITY=off W_ROWS=2000000 MAX_MINUTES=60 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
+          - { name: lp-nobound-release, nobound: true, env_line: 'LOCALITY=always W_ROWS=2000000 MAX_MINUTES=75 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
+          - { name: lp-bound-release, nobound: false, env_line: 'LOCALITY=always W_ROWS=2000000 MAX_MINUTES=75 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
+          - { name: nolp-nobound-release, nobound: true, env_line: 'LOCALITY=off W_ROWS=2000000 MAX_MINUTES=75 MEM_LIMIT_MB=12000 COMPUTE_MEM_MB=10800' }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -297,7 +299,7 @@ jobs:
             extra=$(printf '[streaming.developer]\nhash_agg_max_dirty_groups_heap_size = 1152921504606846976')
           fi
           env LAUNCH=standalone SIDE_MEM_MB=1200 STORE=azurite ROWS_A=1000 FANOUT=4 BURST_ROWS=0 BY_ROWS=0 \
-            SNAPSHOT_BACKFILL=true JOBSET=v4 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 \
+            SNAPSHOT_BACKFILL=true JOBSET=v3 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 \
             BARRIER_MS=2000 CKPT_FREQ=15 DUMP_EVERY_S=120 MAX_DUMPS=40 EXTRA_CONFIG="$extra" \
             ${{ matrix.env_line }} timeout --signal=TERM --kill-after=120 120m \
             bash ci/scripts/lru_stall.sh "$IMAGE" out
@@ -311,7 +313,7 @@ jobs:
           {
             echo "## ${{ matrix.name }}"; echo '```'
             cat out/system_params.txt out/setup.log 2> /dev/null | tail -4
-            cat out/plan_v4.txt 2> /dev/null | cut -c1-200
+            cat out/plan_v3.txt 2> /dev/null | cut -c1-200
             grep -v 'burst statement' out/summary.txt 2> /dev/null | cut -c1-240
             awk '/^stream_agg_dirty_groups_heap_size/ && $2 + 0 > m {m = $2 + 0} /^stream_agg_dirty_groups_count/ && $2 + 0 > c {c = $2 + 0}
                  END {printf "max_dirty_groups_heap_mb_one_actor=%d max_dirty_groups_count_one_actor=%d\n", m / 1048576, c}' out/metrics.log
