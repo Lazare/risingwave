@@ -50,7 +50,9 @@ import threading
 import time
 
 SLOT = "sbl_slot"
-COMPUTE_PATTERN = "bin/risingwave/compute-node"
+# The compute node itself, not the script of risedev that runs it (its command line starts with
+# the interpreter): tmux sends SIGCONT to the processes of a window whose command is stopped.
+COMPUTE_PATTERN = r"^[^ ]*bin/risingwave/compute-node"
 LOG_DIR = ".risingwave/log"
 # Logged by the backfill executor at a barrier that wakes its fragment up (debug level).
 WAKE_UP_LOG = "woken up by a barrier that skips epochs"
@@ -182,10 +184,12 @@ class Test:
             if not pids:
                 self.failure = "the compute node is gone"
                 return
+            stall = self.rnd.uniform(args.stall_min, args.stall_max)
+            print(f"{time.strftime('%H:%M:%S', time.gmtime())} stop the compute node for {stall:.1f}s", flush=True)
             for pid in pids:
                 os.kill(pid, signal.SIGSTOP)
             try:
-                time.sleep(self.rnd.uniform(args.stall_min, args.stall_max))
+                time.sleep(stall)
             finally:
                 for pid in pids:
                     try:

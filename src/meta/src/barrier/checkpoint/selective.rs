@@ -1395,6 +1395,55 @@ mod tests {
         assert_eq!(woken(&plan, &CDC_ALL), ids(&[10, 12, 14]));
     }
 
+    /// The ring of a CDC backfill is sent when its actor handles a barrier. On a node that lags
+    /// by more than a barrier interval, it reaches meta after the next barriers were planned:
+    /// the fragment is not released by them, is left out after a checkpoint, and is woken up
+    /// later by a barrier that skips epochs for it. The backfill executor has to cope with such
+    /// a barrier while the snapshot is not read entirely.
+    #[test]
+    fn test_cdc_backfill_ring_arriving_late() {
+        let mut graph = cdc_graph();
+        let NodeBody::CdcFilter(filter) = graph[1].nodes.node_body.as_mut().unwrap() else {
+            unreachable!()
+        };
+        filter.search_condition = Some(table_name_condition("public.a"));
+        let mut mask = FragmentTypeMask::empty();
+        mask.add(FragmentTypeFlag::StreamCdcScan);
+        graph[3].fragment_type_mask = mask;
+        let fragments: Vec<_> = graph.iter().collect();
+        let mut state = SelectiveBarrierState::default();
+        state.plan(&fragments, true, true, 0);
+
+        // The backfill rang: it is released and reads the snapshot.
+        state.on_ring([13.into()]);
+        let plan = state.plan(&fragments, true, false, 0);
+        assert!(woken(&plan, &CDC_ALL).contains(&13));
+        assert!(plan.info.released_fragment_ids.contains(&13));
+
+        // The node lags: the rings of the barriers that the actor has not handled yet are
+        // missing. The fragment receives the barrier that closes its released epoch and stays
+        // awake until the checkpoint, without being released.
+        let plan = state.plan(&fragments, true, false, 0);
+        assert!(woken(&plan, &CDC_ALL).contains(&13));
+        assert!(!plan.info.released_fragment_ids.contains(&13));
+        let plan = state.plan(&fragments, true, true, 0);
+        assert!(woken(&plan, &CDC_ALL).contains(&13));
+        assert!(!plan.info.released_fragment_ids.contains(&13));
+
+        // It is left out after the checkpoint, although its snapshot is not read entirely.
+        let plan = state.plan(&fragments, true, false, 0);
+        assert!(!woken(&plan, &CDC_ALL).contains(&13));
+        let plan = state.plan(&fragments, true, false, 0);
+        assert!(!woken(&plan, &CDC_ALL).contains(&13));
+
+        // The late rings arrive: the next barrier wakes the fragment up, two barriers after the
+        // last one it received.
+        state.on_ring([13.into()]);
+        let plan = state.plan(&fragments, true, false, 0);
+        assert!(plan.info.waking_fragment_ids.contains(&13));
+        assert!(plan.info.released_fragment_ids.contains(&13));
+    }
+
     #[test]
     fn test_source_with_other_consumers_releases_descendants() {
         use FragmentTypeFlag::*;
