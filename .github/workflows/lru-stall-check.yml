@@ -103,10 +103,18 @@ jobs:
           # Debug binaries of this branch: `a` as is, `b` with the prototype patch. `bp`: the jobs
           # are created with arrangement backfill, in the database graph, which they
           # back-pressure. `sb`: with snapshot backfill. `sa`: launched with the `standalone`
-          # command and explicit options, `sn`: with `single_node`.
+          # command and explicit options, `sn`: with `single_node`. Stores: local file system,
+          # emulator of Azure Blob Storage, S3-compatible server.
+          - { name: sa-a-fs-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false' }
+          - { name: sa-b-fs-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false' }
           - { name: sa-a-azurite-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite' }
-          - { name: sa-a-azurite-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true STORE=azurite' }
           - { name: sa-b-azurite-bp, artifact: bin-b, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite' }
+          - { name: sa-a-minio-bp, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=minio' }
+          - { name: sa-a-azurite-bp-wide, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=false STORE=azurite EXTRA_MVS=250' }
+          - { name: sn-a-fs-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false MEM_LIMIT_MB=7000 TOTAL_MEM_MB=8192' }
+          - { name: sn-a-azurite-bp, artifact: bin-a, env_line: 'SNAPSHOT_BACKFILL=false MEM_LIMIT_MB=7000 TOTAL_MEM_MB=8192 STORE=azurite' }
+          - { name: sa-a-azurite-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true STORE=azurite' }
+          - { name: sa-a-fs-sb, artifact: bin-a, env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 SNAPSHOT_BACKFILL=true' }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -145,7 +153,7 @@ jobs:
       - name: Run the scenario
         run: |
           env ROWS_A=30000 FANOUT=4 BURST_ROWS=30000 BY_ROWS=100000 MEM_LIMIT_MB=4000 \
-            MAX_MINUTES=45 DUMP_EVERY_S=150 MAX_DUMPS=16 \
+            MAX_MINUTES=38 BURST_MIN=22 DUMP_EVERY_S=150 MAX_DUMPS=16 \
             ${{ matrix.env_line }} bash ci/scripts/lru_stall.sh "$IMAGE" out
           grep -m 2 -A 12 'barrier not collected' out/node.log | cut -c1-1200 || true
       - name: Resolve the heap profiles
@@ -197,6 +205,7 @@ jobs:
 
   scenario-image:
     name: ${{ matrix.name }}
+    if: ${{ contains(github.event.head_commit.message, '[image]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:

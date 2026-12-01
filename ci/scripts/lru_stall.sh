@@ -54,6 +54,9 @@ EXTRA_MVS=${EXTRA_MVS:-0}
 DUMP_EVERY_S=${DUMP_EVERY_S:-120}
 MAX_DUMPS=${MAX_DUMPS:-14}
 LAUNCH=${LAUNCH:-single_node}
+# The burst of changes is repeated until this number of minutes has passed (0 = BURST_PASSES
+# passes only); the scenario then lasts at least until the end of the burst.
+BURST_MIN=${BURST_MIN:-0}
 COMPUTE_MEM_MB=${COMPUTE_MEM_MB:-0}
 SIDE_MEM_MB=${SIDE_MEM_MB:-1200}
 MM_TARGET_MB=${MM_TARGET_MB:-0}
@@ -191,6 +194,14 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 [ "$ok" = 1 ] || { echo "the node did not start"; docker logs rw 2>&1 | grep -v DEBUG | tail -60 | cut -c1-600; exit 2; }
+# The frontend accepts connections before the compute node is registered: wait until a table can
+# be written and read.
+ok=0
+for _ in $(seq 1 60); do
+  if "${RW[@]}" -c "create table if not exists warmup (v int); insert into warmup values (1); flush; select count(*) from warmup;" > /dev/null 2>&1; then ok=1; break; fi
+  sleep 2
+done
+[ "$ok" = 1 ] || { echo "the node cannot run a statement"; docker logs rw 2>&1 | grep -v DEBUG | tail -60 | cut -c1-600; exit 2; }
 NODE_PID=$(docker inspect -f '{{.State.Pid}}' rw)
 ts() { date -u +%H:%M:%S; }
 rss_mb() { sudo awk '/VmRSS/ {printf "%d", $2/1024}' "/proc/$NODE_PID/status" 2> /dev/null; }
@@ -254,7 +265,7 @@ if [ "$BY_ROWS" -gt 0 ]; then
     hi=$((lo + SLICE - 1)); [ $hi -gt "$BY_ROWS" ] && hi=$BY_ROWS
     "${RW[@]}" -c "insert into idle select g, repeat(md5(g::varchar), 12) from generate_series($lo, $hi) g;" || exit 2
   done
-  "${RW[@]}" -c "flush; set streaming_parallelism = 2; create materialized view by_down as $BY_DOWN; create materialized view by_indep as $BY_INDEP; flush;" || exit 2
+  "${RW[@]}" -c "flush; set streaming_parallelism = 2; set streaming_use_snapshot_backfill = false; create materialized view by_down as $BY_DOWN; create materialized view by_indep as $BY_INDEP; flush;" || exit 2
   "${RW[@]}" -c "set streaming_parallelism = 2; explain create materialized view by_down2 as $BY_DOWN;" > "$OUT/plan_by_down.txt" 2>&1 || true
 fi
 if [ "$EXTRA_MVS" -gt 0 ]; then
@@ -269,6 +280,7 @@ if [ "$EXTRA_MVS" -gt 0 ]; then
 fi
 "${RW[@]}" -c "select f.table_id as job, r.name, count(*) as actors from rw_catalog.rw_actors a join rw_catalog.rw_fragments f on a.fragment_id = f.fragment_id join rw_catalog.rw_relations r on r.id = f.table_id group by 1, 2 order by 1;" > "$OUT/actors_by_job.txt" 2>&1 || true
 "${RW[@]}" -c "select a.actor_id, f.fragment_id, f.table_id as job, r.name from rw_catalog.rw_actors a join rw_catalog.rw_fragments f on a.fragment_id = f.fragment_id join rw_catalog.rw_relations r on r.id = f.table_id order by 1;" > "$OUT/actors.txt" 2>&1 || true
+"${RW[@]}" -c "select id, name from rw_catalog.rw_relations union all select id, name from rw_catalog.rw_internal_tables order by 1;" > "$OUT/tables.txt" 2>&1 || true
 echo "$(ts) setup done rss_mb=$(rss_mb) cgroup=$(cg_mem)" | tee "$OUT/timeline.log"
 
 WORKER=$("${RW[@]}" -c "select id from rw_catalog.rw_worker_nodes where type ilike '%compute%' limit 1;" 2> /dev/null | head -1)
@@ -380,7 +392,8 @@ declare -A PIDS
 for j in $JOBSET; do
   (
     "${RW[@]}" -c "$SESSION ${SQL[$j]};" > "$OUT/ddl_$j.log" 2>&1
-    echo "$(ts) created $j rc=$?" >> "$OUT/timeline.log"
+    rc=$?
+    echo "$(ts) created $j rc=$rc" >> "$OUT/timeline.log"
   ) &
   PIDS[$j]=$!
 done
@@ -389,15 +402,20 @@ if [ "$BURST_ROWS" -gt 0 ]; then
   (
     sleep "$BURST_DELAY"
     echo "$(ts) burst start" >> "$OUT/timeline.log"
-    for pass in $(seq 1 "$BURST_PASSES"); do
+    burst_end=$((SECONDS + BURST_MIN * 60))
+    pass=0
+    while true; do
+      pass=$((pass + 1))
+      if [ "$BURST_MIN" -gt 0 ]; then [ $SECONDS -ge $burst_end ] && break; else [ $pass -gt "$BURST_PASSES" ] && break; fi
       for lo in $(seq 1 25000 "$BURST_ROWS"); do
         hi=$((lo + 24999)); [ $hi -gt "$BURST_ROWS" ] && hi=$BURST_ROWS
         timeout 600 "${RW[@]}" -c "update a set amount = amount + 7, payload = repeat(md5((id + $pass)::varchar), 3) where id between $lo and $hi; update b set note = md5((a_id + $pass + 1)::varchar), decided_at = decided_at + interval '1 second' where a_id between $lo and $hi;" > /dev/null 2>&1 \
           || echo "$(ts) burst statement failed or timed out ($lo)" >> "$OUT/timeline.log"
       done
     done
-    echo "$(ts) burst end" >> "$OUT/timeline.log"
+    echo "$(ts) burst end after $((pass - 1)) passes" >> "$OUT/timeline.log"
   ) &
+  BURST_PID=$!
 fi
 
 # --- wait, and dump while the database graph is late -------------------------------------------
@@ -409,7 +427,9 @@ alive=1
 while [ $SECONDS -lt $END ]; do
   alive=0
   for j in $JOBSET; do kill -0 "${PIDS[$j]}" 2> /dev/null && alive=1; done
-  [ $alive = 0 ] && break
+  bursting=0
+  [ -n "${BURST_PID:-}" ] && kill -0 "$BURST_PID" 2> /dev/null && bursting=1
+  [ $alive = 0 ] && [ $bursting = 0 ] && break
   if ! docker inspect -f '{{.State.Running}}' rw 2> /dev/null | grep -q true; then
     dead=1
     echo "$(ts) the node is not running: $(node_state)" | tee -a "$OUT/timeline.log"
@@ -421,6 +441,7 @@ while [ $SECONDS -lt $END ]; do
   fi
   sleep 5
 done
+"${RW[@]}" -c "select id, name from rw_catalog.rw_relations union all select id, name from rw_catalog.rw_internal_tables order by 1;" > "$OUT/tables_end.txt" 2>&1 || true
 echo "$(ts) wait end (jobs still running: $alive)" | tee -a "$OUT/timeline.log"
 if [ $dead = 0 ]; then
   [ $alive = 1 ] && dump timeout
