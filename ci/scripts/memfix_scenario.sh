@@ -40,17 +40,39 @@ start_store() {
         azurite-blob --blobHost 127.0.0.1 --blobPort 10000 --skipApiVersionCheck --loose -l /data \
         > /dev/null || exit 2
       for _ in $(seq 1 60); do curl -s -o /dev/null -m 2 http://127.0.0.1:10000/ && break; sleep 1; done
-      python3 "$(dirname "$0")/memfix_azure_container.py" "$AZ_ENDPOINT" "$AZ_ACCOUNT" "$AZ_KEY" hummock001 || exit 2
+      created=0
+      for _ in $(seq 1 10); do
+        sleep 3
+        python3 "$(dirname "$0")/memfix_azure_container.py" "$AZ_ENDPOINT" "$AZ_ACCOUNT" "$AZ_KEY" hummock001 && { created=1; break; }
+        az storage container create -n hummock001 --only-show-errors \
+          --connection-string "DefaultEndpointsProtocol=http;AccountName=$AZ_ACCOUNT;AccountKey=$AZ_KEY;BlobEndpoint=$AZ_ENDPOINT;" \
+          && { created=1; break; }
+      done
+      [ $created = 1 ] || { echo "cannot create the container"; docker logs objstore 2>&1 | tail -20; exit 2; }
       STORE_URL="hummock+azblob://hummock001"
       OBJ_ENV=("AZBLOB_ENDPOINT=$AZ_ENDPOINT" "AZBLOB_ACCOUNT_NAME=$AZ_ACCOUNT" "AZBLOB_ACCOUNT_KEY=$AZ_KEY")
       ;;
     minio)
       sudo mkdir -p /mnt/memfix-minio && sudo chmod 777 /mnt/memfix-minio
-      docker run -d --name objstore --network host -v /mnt/memfix-minio:/data \
-        -e MINIO_ROOT_USER=hummockadmin -e MINIO_ROOT_PASSWORD=hummockadmin \
-        --entrypoint /bin/sh quay.io/minio/minio:latest \
-        -c 'mkdir -p /data/hummock001 && exec minio server /data --address 127.0.0.1:9301 --console-address 127.0.0.1:9401' \
-        > /dev/null || exit 2
+      mkdir -p /mnt/memfix-minio/hummock001
+      started=0
+      for img in minio/minio:latest quay.io/minio/minio:latest; do
+        if docker pull -q "$img" > /dev/null 2>&1; then
+          docker run -d --name objstore --network host -v /mnt/memfix-minio:/data \
+            -e MINIO_ROOT_USER=hummockadmin -e MINIO_ROOT_PASSWORD=hummockadmin "$img" \
+            server /data --address 127.0.0.1:9301 --console-address 127.0.0.1:9401 > /dev/null && started=1
+          echo "object store: image $img"
+          break
+        fi
+      done
+      if [ $started = 0 ]; then
+        curl -fsSL -m 600 https://rw-ci-deps-dist.s3.amazonaws.com/minio -o /tmp/minio-server \
+          || curl -fsSL -m 600 https://dl.min.io/server/minio/release/linux-amd64/minio -o /tmp/minio-server || exit 2
+        chmod +x /tmp/minio-server
+        MINIO_ROOT_USER=hummockadmin MINIO_ROOT_PASSWORD=hummockadmin nohup /tmp/minio-server server /mnt/memfix-minio \
+          --address 127.0.0.1:9301 --console-address 127.0.0.1:9401 > "$OUT/objstore.log" 2>&1 &
+        echo "object store: released binary"
+      fi
       for _ in $(seq 1 60); do curl -s -o /dev/null -m 2 http://127.0.0.1:9301/minio/health/live && break; sleep 1; done
       STORE_URL="hummock+minio://hummockadmin:hummockadmin@127.0.0.1:9301/hummock001"
       ;;
@@ -100,8 +122,8 @@ scrape() {
   alloc=$(metric "$f" '^jemalloc_allocated_bytes$')
   active=$(metric "$f" '^jemalloc_active_bytes$')
   resident=$(metric "$f" '^process_resident_memory_bytes$')
-  data=$(metric "$f" '^foyer_memory_usage\{.*name="foyer.data".*\}$')
-  entries=$(metric "$f" '^foyer_memory_entries\{.*name="foyer.data".*\}$')
+  data=$(metric "$f" '^foyer_memory_usage[{].*name="foyer.data".*[}]$')
+  entries=$(metric "$f" '^foyer_memory_entries[{].*name="foyer.data".*[}]$')
   printf '%s jemalloc_allocated_mib=%d jemalloc_active_mib=%d rss_mib=%d block_cache_charged_mib=%d block_cache_entries=%d\n' \
     "$1" $((alloc / 1048576)) $((active / 1048576)) $((resident / 1048576)) $((data / 1048576)) "$entries" | tee -a "$OUT/memory.txt"
 }
