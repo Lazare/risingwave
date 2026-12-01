@@ -136,7 +136,7 @@ compare_all("After the backfill")
 
 out.append("# Spot checks of the rows themselves.\n")
 query('III', "select id, cnt, s from sdu_agg_on order by id",
-      ["1 2 9", "2 1 -3", "3 2 1", "4 1 0", "5 1 7", "6 1 2", "7 1 0", "8 1 -1", "9 1 9"])
+      ["1 2 9", "2 1 -3", "3 2 1", "4 1 NULL", "5 1 7", "6 1 2", "7 1 NULL", "8 1 -1", "9 1 9"])
 query('III', "select id, v, w from sdu_join_left_on order by id, v",
       ["1 4 100", "1 5 100", "2 -3 200", "3 0 300", "3 1 300", "4 NULL NULL", "7 NULL 700"])
 query('II', "select k, cnt from sdu_agg_of_aggs_on order by k",
