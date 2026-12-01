@@ -1,4 +1,5 @@
-# Throwaway: measures Ubuntu mirrors from GitHub-hosted runners of both architectures.
+# Throwaway: checks `scripts/fork/apt-install-with-mirrors.sh` on hosted runners of both
+# architectures (image package layer, fallbacks, runner-side installs, failure mode).
 name: Proto Apt Mirrors
 
 permissions:
@@ -10,8 +11,107 @@ on:
       - 'proto/apt-mirrors-ci'
 
 jobs:
-  probe:
-    name: Probe mirrors (${{ matrix.runner }})
+  image-layer:
+    name: Image package layer (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            first: azure.archive.ubuntu.com
+            tree: ubuntu
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            first: azure.ports.ubuntu.com
+            tree: ubuntu-ports
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Shellcheck
+        run: |
+          if command -v shellcheck >/dev/null; then
+            shellcheck --version | head -2
+            shellcheck scripts/fork/apt-install-with-mirrors.sh
+          else
+            echo "::warning::no shellcheck on this runner"
+          fi
+
+      # The real Dockerfile up to its first COPY: its package layer, with the exact RUN line.
+      - name: Prepare the layer-only Dockerfile and context
+        run: |
+          mkdir -p context
+          cp scripts/fork/apt-install-with-mirrors.sh context/
+          sed '/^COPY /,$d' docker/Dockerfile.prebuilt > "$RUNNER_TEMP/Dockerfile.layer"
+          cat "$RUNNER_TEMP/Dockerfile.layer"
+
+      - name: 1. Package layer with the default mirrors
+        run: |
+          start=$SECONDS
+          docker buildx build --progress=plain --no-cache -f "$RUNNER_TEMP/Dockerfile.layer" --load -t layer context 2>&1 \
+            | tee "$RUNNER_TEMP/default.log" | grep -E 'apt-mirrors|openjdk version|ERROR|DONE' || true
+          echo "build: $((SECONDS - start)) s"
+          docker run --rm layer bash -c 'java -version 2>&1 | head -1; dpkg-query -W openjdk-21-jre-headless; ls /var/lib/apt/lists | wc -l; cat /etc/apt/sources.list.d/ubuntu.sources | grep URIs'
+
+      - name: 2a. Package layer, first default mirror blackholed
+        run: |
+          start=$SECONDS
+          docker buildx build --progress=plain --no-cache --add-host "${{ matrix.first }}=10.255.255.1" \
+            -f "$RUNNER_TEMP/Dockerfile.layer" --load -t layer-dead context 2>&1 \
+            | tee "$RUNNER_TEMP/dead.log" | grep -E 'apt-mirrors|openjdk version|ERROR' || true
+          echo "build: $((SECONDS - start)) s"
+          grep -q "gave up on http://${{ matrix.first }}" "$RUNNER_TEMP/dead.log"
+          grep -q 'apt-mirrors: installed from' "$RUNNER_TEMP/dead.log"
+
+      - name: 2b. Package layer, unresolvable then 404 mirror first (build argument)
+        run: |
+          start=$SECONDS
+          docker buildx build --progress=plain --no-cache \
+            --build-arg "APT_MIRRORS=http://no-such-mirror.invalid/${{ matrix.tree }} http://${{ matrix.first }}/no-such-tree http://${{ matrix.first }}/${{ matrix.tree }}" \
+            -f "$RUNNER_TEMP/Dockerfile.layer" --load -t layer-arg context 2>&1 \
+            | tee "$RUNNER_TEMP/arg.log" | grep -E 'apt-mirrors|openjdk version|ERROR' || true
+          echo "build: $((SECONDS - start)) s"
+          grep -q 'apt-mirrors: installed from' "$RUNNER_TEMP/arg.log"
+
+      # Same check as the Dockerfile, made to fail for the first mirror only.
+      - name: 3. Reachable but stale first mirror (check fails for it only)
+        run: |
+          cat > "$RUNNER_TEMP/stale.sh" <<'EOF'
+          first=$(bash /s/apt-install-with-mirrors.sh --print-mirrors | head -n 1)
+          bash /s/apt-install-with-mirrors.sh \
+            --check '[ "$APT_MIRROR" != "'"$first"'" ] || { echo "simulated stale mirror"; false; }; dpkg --compare-versions "$(dpkg-query -W -f=\${Version} openjdk-21-jre-headless)" ge 21.0.13.1+2-1~24.04.1' \
+            ca-certificates openjdk-21-jre-headless python3.12 libpython3.12 libsasl2-2 openssl \
+            libblas3 liblapack3 libomp5
+          EOF
+          docker run --rm -v "$PWD/scripts/fork:/s:ro" -v "$RUNNER_TEMP/stale.sh:/stale.sh:ro" ubuntu:24.04 bash /stale.sh \
+            2>&1 | tee "$RUNNER_TEMP/stale.log" | grep -E 'apt-mirrors|simulated'
+          grep -q 'check failed after the install from' "$RUNNER_TEMP/stale.log"
+          grep -q 'apt-mirrors: installed from' "$RUNNER_TEMP/stale.log"
+
+      - name: 4. Every mirror down
+        run: |
+          start=$SECONDS
+          set +e
+          docker run --rm -v "$PWD/scripts/fork:/s:ro" \
+            -e APT_MIRRORS="http://10.255.255.1/ubuntu http://no-such-mirror.invalid/ubuntu http://${{ matrix.first }}/no-such-tree" \
+            -e APT_MIRROR_ROUND_PAUSE=5 \
+            ubuntu:24.04 bash /s/apt-install-with-mirrors.sh --rounds 2 openssl > "$RUNNER_TEMP/down.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/down.log"
+          echo "exit code $rc after $((SECONDS - start)) s"
+          [ "$rc" != 0 ]
+          grep -q 'every mirror failed' "$RUNNER_TEMP/down.log"
+
+      - name: Time lost per failed mirror
+        if: always()
+        run: grep -h -E 'gave up on|installed from' "$RUNNER_TEMP"/*.log | sed 's/^#[0-9]* [0-9.]* //' | sort | uniq -c
+
+  runner-side:
+    name: Runner-side install (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
@@ -19,67 +119,29 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - name: Probe
+      - uses: actions/checkout@v5
+      # Same command as the steps of fork-validation.yml (largest package list).
+      - name: Install build and test dependencies
         run: |
-          case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
-          echo "runner arch: $arch"; cat /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -E '^(URIs|Suites)' || true
-          main=(
-            http://azure.archive.ubuntu.com/ubuntu
-            http://archive.ubuntu.com/ubuntu
-            http://security.ubuntu.com/ubuntu
-            http://us.archive.ubuntu.com/ubuntu
-            http://de.archive.ubuntu.com/ubuntu
-            http://nl.archive.ubuntu.com/ubuntu
-            http://gb.archive.ubuntu.com/ubuntu
-            http://fr.archive.ubuntu.com/ubuntu
-            http://se.archive.ubuntu.com/ubuntu
-            http://mirrors.edge.kernel.org/ubuntu
-            http://mirrors.mit.edu/ubuntu
-            http://mirror.math.princeton.edu/pub/ubuntu
-            http://mirrors.ocf.berkeley.edu/ubuntu
-            http://mirrors.xmission.com/ubuntu
-            http://ftp.halifax.rwth-aachen.de/ubuntu
-            http://ftp.fau.de/ubuntu
-            http://mirror.us.leaseweb.net/ubuntu
-            http://mirrors.wikimedia.org/ubuntu
-            http://mirror.kumi.systems/ubuntu
-            http://mirror.csclub.uwaterloo.ca/ubuntu
-            http://mirrors.rit.edu/ubuntu
-            http://ubuntu.osuosl.org/ubuntu
-          )
-          ports=(
-            http://azure.ports.ubuntu.com/ubuntu-ports
-            http://ports.ubuntu.com/ubuntu-ports
-            http://us.ports.ubuntu.com/ubuntu-ports
-            http://de.ports.ubuntu.com/ubuntu-ports
-            http://mirrors.ocf.berkeley.edu/ubuntu-ports
-            http://ftp.halifax.rwth-aachen.de/ubuntu-ports
-            http://ftp.tu-chemnitz.de/pub/linux/ubuntu-ports
-            http://mirror.kumi.systems/ubuntu-ports
-            http://mirrors.mit.edu/ubuntu-ports
-            http://mirror.csclub.uwaterloo.ca/ubuntu-ports
-            http://ftp.fau.de/ubuntu-ports
-            http://mirrors.edge.kernel.org/ubuntu-ports
-            http://mirror.math.princeton.edu/pub/ubuntu-ports
-            http://mirrors.xmission.com/ubuntu-ports
-            http://ubuntu.osuosl.org/ubuntu-ports
-            http://mirrors.wikimedia.org/ubuntu-ports
-            http://mirror.us.leaseweb.net/ubuntu-ports
-            http://mirrors.dotsrc.org/ubuntu-ports
-          )
-          tmp=$(mktemp -d)
-          probe() { # url arch round
-            for pocket in noble noble-updates noble-security; do
-              f="$tmp/r"; rm -f "$f"
-              out=$(curl -s -L -o "$f" --connect-timeout 5 -m 20 -w '%{http_code} %{time_total}' "$1/dists/$pocket/InRelease" 2>/dev/null) || out="${out:-000 timeout}"
-              date=$(grep -m1 '^Date:' "$f" 2>/dev/null | cut -d' ' -f2- | xargs -r -I{} date -u -d '{}' +%Y-%m-%dT%H:%M || true)
-              if grep -q "main/binary-$2/Packages" "$f" 2>/dev/null; then has=yes; else has=no; fi
-              echo "PROBE round=$3 arch=$2 url=$1 pocket=$pocket http=${out% *} time=${out#* } date=${date:-none} hasarch=$has"
-            done
-          }
-          for round in 1 2 3; do
-            for u in "${main[@]}"; do probe "$u" "$arch" "$round"; done
-            for u in "${ports[@]}"; do probe "$u" "$arch" "$round"; done
-            [ "$round" = 3 ] || sleep 60
-          done
-          echo "now: $(date -u +%Y-%m-%dT%H:%M)"
+          cat /etc/apt/apt-mirrors.txt || true
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip tmux psmisc postgresql-client maven python3-psycopg2 \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+      - name: Same with the first default mirror blackholed
+        run: |
+          first=$(bash scripts/fork/apt-install-with-mirrors.sh --print-mirrors | head -n 1 | sed -E 's#^[a-z]+://([^/:]+).*#\1#')
+          echo "blackholing $first"
+          echo "10.255.255.1 $first" | sudo tee -a /etc/hosts
+          start=$SECONDS
+          sudo bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 protobuf-compiler libomp-dev
+          echo "total: $((SECONDS - start)) s"
+      - name: Check the tools
+        run: |
+          protoc --version; cmake --version | head -1; ld.lld --version; python3.12 --version; mvn -v | head -1; psql --version
+      # As in fork-branches-check.yml: the script read from the commit of the workflow.
+      - name: Read the script from the workflow commit
+        run: |
+          git fetch --quiet origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:scripts/fork/apt-install-with-mirrors.sh" > "$RUNNER_TEMP/apt-install-with-mirrors.sh"
+          cmp "$RUNNER_TEMP/apt-install-with-mirrors.sh" scripts/fork/apt-install-with-mirrors.sh
