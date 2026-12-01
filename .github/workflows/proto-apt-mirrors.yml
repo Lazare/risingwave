@@ -82,7 +82,7 @@ jobs:
           cat > "$RUNNER_TEMP/stale.sh" <<'EOF'
           first=$(bash /s/apt-install-with-mirrors.sh --print-mirrors | head -n 1)
           bash /s/apt-install-with-mirrors.sh \
-            --check '[ "$APT_MIRROR" != "'"$first"'" ] || { echo "simulated stale mirror"; false; }; dpkg --compare-versions "$(dpkg-query -W -f=\${Version} openjdk-21-jre-headless)" ge 21.0.13.1+2-1~24.04.1' \
+            --check '[ "$APT_MIRROR" != "'"$first"'" ] || { echo "simulated stale mirror"; exit 1; }; dpkg --compare-versions "$(dpkg-query -W -f=\${Version} openjdk-21-jre-headless)" ge 21.0.13.1+2-1~24.04.1' \
             ca-certificates openjdk-21-jre-headless python3.12 libpython3.12 libsasl2-2 openssl \
             libblas3 liblapack3 libomp5
           EOF
