@@ -83,6 +83,7 @@ jobs:
   scenario:
     name: ${{ matrix.name }}
     needs: build
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     strategy:
@@ -103,10 +104,16 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
+      # The binary of an earlier run is used when `ci/scripts/barrier_limit_bin_run.txt` names it.
+      - name: Pick the run of the binary
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/barrier_limit_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: bin
           path: bin
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Prepare
         run: |
           apt_ok=0

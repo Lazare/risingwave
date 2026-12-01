@@ -85,7 +85,7 @@ if [ "$STORE" = minio ]; then
   OBJ_ENV=()
 else
   # An emulator of Azure Blob Storage, with an account key generated for this run.
-  AZ_ACCOUNT=barrierlimit
+  AZ_ACCOUNT=lrustall
   AZ_KEY=$(head -c 32 /dev/urandom | base64)
   AZ_ENDPOINT="http://127.0.0.1:10000/$AZ_ACCOUNT"
   docker rm -f objstore > /dev/null 2>&1 || true
@@ -104,6 +104,8 @@ else
   done
   [ $up = 1 ] || { echo "the object store did not start"; docker logs objstore 2>&1 | tail -20; exit 2; }
   python3 "$(dirname "$0")/lru_stall_azure_container.py" "$AZ_ENDPOINT" "$AZ_ACCOUNT" "$AZ_KEY" hummock001 \
+    || az storage container create -n hummock001 --only-show-errors \
+      --connection-string "DefaultEndpointsProtocol=http;AccountName=$AZ_ACCOUNT;AccountKey=$AZ_KEY;BlobEndpoint=$AZ_ENDPOINT;" \
     || { echo "cannot create the container"; docker logs objstore 2>&1 | tail -20; exit 2; }
   STORE_URL="hummock+azblob://hummock001"
   OBJ_ENV=(-e "AZBLOB_ENDPOINT=$AZ_ENDPOINT" -e "AZBLOB_ACCOUNT_NAME=$AZ_ACCOUNT" -e "AZBLOB_ACCOUNT_KEY=$AZ_KEY")
