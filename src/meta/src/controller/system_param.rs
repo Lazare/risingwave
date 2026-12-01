@@ -265,6 +265,7 @@ impl SystemParamsController {
 
 #[cfg(test)]
 mod tests {
+    use risingwave_common::system_param::reader::SystemParamsRead;
     use risingwave_common::system_param::system_params_for_test;
 
     use super::*;
