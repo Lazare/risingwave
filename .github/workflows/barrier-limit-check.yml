@@ -1,0 +1,168 @@
+# Temporary workflow of a scratch branch: effect of `[streaming] in_flight_barrier_nums` during a
+# barrier stall and in healthy operation. Builds one debug binary of this branch, runs
+# `ci/scripts/barrier_limit.sh` once per variant and uploads the measurements. Synthetic data only.
+name: Barrier Limit Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/barrier-limit-ci'
+
+env:
+  # Runtime libraries only: the binary of this branch replaces the one of the image.
+  IMAGE_TAG: integration-v3.1.2-plan-reduction-rc10
+
+jobs:
+  build:
+    name: build
+    if: ${{ !contains(github.event.head_commit.message, '[no-build]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked -p risingwave_cmd_all --features udf
+          zstd -T0 -3 target/debug/risingwave -o risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin
+          path: risingwave.zst
+          retention-days: 5
+
+  scenario:
+    name: ${{ matrix.name }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `st-*`: healthy phase then a stall of 20 min, barriers every 500 ms, a checkpoint
+          # every 4 barriers, selective barriers on. `h2s-*`: healthy phase only, barriers every
+          # 2 s, a checkpoint at each barrier.
+          - { name: st-10000, env_line: 'LIMIT=' }
+          - { name: st-1000, env_line: 'LIMIT=1000' }
+          - { name: st-200, env_line: 'LIMIT=200' }
+          - { name: st-50, env_line: 'LIMIT=50' }
+          - { name: st-10000-nosel, env_line: 'LIMIT= SELECTIVE=off' }
+          - { name: h2s-10000, env_line: 'LIMIT= BARRIER_MS=2000 CKPT_FREQ=1 STALL_S=0' }
+          - { name: h2s-50, env_line: 'LIMIT=50 BARRIER_MS=2000 CKPT_FREQ=1 STALL_S=0' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin
+          path: bin
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd binutils perl; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave && rm bin/risingwave.zst
+          echo "BIN_OVERRIDE=bin/risingwave" >> "$GITHUB_ENV"
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE_TAG"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull "$IMAGE"
+          nproc; free -h; df -h /
+      - name: Run the scenario
+        run: |
+          env ${{ matrix.env_line }} bash ci/scripts/barrier_limit.sh "$IMAGE" out
+          grep -m 1 -A 3 'barrier not collected' out/node.log | cut -c1-800 || true
+      - name: Resolve the heap profiles
+        if: ${{ always() }}
+        run: |
+          set +e
+          sudo chmod -R a+rwX out
+          ls -la out/heap | head -40
+          id=$(docker create "$IMAGE")
+          sudo mkdir -p /risingwave/bin
+          sudo cp "$BIN_OVERRIDE" /risingwave/bin/risingwave
+          docker cp "$id:/usr/local/bin/jeprof" /tmp/jeprof
+          docker rm "$id" > /dev/null
+          chmod +x /tmp/jeprof
+          ls out/heap/*.heap 2> /dev/null | awk '{a[NR] = $0} END {s = (NR > 14) ? NR / 14 : 1; for (i = 1; i <= NR; i += s) print a[int(i)]}' | sort -u > /tmp/profiles.txt
+          wc -l /tmp/profiles.txt
+          xargs -a /tmp/profiles.txt -P 4 -I{} sh -c 'timeout 1500 /tmp/jeprof --collapsed /risingwave/bin/risingwave "{}" > "{}.collapsed" 2> "{}.err"; echo "resolved {} rc=$?"'
+          python3 ci/scripts/lru_stall_heapcat.py $(ls out/heap/*.collapsed 2> /dev/null) > out/heap_categories.txt 2>&1
+          python3 ci/scripts/barrier_limit_heap.py $(ls out/heap/*.collapsed 2> /dev/null) > out/heap_barrier.txt 2>&1
+          cat out/heap_barrier.txt
+          gzip -f out/heap/*.collapsed 2> /dev/null
+          rm -f out/heap/*.heap
+          true
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/summary.txt 2> /dev/null
+            head -20 out/heap_barrier.txt 2> /dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7
