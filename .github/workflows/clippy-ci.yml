@@ -29,9 +29,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # `branch`: the tree of this commit; `tag`: the upstream tag; otherwise a branch of origin.
         tree:
-          - branch
-          - tag
+          - integration/v3.1.2
+          - fork/fix-snapshot-backfill
+          - fork/fix-batch-hash-agg-spill
+          - fork/fix-streaming-sum-null
+          - fork/fix-locality-provider-buffer
+          - fork/fix-batch-outer-join-null-rows
+          - fork/fix-last-seen-value-null
+          - fork/fix-webhook-unready-worker
+          - fork/fix-system-params-lock-deadlock
+          - fork/upstream-sink-fixes
+          - fork/upstream-backports
+          - fork/optimizer
+          - fork/selective-barriers
+          - fork/pg-cdc-native-engine
+          - fork/postgres-sink-group
+          - fork/sink-append-only-force-compaction
+          - fork/upstream-udf-purity
+          - fork/batch-resource-governance
+          - fork/resource-journal-and-nofile-limit
+          - fork/barrier-stall-warning
+          - fork/block-cache-exact-buffers
+          - fork/memory-manager-exhausted-warning
+          - fork/license
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
@@ -41,6 +63,13 @@ jobs:
 
       - name: Keep the helper scripts of this commit
         run: cp scripts/fork/apt-install-with-mirrors.sh "$RUNNER_TEMP/"
+
+      - name: Check out a branch of origin
+        if: ${{ matrix.tree != 'tag' && matrix.tree != 'branch' }}
+        run: |
+          git fetch --quiet origin "refs/heads/${{ matrix.tree }}"
+          git checkout --quiet FETCH_HEAD
+          git log --oneline -1
 
       - name: Check out the upstream tag
         if: ${{ matrix.tree == 'tag' }}
