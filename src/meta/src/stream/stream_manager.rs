@@ -411,7 +411,7 @@ impl GlobalStreamManager {
                     stream_manager
                         .metadata_manager
                         .catalog_controller
-                        .current_notification_version()
+                        .notify_frontend_trivial()
                         .await
                 }
                 CreateType::Foreground => {

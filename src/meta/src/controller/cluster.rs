@@ -183,7 +183,8 @@ impl ClusterController {
         {
             self.env
                 .notification_manager()
-                .notify_frontend_without_version(Operation::Add, Info::Node(worker.clone()));
+                .notify_frontend(Operation::Add, Info::Node(worker.clone()))
+                .await;
         }
         self.env
             .notification_manager()
@@ -199,7 +200,8 @@ impl ClusterController {
         {
             self.env
                 .notification_manager()
-                .notify_frontend_without_version(Operation::Delete, Info::Node(worker.clone()));
+                .notify_frontend(Operation::Delete, Info::Node(worker.clone()))
+                .await;
         }
 
         // Any worker type may pin Hummock resources. Notify local subscribers before the

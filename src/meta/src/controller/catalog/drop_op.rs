@@ -328,22 +328,22 @@ impl CatalogController {
         txn.commit().await?;
 
         // notify about them.
-        let mut notifications = self.frontend_notification_batch();
-        Self::add_users_update_notifications(&mut notifications, user_infos);
+        self.notify_users_update(user_infos).await;
         inner
             .dropped_tables
             .extend(dropped_tables.map(|t| (t.id, t)));
 
-        match object_type {
+        let version = match object_type {
             ObjectType::Database => {
                 // TODO: Notify objects in other databases when the cross-database query is supported.
-                notifications.add(
+                self.notify_frontend(
                     NotificationOperation::Delete,
                     NotificationInfo::Database(PbDatabase {
                         id: database_id,
                         ..Default::default()
                     }),
-                );
+                )
+                .await
             }
             ObjectType::Schema => {
                 let (schema_obj, mut to_notify_objs): (Vec<_>, Vec<_>) = removed_objects
@@ -354,20 +354,18 @@ impl CatalogController {
                 to_notify_objs.push(schema_obj);
 
                 let relation_group = build_object_group_for_delete(to_notify_objs);
-                notifications.add(NotificationOperation::Delete, relation_group);
+                self.notify_frontend(NotificationOperation::Delete, relation_group)
+                    .await
             }
             _ => {
                 // Hummock observers and compactor observers are notified once the corresponding barrier is completed.
                 // They only need RelationInfo::Table.
                 let relation_group =
                     build_object_group_for_delete(removed_objects.into_values().collect());
-                notifications.add(NotificationOperation::Delete, relation_group);
+                self.notify_frontend(NotificationOperation::Delete, relation_group)
+                    .await
             }
-        }
-        let version = notifications
-            .publish()
-            .await
-            .expect("the drop notification batch contains the dropped object");
+        };
 
         Ok((
             ReleaseContext {
