@@ -1,0 +1,8 @@
+# Selective barriers on with a checkpoint every 12 barriers of 250 ms (as
+# `scripts/selective_barriers/selective-on-cf12.toml`).
+[meta.developer]
+enable_selective_barrier = true
+
+[system]
+barrier_interval_ms = 250
+checkpoint_frequency = 12
