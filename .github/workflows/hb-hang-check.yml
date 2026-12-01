@@ -35,8 +35,8 @@ jobs:
       matrix:
         include:
           # The fix on the commit of the release candidate, and on upstream v3.1.2.
-          - { name: fix-rc12, ref: 'f23fa0e9b409876e3d721c4f4ac034e6e5cfa7d8' }
-          - { name: fix-upstream, ref: 'cbfbe57db254b3846ea98d8ef4fa94c51eaa8bc3' }
+          - { name: fix-rc12, ref: 'c6ef56b91c348917aadff7178bf58c9fcdd0a825' }
+          - { name: fix-upstream, ref: 'fd3e3cb1163ae64c7d3677875ad17f42a2109471' }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -105,8 +105,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: test-only, ref: 'f80b187a65f06c72b24d87106180aa49d11c5442', expect: fail }
-          - { name: fix, ref: 'cbfbe57db254b3846ea98d8ef4fa94c51eaa8bc3', expect: pass }
+          - { name: test-only, ref: '00884adb1e05ebb36bf0f377009a6d70b11a6a1b', expect: fail }
+          - { name: fix, ref: 'fd3e3cb1163ae64c7d3677875ad17f42a2109471', expect: pass }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -190,12 +190,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: ctl-dbg-sa-sqlite-azurite-base, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: hang, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=6' }
           - { name: ctl-dbg-sa-sqlite-fs-stress, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: hang, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=stress REPS=3 SQL_TIMEOUT_S=150' }
-          - { name: ctl-rel-sa-sqlite-azurite-base, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=10' }
-          - { name: ctl-rel-sa-pg-azurite-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: ok, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=azurite SQL=stress REPS=5 SQL_TIMEOUT_S=150' }
-          - { name: ctl-instr-sa-sqlite-azurite-base, artifact: 'bin-instr', bin_run: '46693768980', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=5' }
-          - { name: ctl-prerevert-sa-sqlite-azurite-base, artifact: 'bin-prerevert', bin_run: '46693768980', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=8' }
+          - { name: ctl-dbg-sn-fs-stress, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: hang, env_line: 'LAUNCH=single_node BACKEND=sqlite STORE=fs SQL=stress REPS=3 SQL_TIMEOUT_S=150' }
     steps:
       - uses: actions/checkout@v5
         with:
