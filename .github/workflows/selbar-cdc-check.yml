@@ -139,6 +139,194 @@ jobs:
           echo "assertions of the state table: $jumps"
           [ "$jumps" -ge 5 ]
 
+  scenario:
+    name: CDC backfills on a lagging node, ${{ matrix.variant }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-scenario]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [with-fix, without-fix]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      OUT: ${{ github.workspace }}/selbar-out
+      PGHOST: localhost
+      PGPORT: '5433'
+      PGUSER: postgres
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Remove the fix
+        if: ${{ matrix.variant == 'without-fix' }}
+        run: |
+          git checkout "$BASE" -- \
+            src/stream/src/common/table/state_table.rs \
+            src/stream/src/executor/backfill/cdc/cdc_backfill.rs \
+            src/stream/src/executor/backfill/cdc/state.rs \
+            src/stream/src/executor/backfill/cdc/state_v2.rs \
+            src/stream/src/executor/backfill/cdc/cdc_backill_v2.rs
+          git diff --stat HEAD
+          git diff --stat "$BASE" -- src
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build and test dependencies
+        run: |
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip tmux psmisc postgresql-client maven python3-psycopg2 \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Use a mirror of Maven Central
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'XML'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Mirror of Maven Central on Google Cloud Storage</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add rustfmt
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Install risedev tools
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+
+      - name: Start Postgres
+        run: |
+          docker run -d --name sb-postgres -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+            postgres:15 -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50
+          for i in $(seq 1 60); do
+            if psql -Atc "select 1" >/dev/null 2>&1; then
+              echo "Postgres ready after $i tries"
+              break
+            fi
+            sleep 3
+          done
+          psql -Atc "show wal_level"
+
+      - name: Configure risedev
+        run: |
+          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\nENABLE_BUILD_RW_CONNECTOR=true\n' \
+            > risedev-components.user.env
+          # The backfill executor logs the barriers that wake it up at debug level.
+          sed 's/RUST_LOG: "info,/RUST_LOG: "info,risingwave_stream::executor::backfill::cdc::cdc_backfill=debug,/' \
+            scripts/selective_barriers/risedev-profiles.yml > risedev-profiles.user.yml
+          grep -m2 RUST_LOG risedev-profiles.user.yml
+
+      - name: Build and start once
+        id: build
+        run: |
+          for attempt in 1 2 3 4; do
+            if scripts/selective_barriers/ci_validate.sh build; then
+              exit 0
+            fi
+            echo "::warning::build attempt $attempt failed"
+            sleep 120
+          done
+          exit 1
+
+      # Barrier interval of 500 ms, a checkpoint every 20 barriers, a shared CDC source whose
+      # upstream tables are written all along, idle tables, and a compute node that is stopped
+      # for a few seconds again and again. Two runs with different seeds.
+      - name: CDC backfills on a lagging node
+        id: lag
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir -p "$OUT"
+          result=0
+          for seed in 4242 777; do
+            ./risedev k >/dev/null 2>&1 || true
+            tmux -L risedev kill-server >/dev/null 2>&1 || true
+            sleep 5
+            rm -rf risingwave-test .risingwave/data/sqlite
+            ./risedev d selbar-on > "$OUT/dev-lag-$seed.log" 2>&1 || { tail -40 "$OUT/dev-lag-$seed.log"; exit 1; }
+            rc=0
+            python3 -I -u scripts/selective_barriers/cdc_backfill_lag_test.py --port 4577 --seed "$seed" \
+              2>&1 | tee "$OUT/lag-test-$seed.log" | cut -c1-600
+            rc=${PIPESTATUS[0]}
+            mkdir -p "$OUT/logs-lag-$seed"
+            cp .risingwave/log/*.log "$OUT/logs-lag-$seed/" 2>/dev/null || true
+            jumps=$(cat .risingwave/log/*.log | grep -a -c 'cannot jump from epoch' || true)
+            wake_ups=$(cat .risingwave/log/*.log | grep -a -c 'woken up by a barrier that skips epochs' || true)
+            echo "seed $seed: exit code $rc, assertions of the state table: $jumps, wake-ups logged: $wake_ups"
+            echo "| ${{ matrix.variant }} | $seed | $rc | $jumps | $wake_ups | $(tail -1 "$OUT/lag-test-$seed.log" | cut -c1-200) |" >> "$OUT/lag-summary.md"
+            if [ "${{ matrix.variant }}" = "with-fix" ]; then
+              [ "$rc" -eq 0 ] || result=1
+            elif [ "$jumps" -eq 0 ]; then
+              echo "::warning::seed $seed: the panic was not reproduced without the fix"
+            fi
+          done
+          ./risedev k >/dev/null 2>&1 || true
+          {
+            echo "## CDC backfills on a lagging node, ${{ matrix.variant }}"
+            echo ""
+            echo "| Variant | Seed | Exit code | State table assertions | Wake-ups logged | Last line |"
+            echo "|---|---|---|---|---|---|"
+            cat "$OUT/lag-summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $result
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: selbar-cdc-lag-${{ matrix.variant }}
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 14
+
   e2e:
     name: Selective barrier suite (SLT, chaos, shared CDC)
     if: ${{ !contains(github.event.head_commit.message, '[no-e2e]') }}
