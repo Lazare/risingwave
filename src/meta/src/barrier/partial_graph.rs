@@ -161,7 +161,6 @@ impl PartialGraphRunningState {
                     point = "meta_collected",
                     epoch = epoch.curr >> 16,
                     latency_ms = (info.elapsed_secs() * 1000.0) as u64,
-                    inflight = self.barrier_item_collector.inflight_barrier_num(),
                     "probe"
                 );
             }
