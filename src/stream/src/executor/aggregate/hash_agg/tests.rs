@@ -185,9 +185,9 @@ struct Run {
     rows_before_barrier: usize,
     /// The output column of the row count.
     count_col: usize,
-    /// An output column that must hold the same value as `internal_last_seen_value` in every
-    /// row emitted for a group that has rows: a `max` of the same input column.
-    same_value_col: Option<usize>,
+    /// The output column of a `max` call, if any, and its value for each group in the view.
+    max_col: Option<usize>,
+    max_view: BTreeMap<i32, Option<i32>>,
 }
 
 impl Run {
@@ -210,7 +210,8 @@ impl Run {
             epoch: 1,
             rows_before_barrier: 0,
             count_col: 2,
-            same_value_col: None,
+            max_col: None,
+            max_view: BTreeMap::new(),
         }
     }
 
@@ -221,14 +222,17 @@ impl Run {
             let key = row.datum_at(0).unwrap().into_int32();
             let value = row.datum_at(1).map(|value| value.into_int32());
             let count = row.datum_at(self.count_col).unwrap().into_int64();
-            if let Some(col) = self.same_value_col
-                && count > 0
-                && row.datum_at(col).map(|value| value.into_int32()) != value
-            {
-                return Err(format!(
-                    "group {key}: {:?} next to the value {value:?}",
-                    row.datum_at(col)
-                ));
+            if let Some(col) = self.max_col {
+                let max = row.datum_at(col).map(|max| max.into_int32());
+                let follows = match op {
+                    Op::Insert | Op::UpdateInsert => self.max_view.insert(key, max).is_none(),
+                    Op::Delete | Op::UpdateDelete => self.max_view.remove(&key) == Some(max),
+                };
+                if !follows {
+                    return Err(format!(
+                        "group {key}: the max {max:?} does not follow what was emitted"
+                    ));
+                }
             }
             match op {
                 Op::Insert | Op::UpdateInsert => {
@@ -515,15 +519,16 @@ fn id_chunk(rows: &[(Op, i32, i32, i32)]) -> StreamChunk {
     StreamChunk::from_rows(&rows, &[DataType::Int32, DataType::Int32, DataType::Int32])
 }
 
-/// `internal_last_seen_value` next to a `max` with a materialized input state, on new groups that
-/// arrive in the order of the group key (the output of a locality provider during a backfill),
-/// then on updates of every group. Returns the number of rows emitted before a barrier.
+/// `internal_last_seen_value` of the value next to a `max` of the row id, which has a
+/// materialized input state, on new groups that arrive in the order of the group key (the output
+/// of a locality provider during a backfill), then on updates of every group. Returns the number
+/// of rows emitted before a barrier.
 async fn replay_mixed_calls(threshold: usize, evict: bool) -> Result<usize, String> {
     const GROUPS: i32 = 60;
     let watermark = Arc::new(AtomicU64::new(0));
     let calls = vec![
         AggCall::from_pretty(LAST_SEEN),
-        AggCall::from_pretty("(max:int4 $1:int4)"),
+        AggCall::from_pretty("(max:int4 $2:int4)"),
         AggCall::from_pretty(ROW_COUNT),
     ];
     let (tx, info, executor) =
@@ -531,11 +536,28 @@ async fn replay_mixed_calls(threshold: usize, evict: bool) -> Result<usize, Stri
     assert_eq!(executor.flush_before_barrier_for_test(), (threshold, true));
     let mut run = Run::start(tx, info, executor, watermark).await;
     run.count_col = 3;
-    run.same_value_col = Some(2);
+    run.max_col = Some(2);
     let old = |key: i32| key % 5;
     let new = |key: i32| key % 5 + 10;
-    let expected = |value: &dyn Fn(i32) -> i32, keys: &mut dyn Iterator<Item = i32>| -> View {
-        keys.map(|key| (key, (Some(value(key)), 2))).collect()
+    // What the view must hold at a barrier: the value and the two rows of each group, and the
+    // largest row id of each group.
+    let check = |run: &Run,
+                 step: &str,
+                 value: &dyn Fn(i32) -> i32,
+                 first_id: i32,
+                 keys: &mut dyn Iterator<Item = i32>|
+     -> Result<(), String> {
+        let keys: Vec<i32> = keys.collect();
+        let expected: View = (keys.iter())
+            .map(|key| (*key, (Some(value(*key)), 2)))
+            .collect();
+        let expected_max: BTreeMap<i32, Option<i32>> = (keys.iter())
+            .map(|key| (*key, Some(first_id + 2 * key + 1)))
+            .collect();
+        if run.view != expected || run.max_view != expected_max {
+            return Err(format!("{step}: {:?} {:?}", run.view, run.max_view));
+        }
+        Ok(())
     };
 
     // The backfill: two rows per group, in the order of the group key, in chunks of three rows.
@@ -548,9 +570,7 @@ async fn replay_mixed_calls(threshold: usize, evict: bool) -> Result<usize, Stri
         run.send(id_chunk(chunk), evict)?;
     }
     run.barrier().await?;
-    if run.view != expected(&old, &mut (0..GROUPS)) {
-        return Err(format!("after the backfill: {:?}", run.view));
-    }
+    check(&run, "after the backfill", &old, 0, &mut (0..GROUPS))?;
 
     // Every group gets another value: the old rows first for the even groups, the new rows
     // first for the odd ones, whose rows then hold two values for a while.
@@ -570,9 +590,7 @@ async fn replay_mixed_calls(threshold: usize, evict: bool) -> Result<usize, Stri
         run.send(id_chunk(chunk), evict)?;
     }
     run.barrier().await?;
-    if run.view != expected(&new, &mut (0..GROUPS)) {
-        return Err(format!("after the updates: {:?}", run.view));
-    }
+    check(&run, "after the updates", &new, 1000, &mut (0..GROUPS))?;
 
     // The even groups go.
     let mut rows = vec![];
@@ -584,9 +602,13 @@ async fn replay_mixed_calls(threshold: usize, evict: bool) -> Result<usize, Stri
         run.send(id_chunk(chunk), evict)?;
     }
     run.barrier().await?;
-    if run.view != expected(&new, &mut (1..GROUPS).step_by(2)) {
-        return Err(format!("after the deletions: {:?}", run.view));
-    }
+    check(
+        &run,
+        "after the deletions",
+        &new,
+        1000,
+        &mut (1..GROUPS).step_by(2),
+    )?;
     Ok(run.rows_before_barrier)
 }
 

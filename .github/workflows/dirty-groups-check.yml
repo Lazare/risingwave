@@ -319,12 +319,16 @@ jobs:
           docker pull "$IMAGE"
           nproc; free -h; df -h /
       # The whole script is bounded: a statement of its setup that never returns must not hold
-      # the runner (its node log is then written by the exit trap of the script).
+      # the runner (its node log is then written by the exit trap of the script). Barrier
+      # interval and checkpoint frequency are left at their defaults: with 2000 ms and 15, set by
+      # ALTER SYSTEM, the nodes of both binaries stopped answering heartbeats and a later
+      # statement of the setup never returned (12 jobs of 12).
       - name: Run the scenario
         run: |
           env LAUNCH=standalone COMPUTE_MEM_MB=2700 SIDE_MEM_MB=1200 MEM_LIMIT_MB=3000 STORE=azurite \
             ROWS_A=1000 FANOUT=4 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=28 MAX_MINUTES=32 \
             SNAPSHOT_BACKFILL=false W_ROWS=1200000 DUMP_EVERY_S=150 MAX_DUMPS=24 \
+            BARRIER_MS=1000 CKPT_FREQ=1 \
             ${{ matrix.env_line }} timeout --signal=TERM --kill-after=120 75m \
             bash ci/scripts/lru_stall.sh "$IMAGE" out
       - name: Resolve the heap profiles
