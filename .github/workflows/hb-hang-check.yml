@@ -1,0 +1,321 @@
+# Temporary workflow of a scratch branch: a meta node that stops answering heartbeats after
+# ALTER SYSTEM. Runs `ci/scripts/hb_hang.sh`, one variant per job: launch command, meta store
+# backend, state store, statements, with the binary of a container image or with a debug binary
+# built here (`instr`: this branch, whose meta node logs who waits for what; the other builds are
+# the commits named in the matrix, unchanged). Synthetic statements only.
+name: Heartbeat Hang Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/hb-hang-*'
+
+concurrency:
+  group: hb-hang-check-${{ github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-build]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: instr, ref: '' }
+          # Upstream v3.1.2.
+          - { name: upstream, ref: 'f9581c23dac51d91996f9976d6ba490f0b86a4fe' }
+          # The base of an earlier scratch branch, on which the statements returned.
+          - { name: prerevert, ref: '5f0e2c017f60d5b95096e197b78a543597f3cc2f' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref || github.sha }}
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          # The package mirrors are sometimes unreachable for a few minutes: retry.
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked -p risingwave_cmd_all
+          zstd -T0 -3 target/debug/risingwave -o risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: risingwave.zst
+          retention-days: 5
+
+  # Binaries that exist already: the release binary of an image, or a debug binary of an
+  # earlier run.
+  repro-prebuilt:
+    name: ${{ matrix.name }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-prebuilt]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: dbg-sa-sqlite-azurite-base, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=6' }
+          - { name: dbg-sa-sqlite-fs-base, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=6' }
+          - { name: dbg-sa-sqlite-fs-base-selbar-off, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=6 SELECTIVE=off' }
+          - { name: dbg-sa-mem-fs-base, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=mem STORE=fs SQL=base REPS=6' }
+          - { name: dbg-sn-fs-base, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=single_node BACKEND=sqlite STORE=fs SQL=base REPS=6' }
+          - { name: dbg-sa-pg-fs-base, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=fs SQL=base REPS=6' }
+          - { name: dbg-sa-pg-fs-stress, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=fs SQL=stress REPS=4 SQL_TIMEOUT_S=150' }
+          - { name: dbg-sa-sqlite-fs-defaults, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=defaults REPS=6' }
+          - { name: dbg-sa-sqlite-fs-interval, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=interval REPS=6' }
+          - { name: dbg-sa-sqlite-fs-ckpt, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=ckpt REPS=6' }
+          - { name: dbg-sa-sqlite-fs-other, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=other REPS=6' }
+          - { name: dbg-sa-sqlite-fs-interval-other, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=interval_other REPS=6' }
+          - { name: dbg-sa-sqlite-fs-other-stress, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=other_stress REPS=4 SQL_TIMEOUT_S=150' }
+          - { name: dbg-sa-sqlite-fs-ddl, artifact: 'bin-base', bin_run: '46640296049', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=ddl REPS=3 SQL_TIMEOUT_S=150' }
+          - { name: rel-rc12-sa-sqlite-fs-base, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=10' }
+          - { name: rel-rc12-sa-sqlite-azurite-base, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=10' }
+          - { name: rel-rc12-sa-sqlite-fs-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=stress REPS=5 SQL_TIMEOUT_S=150' }
+          - { name: rel-rc12-sa-sqlite-fs-other-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=other_stress REPS=4 SQL_TIMEOUT_S=150' }
+          - { name: rel-rc12-sn-fs-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=single_node BACKEND=sqlite STORE=fs SQL=stress REPS=5 SQL_TIMEOUT_S=150' }
+          - { name: rel-rc12-sa-pg-fs-base, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=fs SQL=base REPS=10' }
+          - { name: rel-rc12-sa-pg-fs-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=fs SQL=stress REPS=5 SQL_TIMEOUT_S=150' }
+          - { name: rel-rc12-sa-pg-azurite-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=azurite SQL=stress REPS=5 SQL_TIMEOUT_S=150' }
+          - { name: rel-rc11-sa-sqlite-fs-base, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc11', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=10' }
+          - { name: rel-rc11-sa-sqlite-fs-stress, artifact: '', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc11', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=stress REPS=5 SQL_TIMEOUT_S=150' }
+          - { name: rel-upstream-sa-sqlite-fs-base, artifact: '', bin_run: '', image: 'ghcr.io/risingwavelabs/risingwave:v3.1.2', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=10 SELECTIVE=none' }
+          - { name: rel-upstream-sa-sqlite-fs-stress, artifact: '', bin_run: '', image: 'ghcr.io/risingwavelabs/risingwave:v3.1.2', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=stress REPS=5 SQL_TIMEOUT_S=150 SELECTIVE=none' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        if: ${{ matrix.artifact != '' }}
+        with:
+          name: ${{ matrix.artifact }}
+          path: bin
+          run-id: ${{ matrix.bin_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          if [ -f bin/risingwave.zst ]; then
+            zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+            echo "BIN_OVERRIDE=bin/risingwave" >> "$GITHUB_ENV"
+          fi
+          IMAGE='${{ matrix.image }}'
+          case "$IMAGE" in
+            */*) ;;
+            *) IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE" ;;
+          esac
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull -q "$IMAGE"
+          nproc; free -h
+      - name: Run
+        run: |
+          env ${{ matrix.env_line }} bash ci/scripts/hb_hang.sh "$IMAGE" out
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/version.txt out/summary.txt out/results.txt 2> /dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "== diagnostics of the first repetition with a wait"
+          for f in out/rep-*/hbdiag.log; do
+            if grep -q 'still waiting' "$f"; then
+              grep -a -n 'still waiting' "$f" | head -1
+              grep -a 'still waiting' "$f" | cut -c1-1500 | head -30
+              break
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7
+      - name: Expected result
+        if: ${{ always() }}
+        run: |
+          hangs=$(sed -n 's/^hangs=\([0-9]*\) started=\([0-9]*\).*/\1/p' out/summary.txt)
+          started=$(sed -n 's/^hangs=\([0-9]*\) started=\([0-9]*\).*/\2/p' out/summary.txt)
+          echo "hangs=$hangs started=$started expected=${{ matrix.expect }}"
+          [ -n "$started" ] && [ "$started" -gt 0 ]
+          case '${{ matrix.expect }}' in
+            hang) [ "$hangs" -gt 0 ] ;;
+            ok) [ "$hangs" = 0 ] ;;
+            *) true ;;
+          esac
+
+  repro-built:
+    name: ${{ matrix.name }}
+    needs: build
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-built]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: instr-sa-sqlite-azurite-base, artifact: 'bin-instr', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=5' }
+          - { name: instr-sa-sqlite-fs-base, artifact: 'bin-instr', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=5' }
+          - { name: instr-sn-fs-base, artifact: 'bin-instr', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=single_node BACKEND=sqlite STORE=fs SQL=base REPS=5' }
+          - { name: instr-sa-sqlite-fs-other-stress, artifact: 'bin-instr', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=other_stress REPS=4 SQL_TIMEOUT_S=150' }
+          - { name: instr-sa-pg-fs-base, artifact: 'bin-instr', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=fs SQL=base REPS=5' }
+          - { name: instr-sa-pg-fs-stress, artifact: 'bin-instr', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=postgres STORE=fs SQL=stress REPS=4 SQL_TIMEOUT_S=150' }
+          - { name: updbg-sa-sqlite-fs-base, artifact: 'bin-upstream', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=6 SELECTIVE=none' }
+          - { name: updbg-sa-sqlite-fs-stress, artifact: 'bin-upstream', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=stress REPS=4 SQL_TIMEOUT_S=150 SELECTIVE=none' }
+          - { name: prerevert-sa-sqlite-azurite-base, artifact: 'bin-prerevert', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=azurite SQL=base REPS=8' }
+          - { name: prerevert-sa-sqlite-fs-base, artifact: 'bin-prerevert', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=base REPS=8' }
+          - { name: prerevert-sa-sqlite-fs-stress, artifact: 'bin-prerevert', bin_run: '', image: 'integration-v3.1.2-plan-reduction-rc12', expect: any, env_line: 'LAUNCH=standalone BACKEND=sqlite STORE=fs SQL=stress REPS=4 SQL_TIMEOUT_S=150' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+      - uses: actions/download-artifact@v4
+        if: ${{ matrix.artifact != '' }}
+        with:
+          name: ${{ matrix.artifact }}
+          path: bin
+          run-id: ${{ matrix.bin_run || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+          if [ -f bin/risingwave.zst ]; then
+            zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+            echo "BIN_OVERRIDE=bin/risingwave" >> "$GITHUB_ENV"
+          fi
+          IMAGE='${{ matrix.image }}'
+          case "$IMAGE" in
+            */*) ;;
+            *) IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/risingwave:$IMAGE" ;;
+          esac
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker pull -q "$IMAGE"
+          nproc; free -h
+      - name: Run
+        run: |
+          env ${{ matrix.env_line }} bash ci/scripts/hb_hang.sh "$IMAGE" out
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          sudo chmod -R a+rX out
+          {
+            echo "## ${{ matrix.name }}"; echo '```'
+            cat out/version.txt out/summary.txt out/results.txt 2> /dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "== diagnostics of the first repetition with a wait"
+          for f in out/rep-*/hbdiag.log; do
+            if grep -q 'still waiting' "$f"; then
+              grep -a -n 'still waiting' "$f" | head -1
+              grep -a 'still waiting' "$f" | cut -c1-1500 | head -30
+              break
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-${{ matrix.name }}
+          path: out/
+          retention-days: 7
+      - name: Expected result
+        if: ${{ always() }}
+        run: |
+          hangs=$(sed -n 's/^hangs=\([0-9]*\) started=\([0-9]*\).*/\1/p' out/summary.txt)
+          started=$(sed -n 's/^hangs=\([0-9]*\) started=\([0-9]*\).*/\2/p' out/summary.txt)
+          echo "hangs=$hangs started=$started expected=${{ matrix.expect }}"
+          [ -n "$started" ] && [ "$started" -gt 0 ]
+          case '${{ matrix.expect }}' in
+            hang) [ "$hangs" -gt 0 ] ;;
+            ok) [ "$hangs" = 0 ] ;;
+            *) true ;;
+          esac

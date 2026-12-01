@@ -642,13 +642,16 @@ impl HummockManager {
             .metrics
             .time_travel_write_metadata_latency
             .start_timer();
-        if self
-            .env
-            .system_params_reader()
-            .await
-            .time_travel_retention_ms()
-            == 0
-        {
+        tracing::info!(
+            "HBDIAG write_time_travel_metadata: reading the system params inside the txn"
+        );
+        let hbdiag_params = crate::hbdiag::slow(
+            "write_time_travel_metadata: system params read (holding a txn of the meta store)",
+            self.env.system_params_reader(),
+        )
+        .await;
+        tracing::info!("HBDIAG write_time_travel_metadata: system params read");
+        if hbdiag_params.time_travel_retention_ms() == 0 {
             return Ok(None);
         }
         async fn write_sstable_infos(

@@ -160,11 +160,12 @@ impl SystemParamsController {
     }
 
     pub async fn get_pb_params(&self) -> PbSystemParams {
-        self.params.read().await.clone()
+        crate::hbdiag::read("params", &self.params).await.clone()
     }
 
     pub async fn get_params(&self) -> SystemParamsReader {
-        self.params.read().await.clone().into()
+        let params: PbSystemParams = crate::hbdiag::read("params", &self.params).await.clone();
+        params.into()
     }
 
     async fn flush_params(&self) -> MetaResult<()> {
@@ -180,11 +181,15 @@ impl SystemParamsController {
     }
 
     pub async fn set_param(&self, name: &str, value: Option<String>) -> MetaResult<PbSystemParams> {
-        let mut params_guard = self.params.write().await;
+        tracing::info!(name, "HBDIAG set_param: start");
+        let mut params_guard = crate::hbdiag::write("params", &self.params).await;
+        tracing::info!(name, "HBDIAG set_param: params write lock acquired");
 
-        let Some(param) = SystemParameter::find_by_id(name.to_owned())
-            .one(&self.db)
-            .await?
+        let Some(param) = crate::hbdiag::slow(
+            "set_param: find_by_id (holding params write)",
+            SystemParameter::find_by_id(name.to_owned()).one(&self.db),
+        )
+        .await?
         else {
             return Err(MetaError::system_params(format!(
                 "unrecognized system parameter {:?}",
@@ -197,11 +202,21 @@ impl SystemParamsController {
             set_system_param(&mut params, name, value).map_err(MetaError::system_params)?
         else {
             // No changes on the parameter.
+            tracing::info!(name, "HBDIAG set_param: no change");
             return Ok(params);
         };
+        tracing::info!(
+            name,
+            "HBDIAG set_param: read from the meta store, updating it"
+        );
 
         param.value = Set(new_value);
-        SystemParameter::update(param).exec(&self.db).await?;
+        crate::hbdiag::slow(
+            "set_param: update (holding params write)",
+            SystemParameter::update(param).exec(&self.db),
+        )
+        .await?;
+        tracing::info!(name, "HBDIAG set_param: updated in the meta store");
         *params_guard = params.clone();
 
         // Run common handler.
@@ -237,8 +252,9 @@ impl SystemParamsController {
                         return;
                     }
                 }
-                system_params_controller
-                    .notify_workers(&*system_params_controller.params.read().await);
+                system_params_controller.notify_workers(
+                    &*crate::hbdiag::read("params", &system_params_controller.params).await,
+                );
             }
         });
 

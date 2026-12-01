@@ -102,6 +102,7 @@ impl SqlMetaStore {
                     .max_lifetime(MAX_DURATION);
 
                 let conn = sea_orm::Database::connect(options).await?;
+                crate::hbdiag::set_pool(&conn);
                 Self {
                     conn,
                     endpoint: IN_MEMORY_STORE.to_owned(),
@@ -126,6 +127,7 @@ impl SqlMetaStore {
                 }
 
                 let conn = sea_orm::Database::connect(options).await?;
+                crate::hbdiag::set_pool(&conn);
                 Self { conn, endpoint }
             }
         })

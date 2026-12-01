@@ -34,6 +34,7 @@ pub mod controller;
 #[cfg(not(madsim))] // no need in simulation test
 pub mod dashboard;
 pub mod error;
+pub mod hbdiag;
 pub mod hummock;
 pub mod manager;
 pub mod model;

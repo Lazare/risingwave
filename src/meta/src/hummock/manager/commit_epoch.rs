@@ -307,7 +307,16 @@ impl HummockManager {
             .map_err(|e| Error::Internal(e.into()))?
             .into_iter()
             .collect();
-        let mut txn = self.env.meta_store_ref().conn.begin().await?;
+        tracing::info!("HBDIAG commit_epoch: begin txn requested");
+        let mut txn = crate::hbdiag::slow(
+            "commit_epoch: begin txn",
+            self.env.meta_store_ref().conn.begin(),
+        )
+        .await?;
+        tracing::info!(
+            pool = crate::hbdiag::pool_state(),
+            "HBDIAG commit_epoch: txn begun"
+        );
         let version_snapshot_sst_ids = self
             .write_time_travel_metadata(
                 &txn,
@@ -324,6 +333,7 @@ impl HummockManager {
             version_stats,
             compaction_group_manager_txn
         )?;
+        tracing::info!("HBDIAG commit_epoch: txn committed");
         if let Some(version_snapshot_sst_ids) = version_snapshot_sst_ids {
             versioning.last_time_travel_snapshot_sst_ids = version_snapshot_sst_ids;
         }

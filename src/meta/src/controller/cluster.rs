@@ -116,16 +116,24 @@ impl ClusterController {
     /// Used in `NotificationService::subscribe`.
     /// Need to pay attention to the order of acquiring locks to prevent deadlock problems.
     pub async fn get_inner_read_guard(&self) -> RwLockReadGuard<'_, ClusterControllerInner> {
-        self.inner.read().await
+        crate::hbdiag::slow("cluster read (get_inner_read_guard)", self.inner.read()).await
     }
 
     pub async fn count_worker_by_type(&self) -> MetaResult<HashMap<WorkerType, i64>> {
-        self.inner.read().await.count_worker_by_type().await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow(
+            "cluster: count_worker_by_type",
+            inner.count_worker_by_type(),
+        )
+        .await;
+        res
     }
 
     /// Get the total resource of the cluster.
     pub async fn cluster_resource(&self) -> MetaResult<ClusterResource> {
-        self.inner.read().await.cluster_resource().await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow("cluster: cluster_resource", inner.cluster_resource()).await;
+        res
     }
 
     /// Get the total resource of the cluster, then update license manager and notify all other nodes.
@@ -154,18 +162,19 @@ impl ClusterController {
         property: AddNodeProperty,
         resource: PbResource,
     ) -> MetaResult<WorkerId> {
-        let worker_id = self
-            .inner
-            .write()
-            .await
-            .add_worker(
+        let mut inner = crate::hbdiag::write("cluster", &self.inner).await;
+        let worker_id = crate::hbdiag::slow(
+            "cluster: add_worker",
+            inner.add_worker(
                 r#type,
                 host_address,
                 property,
                 resource,
                 self.max_heartbeat_interval,
-            )
-            .await?;
+            ),
+        )
+        .await?;
+        drop(inner);
 
         // Keep license manager in sync with the latest cluster resource.
         self.update_cluster_resource_for_license().await?;
@@ -174,8 +183,10 @@ impl ClusterController {
     }
 
     pub async fn activate_worker(&self, worker_id: WorkerId) -> MetaResult<()> {
-        let inner = self.inner.write().await;
-        let worker = inner.activate_worker(worker_id).await?;
+        let inner = crate::hbdiag::write("cluster", &self.inner).await;
+        let worker =
+            crate::hbdiag::slow("cluster: activate_worker", inner.activate_worker(worker_id))
+                .await?;
 
         // Notify frontends of new compute node and frontend node.
         // Always notify because a running worker's property may have been changed.
@@ -194,7 +205,11 @@ impl ClusterController {
     }
 
     pub async fn delete_worker(&self, host_address: HostAddress) -> MetaResult<WorkerNode> {
-        let worker = self.inner.write().await.delete_worker(host_address).await?;
+        let mut inner = crate::hbdiag::write("cluster", &self.inner).await;
+        let worker =
+            crate::hbdiag::slow("cluster: delete_worker", inner.delete_worker(host_address))
+                .await?;
+        drop(inner);
 
         if worker.r#type() == PbWorkerType::ComputeNode || worker.r#type() == PbWorkerType::Frontend
         {
@@ -219,8 +234,7 @@ impl ClusterController {
     /// Invoked when it receives a heartbeat from a worker node.
     pub async fn heartbeat(&self, worker_id: WorkerId) -> MetaResult<()> {
         tracing::trace!(target: "events::meta::server_heartbeat", %worker_id, "receive heartbeat");
-        self.inner
-            .write()
+        crate::hbdiag::write("cluster", &self.inner)
             .await
             .heartbeat(worker_id, self.max_heartbeat_interval)
     }
@@ -244,7 +258,7 @@ impl ClusterController {
                     }
                 }
 
-                let mut inner = cluster_controller.inner.write().await;
+                let mut inner = crate::hbdiag::write("cluster", &cluster_controller.inner).await;
                 // 1. Initialize new workers' TTL.
                 for worker in inner
                     .worker_extra_info
@@ -340,21 +354,26 @@ impl ClusterController {
                 Some(self.started_at),
             ));
         }
-        workers.extend(
-            self.inner
-                .read()
-                .await
-                .list_workers(worker_type, worker_status)
-                .await?,
-        );
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let listed = crate::hbdiag::slow(
+            "cluster: list_workers",
+            inner.list_workers(worker_type, worker_status),
+        )
+        .await?;
+        drop(inner);
+        workers.extend(listed);
         Ok(workers)
     }
 
     pub(crate) async fn subscribe_active_streaming_compute_nodes(
         &self,
     ) -> MetaResult<(Vec<WorkerNode>, UnboundedReceiver<LocalNotification>)> {
-        let inner = self.inner.read().await;
-        let worker_nodes = inner.list_active_streaming_workers().await?;
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let worker_nodes = crate::hbdiag::slow(
+            "cluster: list_active_streaming_workers (subscribe)",
+            inner.list_active_streaming_workers(),
+        )
+        .await?;
         let (tx, rx) = unbounded_channel();
 
         // insert before release the read lock to ensure that we don't lose any update in between
@@ -366,34 +385,59 @@ impl ClusterController {
     /// A convenient method to get all running compute nodes that may have running actors on them
     /// i.e. CNs which are running
     pub async fn list_active_streaming_workers(&self) -> MetaResult<Vec<PbWorkerNode>> {
-        self.inner
-            .read()
-            .await
-            .list_active_streaming_workers()
-            .await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow(
+            "cluster: list_active_streaming_workers",
+            inner.list_active_streaming_workers(),
+        )
+        .await;
+        res
     }
 
     pub async fn list_active_worker_slots(&self) -> MetaResult<Vec<WorkerSlotId>> {
-        self.inner.read().await.list_active_worker_slots().await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow(
+            "cluster: list_active_worker_slots",
+            inner.list_active_worker_slots(),
+        )
+        .await;
+        res
     }
 
     /// Get the cluster info used for scheduling a streaming job, containing all active serving nodes.
     pub async fn list_active_serving_workers(&self) -> MetaResult<Vec<PbWorkerNode>> {
-        self.inner.read().await.list_active_serving_workers().await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow(
+            "cluster: list_active_serving_workers",
+            inner.list_active_serving_workers(),
+        )
+        .await;
+        res
     }
 
     /// Get the cluster info used for scheduling a streaming job.
     pub async fn get_streaming_cluster_info(&self) -> MetaResult<StreamingClusterInfo> {
-        self.inner.read().await.get_streaming_cluster_info().await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow(
+            "cluster: get_streaming_cluster_info",
+            inner.get_streaming_cluster_info(),
+        )
+        .await;
+        res
     }
 
     pub async fn get_worker_by_id(&self, worker_id: WorkerId) -> MetaResult<Option<PbWorkerNode>> {
-        self.inner.read().await.get_worker_by_id(worker_id).await
+        let inner = crate::hbdiag::read("cluster", &self.inner).await;
+        let res = crate::hbdiag::slow(
+            "cluster: get_worker_by_id",
+            inner.get_worker_by_id(worker_id),
+        )
+        .await;
+        res
     }
 
     pub async fn get_worker_info_by_id(&self, worker_id: WorkerId) -> Option<WorkerExtraInfo> {
-        self.inner
-            .read()
+        crate::hbdiag::read("cluster", &self.inner)
             .await
             .get_worker_extra_info_by_id(worker_id)
     }

@@ -146,8 +146,16 @@ impl NotificationManager {
         operation: Operation,
         info: Info,
     ) -> NotificationVersion {
-        let mut version_guard = self.version_generator.lock().await;
-        version_guard.increase_version().await;
+        let mut version_guard = crate::hbdiag::slow(
+            "notification version lock (notify_with_version)",
+            self.version_generator.lock(),
+        )
+        .await;
+        crate::hbdiag::slow(
+            "notification version: increase in the meta store (holding the version lock)",
+            version_guard.increase_version(),
+        )
+        .await;
         let version = version_guard.current_version();
         self.notify(target, operation, info, Some(version));
         version
@@ -319,7 +327,11 @@ impl NotificationManager {
     }
 
     pub async fn current_version(&self) -> NotificationVersion {
-        let version_guard = self.version_generator.lock().await;
+        let version_guard = crate::hbdiag::slow(
+            "notification version lock (current_version)",
+            self.version_generator.lock(),
+        )
+        .await;
         version_guard.current_version()
     }
 }
