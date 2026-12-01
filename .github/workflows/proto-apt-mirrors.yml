@@ -1,0 +1,85 @@
+# Throwaway: measures Ubuntu mirrors from GitHub-hosted runners of both architectures.
+name: Proto Apt Mirrors
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - 'proto/apt-mirrors-ci'
+
+jobs:
+  probe:
+    name: Probe mirrors (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - name: Probe
+        run: |
+          case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+          echo "runner arch: $arch"; cat /etc/apt/sources.list.d/*.sources 2>/dev/null | grep -E '^(URIs|Suites)' || true
+          main=(
+            http://azure.archive.ubuntu.com/ubuntu
+            http://archive.ubuntu.com/ubuntu
+            http://security.ubuntu.com/ubuntu
+            http://us.archive.ubuntu.com/ubuntu
+            http://de.archive.ubuntu.com/ubuntu
+            http://nl.archive.ubuntu.com/ubuntu
+            http://gb.archive.ubuntu.com/ubuntu
+            http://fr.archive.ubuntu.com/ubuntu
+            http://se.archive.ubuntu.com/ubuntu
+            http://mirrors.edge.kernel.org/ubuntu
+            http://mirrors.mit.edu/ubuntu
+            http://mirror.math.princeton.edu/pub/ubuntu
+            http://mirrors.ocf.berkeley.edu/ubuntu
+            http://mirrors.xmission.com/ubuntu
+            http://ftp.halifax.rwth-aachen.de/ubuntu
+            http://ftp.fau.de/ubuntu
+            http://mirror.us.leaseweb.net/ubuntu
+            http://mirrors.wikimedia.org/ubuntu
+            http://mirror.kumi.systems/ubuntu
+            http://mirror.csclub.uwaterloo.ca/ubuntu
+            http://mirrors.rit.edu/ubuntu
+            http://ubuntu.osuosl.org/ubuntu
+          )
+          ports=(
+            http://azure.ports.ubuntu.com/ubuntu-ports
+            http://ports.ubuntu.com/ubuntu-ports
+            http://us.ports.ubuntu.com/ubuntu-ports
+            http://de.ports.ubuntu.com/ubuntu-ports
+            http://mirrors.ocf.berkeley.edu/ubuntu-ports
+            http://ftp.halifax.rwth-aachen.de/ubuntu-ports
+            http://ftp.tu-chemnitz.de/pub/linux/ubuntu-ports
+            http://mirror.kumi.systems/ubuntu-ports
+            http://mirrors.mit.edu/ubuntu-ports
+            http://mirror.csclub.uwaterloo.ca/ubuntu-ports
+            http://ftp.fau.de/ubuntu-ports
+            http://mirrors.edge.kernel.org/ubuntu-ports
+            http://mirror.math.princeton.edu/pub/ubuntu-ports
+            http://mirrors.xmission.com/ubuntu-ports
+            http://ubuntu.osuosl.org/ubuntu-ports
+            http://mirrors.wikimedia.org/ubuntu-ports
+            http://mirror.us.leaseweb.net/ubuntu-ports
+            http://mirrors.dotsrc.org/ubuntu-ports
+          )
+          tmp=$(mktemp -d)
+          probe() { # url arch round
+            for pocket in noble noble-updates noble-security; do
+              f="$tmp/r"; rm -f "$f"
+              out=$(curl -s -L -o "$f" --connect-timeout 5 -m 20 -w '%{http_code} %{time_total}' "$1/dists/$pocket/InRelease" 2>/dev/null) || out="${out:-000 timeout}"
+              date=$(grep -m1 '^Date:' "$f" 2>/dev/null | cut -d' ' -f2- | xargs -r -I{} date -u -d '{}' +%Y-%m-%dT%H:%M || true)
+              if grep -q "main/binary-$2/Packages" "$f" 2>/dev/null; then has=yes; else has=no; fi
+              echo "PROBE round=$3 arch=$2 url=$1 pocket=$pocket http=${out% *} time=${out#* } date=${date:-none} hasarch=$has"
+            done
+          }
+          for round in 1 2 3; do
+            for u in "${main[@]}"; do probe "$u" "$arch" "$round"; done
+            for u in "${ports[@]}"; do probe "$u" "$arch" "$round"; done
+            [ "$round" = 3 ] || sleep 60
+          done
+          echo "now: $(date -u +%Y-%m-%dT%H:%M)"
