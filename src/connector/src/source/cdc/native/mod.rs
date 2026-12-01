@@ -42,6 +42,22 @@ use super::split::extract_postgres_lsn_commit_from_offset_str;
 /// The option to select the engine that reads the changes from the upstream database.
 pub const CDC_ENGINE_KEY: &str = "cdc.engine";
 
+/// The query of the names of the primary key columns of an upstream table, `relation` being
+/// the SQL expression of its OID.
+///
+/// `pg_constraint.conkey` holds the constrained columns only. `pg_index.indkey` must not be
+/// used here: it also lists the non-key columns of `PRIMARY KEY (..) INCLUDE (..)`, which are
+/// stored in the index but are not part of the key.
+fn primary_key_columns_query(relation: &str) -> String {
+    format!(
+        "SELECT a.attname::text \
+         FROM pg_catalog.pg_constraint con \
+         JOIN pg_catalog.pg_attribute a \
+           ON a.attrelid = con.conrelid AND a.attnum = ANY(con.conkey) \
+         WHERE con.contype = 'p' AND con.conrelid = {relation}"
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CdcEngine {
     /// The Debezium connector running in the embedded JVM.

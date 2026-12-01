@@ -126,7 +126,7 @@ create materialized view mus_distinct_off as select a as c1, x as c2, 'x' as c3 
 # aggregation above the union
 
 statement ok
-create materialized view mus_agg_off as select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc;
+create materialized view mus_agg_off as select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc;
 
 # top-1 per key above the union
 
@@ -252,7 +252,7 @@ create materialized view mus_distinct_on as select a as c1, x as c2, 'x' as c3 f
 # aggregation above the union
 
 statement ok
-create materialized view mus_agg_on as select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc;
+create materialized view mus_agg_on as select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc;
 
 # top-1 per key above the union
 
@@ -609,9 +609,9 @@ select
 
 query III
 select
-  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
-  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
-  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
+  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
+  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
+  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
 ----
 0 0 0
 
@@ -1058,9 +1058,9 @@ select
 
 query III
 select
-  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
-  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
-  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
+  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
+  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
+  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
 ----
 0 0 0
 
@@ -1496,9 +1496,9 @@ select
 
 query III
 select
-  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
-  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
-  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
+  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
+  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
+  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
 ----
 0 0 0
 
@@ -1910,9 +1910,9 @@ select
 
 query III
 select
-  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
-  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
-  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
+  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
+  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
+  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
 ----
 0 0 0
 
@@ -2303,9 +2303,9 @@ select
 
 query III
 select
-  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
-  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
-  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
+  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
+  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
+  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
 ----
 0 0 0
 
@@ -2694,9 +2694,9 @@ select
 
 query III
 select
-  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
-  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
-  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
+  (select count(*) from (select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3 except select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3) x),
+  (select count(*) from (select c1, c2, c3, count(*) as n from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q group by c1, c2, c3 except select c1, c2, c3, count(*) as n from mus_agg_on group by c1, c2, c3) y),
+  (select count(*) from mus_agg_on) - (select count(*) from (select acc as c1, sum(v) as c2, count(*) as c3 from (select a as acc, -b as v from mus_t where x <> 'in' union all select b, b from mus_t where x <> 'out') s group by acc) q);
 ----
 0 0 0
 

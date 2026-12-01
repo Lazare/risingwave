@@ -1413,12 +1413,13 @@ other stages of the prototype (three levels merge into one).
   - a scalar aggregation over an input of at most one row (a filter on the whole key of a table)
     keeps its two phases: a different rule (cardinality, not stacking).
 - In streaming the merged aggregation is an ordinary aggregation of the input; retractions and rows
-  moving between groups need nothing special. The known `sum` quirk (0 instead of `NULL` once the
-  non-`NULL` values of a group are retracted) can differ in place between the two plans: the
-  differential test wraps such sums in `coalesce`.
-- Found on the way, not changed (without the variable): `SELECT sum(c) FROM (SELECT g, count(*) AS
-  c FROM t GROUP BY g)` returns 0 in streaming once `t` is emptied, `NULL` in batch (the two-phase
-  plan sums the counts with a sum that does not return to `NULL`).
+  moving between groups need nothing special. The streaming `sum` used to return 0 instead of
+  `NULL` once the non-`NULL` values of a group were retracted, which could differ in place between
+  the two plans; since the fix of the streaming `sum` (upstream #27429,
+  `fork/fix-streaming-sum-null`) the differential test compares the sums as they are.
+- Found on the way (without the variable), before that fix: `SELECT sum(c) FROM (SELECT g,
+  count(*) AS c FROM t GROUP BY g)` returned 0 in streaming once `t` was emptied, `NULL` in batch
+  (the two-phase plan summed the counts with a sum that did not return to `NULL`).
 
 ### 10. Sharing again the sub-plans that became identical (added on 2026-11-25, done on the branch)
 
@@ -2729,8 +2730,8 @@ SELECT k, sum(m) FROM (... UNION ALL SELECT k, NULL FROM b GROUP BY k) v GROUP B
   differential tests `e2e_test/streaming/prune_null_union_branches` and
   `e2e_test/batch/prune_null_union_branches` (no group key, all branches `NULL`, a branch `NULL` by
   its filter, a `GROUP BY` and a `DISTINCT` removed, kept cases with `count(*)`, `array_agg`, a
-  call per branch). Streaming sums are wrapped in `coalesce(.., 0)` (see the known quirk of a
-  streaming `sum` whose values were all retracted).
+  call per branch). Sums are compared as they are since the fix of the streaming `sum` whose
+  values were all retracted (upstream #27429).
 
 ### SJ. Batch join rules of the survey of Calcite and PostgreSQL rules (added on 2026-11-28)
 

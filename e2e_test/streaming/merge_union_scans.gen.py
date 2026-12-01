@@ -62,7 +62,7 @@ CASES = [
      f"select a as c1, x as c2, 'x' as c3 from {T} where x is not null "
      f"union select a, y, 'y' from {T} where y is not null"),
     ('agg', 'aggregation above the union', 3,
-     f"select acc as c1, coalesce(sum(v), 0) as c2, count(*) as c3 from ("
+     f"select acc as c1, sum(v) as c2, count(*) as c3 from ("
      f"select a as acc, -b as v from {T} where x <> 'in' "
      f"union all select b, b from {T} where x <> 'out') s group by acc"),
     ('top1', 'top-1 per key above the union', 2,

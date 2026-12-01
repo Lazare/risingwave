@@ -377,6 +377,14 @@ select
 
 query III
 select
+  (select count(*) from (select * from ulf_sum_raw_on except select * from ulf_sum_raw_off) x),
+  (select count(*) from (select * from ulf_sum_raw_off except select * from ulf_sum_raw_on) y),
+  (select count(*) from ulf_sum_raw_on) - (select count(*) from ulf_sum_raw_off);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select * from ulf_count_on except select * from ulf_count_off) x),
   (select count(*) from (select * from ulf_count_off except select * from ulf_count_on) y),
   (select count(*) from ulf_count_on) - (select count(*) from ulf_count_off);
@@ -756,6 +764,14 @@ select
 
 query III
 select
+  (select count(*) from (select * from ulf_sum_raw_on except select * from ulf_sum_raw_off) x),
+  (select count(*) from (select * from ulf_sum_raw_off except select * from ulf_sum_raw_on) y),
+  (select count(*) from ulf_sum_raw_on) - (select count(*) from ulf_sum_raw_off);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select * from ulf_count_on except select * from ulf_count_off) x),
   (select count(*) from (select * from ulf_count_off except select * from ulf_count_on) y),
   (select count(*) from ulf_count_on) - (select count(*) from ulf_count_off);
@@ -1000,7 +1016,8 @@ select
 
 # Second round of changes: the source columns are updated, set to NULL or emptied.
 
-# The sum of row 1 loses all its non-NULL values while the row keeps elements.
+# The sum of row 1 loses all its non-NULL values while the row keeps elements: NULL in
+# both plans and in the query.
 
 statement ok
 update ulf_t set j = '{"xs": ["a"], "ys": [{"a": null}], "obj": {"p": 2}}' where id = 1;
@@ -1116,6 +1133,14 @@ select
   (select count(*) from (select * from ulf_sum_coalesce_on except select * from ulf_sum_coalesce_off) x),
   (select count(*) from (select * from ulf_sum_coalesce_off except select * from ulf_sum_coalesce_on) y),
   (select count(*) from ulf_sum_coalesce_on) - (select count(*) from ulf_sum_coalesce_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select * from ulf_sum_raw_on except select * from ulf_sum_raw_off) x),
+  (select count(*) from (select * from ulf_sum_raw_off except select * from ulf_sum_raw_on) y),
+  (select count(*) from ulf_sum_raw_on) - (select count(*) from ulf_sum_raw_off);
 ----
 0 0 0
 
@@ -1463,6 +1488,14 @@ select
 
 query III
 select
+  (select count(*) from (select * from ulf_sum_raw_on except select * from ulf_sum_raw_off) x),
+  (select count(*) from (select * from ulf_sum_raw_off except select * from ulf_sum_raw_on) y),
+  (select count(*) from ulf_sum_raw_on) - (select count(*) from ulf_sum_raw_off);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select * from ulf_count_on except select * from ulf_count_off) x),
   (select count(*) from (select * from ulf_count_off except select * from ulf_count_on) y),
   (select count(*) from ulf_count_on) - (select count(*) from ulf_count_off);
@@ -1800,6 +1833,14 @@ select
   (select count(*) from (select * from ulf_sum_coalesce_on except select * from ulf_sum_coalesce_off) x),
   (select count(*) from (select * from ulf_sum_coalesce_off except select * from ulf_sum_coalesce_on) y),
   (select count(*) from ulf_sum_coalesce_on) - (select count(*) from ulf_sum_coalesce_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select * from ulf_sum_raw_on except select * from ulf_sum_raw_off) x),
+  (select count(*) from (select * from ulf_sum_raw_off except select * from ulf_sum_raw_on) y),
+  (select count(*) from ulf_sum_raw_on) - (select count(*) from ulf_sum_raw_off);
 ----
 0 0 0
 

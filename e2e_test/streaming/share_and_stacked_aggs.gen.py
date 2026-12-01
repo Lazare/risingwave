@@ -47,7 +47,7 @@ CASES = [
      f"select h.id, a.id as aid from {H} h left join {A} a on h.sid = a.k where h.v > 0 "
      f"union all select h.id, a.id from {B} b join {H} h on b.k = h.id left join {A} a on h.sid = a.k"),
     ('agg_filters', 'two aggregations of the same input and key with different filters',
-     f"select a.id, coalesce(x.s, 0) as s, y.c from {A} a "
+     f"select a.id, x.s, y.c from {A} a "
      f"left join (select sid, sum(v) as s from {H} where v is not null group by sid) x on a.k = x.sid "
      f"left join (select sid, count(*) as c from {H} where v is not null and st = 'x' group by sid) y on a.k = y.sid"),
     ('kept_scalar_filters', 'two aggregations without group key with different filters',
@@ -55,24 +55,24 @@ CASES = [
      f"union all select b.id from {B} b where b.y < (select max(v) from {H} where st = 'y')"),
     # Merge of stacked aggregations.
     ('stacked', 'sum of sums, sum of counts, max of maxes, min of mins on fewer columns',
-     f"select g, coalesce(sum(sv), 0) as s, sum(c) as c, sum(cv) as cv, max(mx) as mx, min(mn) as mn from ("
+     f"select g, sum(sv) as s, sum(c) as c, sum(cv) as cv, max(mx) as mx, min(mn) as mn from ("
      f"select g, w, sum(v) as sv, count(*) as c, count(v) as cv, max(v) as mx, min(v) as mn "
      f"from {T} group by g, w) x group by g"),
     ('types', 'sum of sums of bigint and numeric',
-     f"select g, coalesce(sum(sb), 0) as sb, coalesce(sum(sn), 0) as sn from ("
+     f"select g, sum(sb) as sb, sum(sn) as sn from ("
      f"select g, w, sum(big) as sb, sum(n) as sn from {T} group by g, w) x group by g"),
     ('filter', 'inner aggregates with FILTER, bool_or and bool_and',
-     f"select g, coalesce(sum(sp), 0) as sp, sum(cp) as cp, bool_or(bo) as bo, bool_and(ba) as ba from ("
+     f"select g, sum(sp) as sp, sum(cp) as cp, bool_or(bo) as bo, bool_and(ba) as ba from ("
      f"select g, w, sum(v) filter (where v > 1) as sp, count(*) filter (where w > 0) as cp, "
      f"bool_or(flag) as bo, bool_and(flag) as ba from {T} group by g, w) x group by g"),
     ('same_key', 'the same group key on both levels',
-     f"select g, w, coalesce(sum(sv), 0) as s, max(mx) as mx from ("
+     f"select g, w, sum(sv) as s, max(mx) as mx from ("
      f"select g, w, sum(v) as sv, max(v) as mx from {T} group by g, w) x group by g, w"),
     ('scalar', 'without outer group key',
-     f"select coalesce(sum(sv), 0) as s, max(mx) as mx, min(mn) as mn from ("
+     f"select sum(sv) as s, max(mx) as mx, min(mn) as mn from ("
      f"select g, sum(v) as sv, max(v) as mx, min(n) as mn from {T} group by g) x"),
     ('distinct_aggs', 'a DISTINCT below count and sum',
-     f"select g, count(v) as c, coalesce(sum(v), 0) as s from (select distinct g, v from {T}) d group by g"),
+     f"select g, count(v) as c, sum(v) as s from (select distinct g, v from {T}) d group by g"),
     ('distinct_fewer', 'a DISTINCT below a count distinct on fewer columns',
      f"select g, count(distinct v) as c from (select distinct g, v, w from {T}) d group by g"),
     ('distinct_distinct', 'DISTINCT of DISTINCT',
@@ -80,17 +80,17 @@ CASES = [
     ('group_noagg', 'GROUP BY on fewer columns without aggregate',
      f"select g from (select g, w, count(*) as c from {T} group by g, w) x group by g"),
     ('three_levels', 'three levels of sums',
-     f"select g, coalesce(sum(s2), 0) as s from (select g, w, sum(s1) as s2 from ("
+     f"select g, sum(s2) as s from (select g, w, sum(s1) as s2 from ("
      f"select g, w, v, sum(n) as s1 from {T} group by g, w, v) x group by g, w) y group by g"),
     ('both', 'two stacked aggregations merged into the same aggregation, then shared',
      f"select x.g, x.s, y.m from "
-     f"(select g, coalesce(sum(sv), 0) as s from (select g, w, sum(v) as sv from {T} group by g, w) i group by g) x "
-     f"join (select g, coalesce(sum(sv), 0) as m from (select g, v, sum(v) as sv from {T} group by g, v) j group by g) y "
+     f"(select g, sum(sv) as s from (select g, w, sum(v) as sv from {T} group by g, w) i group by g) x "
+     f"join (select g, sum(sv) as m from (select g, v, sum(v) as sv from {T} group by g, v) j group by g) y "
      f"on x.g = y.g"),
     ('group_expr', 'an outer group key computed from inner group key columns',
-     f"select g + w as gw, coalesce(sum(sv), 0) as s from (select g, w, v, sum(v) as sv from {T} group by g, w, v) x group by g + w"),
+     f"select g + w as gw, sum(sv) as s from (select g, w, v, sum(v) as sv from {T} group by g, w, v) x group by g + w"),
     ('union_aggs', 'a union of aggregations, one with FILTER, one with HAVING',
-     f"select g, coalesce(sum(sv), 0) as s, min(mn) as mn from (select g, sum(v) filter (where w > 0) as sv, min(v) as mn from {T} group by g "
+     f"select g, sum(sv) as s, min(mn) as mn from (select g, sum(v) filter (where w > 0) as sv, min(v) as mn from {T} group by g "
      f"union all select g, sum(v), min(v) from {S} group by g having count(*) > 1) u group by g"),
     ('union_rows', 'a union of an aggregation and of rows',
      f"select g, min(mv) as mn, max(xv) as mx from (select g, min(v) as mv, max(v) as xv from {T} group by g "
@@ -99,10 +99,9 @@ CASES = [
     ('kept_count_count', 'count of counts counts inner groups',
      f"select g, count(c) as n, count(*) as m from (select g, w, count(*) as c from {T} group by g, w) x group by g"),
     ('kept_sum_count_scalar', 'sum of counts without outer group key',
-     # `coalesce`: over an empty input, the streaming plan (two phases) gives 0, the query NULL.
-     f"select coalesce(sum(c), 0) as c from (select g, count(*) as c from {T} group by g) x"),
+     f"select sum(c) as c from (select g, count(*) as c from {T} group by g) x"),
     ('kept_having', 'a HAVING on the inner aggregation',
-     f"select g, coalesce(sum(sv), 0) as s from (select g, w, sum(v) as sv from {T} group by g, w having count(*) > 1) x group by g"),
+     f"select g, sum(sv) as s from (select g, w, sum(v) as sv from {T} group by g, w having count(*) > 1) x group by g"),
     ('kept_group_on_agg', 'outer group key on an aggregate',
      f"select c, count(*) as n from (select g, count(*) as c from {T} group by g) x group by c"),
     ('kept_count_more_cols', 'count of a column of a DISTINCT on more columns',
@@ -111,9 +110,9 @@ CASES = [
      f"select g, min(v) as m from (select distinct g, v from {T}) d group by g"),
     ('kept_shared_inner', 'an inner aggregation shared by two consumers',
      f"with x as (select g, w, sum(v) as sv from {T} group by g, w) "
-     f"select g, coalesce(sum(sv), 0) as s from x group by g union all select g, coalesce(sv, 0)::numeric from x where w = 1"),
+     f"select g, sum(sv) as s from x group by g union all select g, sv::numeric from x where w = 1"),
     ('union_sums', 'sums of the aggregations of the branches of a union',
-     f"select g, coalesce(sum(sv), 0) as s from (select g, sum(v) as sv from {T} group by g "
+     f"select g, sum(sv) as s from (select g, sum(v) as sv from {T} group by g "
      f"union all select g, sum(v) as sv from {S} group by g) u group by g"),
     ('kept_semi', 'semi join over a DISTINCT',
      f"select id from {A} where k in (select distinct g from {S})"),
@@ -160,8 +159,9 @@ out.append("""# Differential test of `streaming_share_identical_subplans` and
 # views must hold the same rows, and the rows of the query, after the backfill and after each round
 # of changes.
 #
-# A streaming `sum` returns 0 where the query returns NULL once all the non-NULL values of its
-# group are retracted while the group still holds rows: such sums are wrapped in `coalesce(.., 0)`.
+# The sums are compared as they are: since the fix of the streaming `sum` (upstream #27429,
+# `fork/fix-streaming-sum-null`), it returns NULL like the query once all the non-NULL values of
+# its group are retracted while the group still holds rows (it used to return 0).
 #
 # Generated by `python3 e2e_test/streaming/share_and_stacked_aggs.gen.py <this file>`: edit the
 # list of queries there and regenerate rather than editing by hand.
@@ -199,11 +199,11 @@ compare_all("After the backfill")
 
 out.append("# Spot checks of the rows themselves.\n")
 query('IIRII', "select g, s, c, mx, mn from ssa_stacked_on order by g",
-      ["1 40 4 20 10", "2 10 3 5 5", "3 1 1 1 1", "4 0 1 NULL NULL", "NULL 14 3 7 7"])
+      ["1 40 4 20 10", "2 10 3 5 5", "3 1 1 1 1", "4 NULL 1 NULL NULL", "NULL 14 3 7 7"])
 query('III', "select g, c, s from ssa_distinct_aggs_on order by g",
-      ["1 2 30", "2 1 5", "3 1 1", "4 0 0", "NULL 1 7"])
+      ["1 2 30", "2 1 5", "3 1 1", "4 0 NULL", "NULL 1 7"])
 query('IRR', "select g, sb, sn from ssa_types_on order by g",
-      ["1 18000000000000000005 4.25", "2 2 2", "3 1 1", "4 0 0", "NULL 6 6"])
+      ["1 18000000000000000005 4.25", "2 2 2", "3 1 1", "4 NULL NULL", "NULL 6 6"])
 
 out.append("# First round of changes: new rows, new groups, duplicates, and rows replaced by primary key.\n")
 stmt(f"insert into {T} values (13, 1, 2, 20, 4, 4, false), (14, 5, 1, 2, 2, 2, true), (15, 5, 1, null, null, null, null), "

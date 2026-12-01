@@ -44,8 +44,9 @@ distinct `v`.
 The inner group key must not be empty (an outer group then exists exactly when an input row has its
 key in both plans). Floats are excluded (addition order changes rounding); `avg` of `avg` and `count`
 of `count` are excluded; a `HAVING` or a shared inner aggregation stops the rule. Retractions need
-nothing special. The streaming `sum` quirk (0 instead of `NULL` after retractions) can differ
-between the two plans: the differential test wraps such sums in `coalesce`.
+nothing special. The streaming `sum` used to return 0 instead of `NULL` after retractions, which
+could differ between the two plans; since its fix (upstream #27429, `fork/fix-streaming-sum-null`)
+the differential test compares the sums as they are.
 
 ## Status and versions
 

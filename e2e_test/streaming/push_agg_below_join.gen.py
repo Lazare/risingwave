@@ -5,8 +5,9 @@ materialized with and without the variable, and both materialized views must hol
 with the same multiplicities, as the batch query, after the backfill and after each round of
 changes.
 
-Sums are wrapped in `coalesce(.., 0)`: a streaming `sum` may return 0 instead of NULL once all the
-non-NULL values of a group were retracted (a known quirk of the engine, not of the rule).
+Sums are compared as they are: since the fix of the streaming `sum` (upstream #27429,
+`fork/fix-streaming-sum-null`), it returns NULL like the batch query once all the non-NULL values
+of a group are retracted (it used to return 0).
 
 Usage: python3 e2e_test/streaming/push_agg_below_join.gen.py e2e_test/streaming/push_agg_below_join.slt
 """
@@ -19,15 +20,15 @@ VAR = 'streaming_push_agg_below_join'
 CASES = [
     # Rewritten by the rule.
     ('left_unique', 'k int, name varchar, s bigint, n bigint',
-     f"select f.k, d.name, coalesce(sum(f.x), 0) as s, count(*) as n from {F} f left join {D} d "
+     f"select f.k, d.name, sum(f.x) as s, count(*) as n from {F} f left join {D} d "
      f"on f.k = d.id group by f.k, d.name"),
     ('inner_filtered', 'k int, s bigint, n bigint',
-     f"select f.k, coalesce(sum(f.x * 2), 0) as s, count(f.y) as n from {F} f join {D} d "
+     f"select f.k, sum(f.x * 2) as s, count(f.y) as n from {F} f join {D} d "
      f"on f.k = d.id where d.region = 1 group by f.k"),
     ('inner_partner', 'id int, name varchar, m int',
      f"select d.id, d.name, max(f.x) as m from {F} f join {D} d on f.k = d.id group by d.id, d.name"),
     ('right_unique', 'k int, region int, s bigint',
-     f"select f.k, d.region, coalesce(sum(f.y), 0) as s from {D} d right join {F} f on f.k = d.id "
+     f"select f.k, d.region, sum(f.y) as s from {D} d right join {F} f on f.k = d.id "
      f"group by f.k, d.region"),
     ('two_unique', 'k int, k2 int, name varchar, w int, n bigint',
      f"select f.k, f.k2, d.name, d2.w, count(*) as n from {F} f join {D} d on f.k = d.id "
@@ -51,11 +52,11 @@ CASES = [
      f"group by f.k, d.name"),
     # Left as they are by the rule.
     ('kept_not_unique', 'k int, s bigint',
-     f"select f.k, coalesce(sum(f.x), 0) as s from {F} f join {E} e on f.k = e.k group by f.k"),
+     f"select f.k, sum(f.x) as s from {F} f join {E} e on f.k = e.k group by f.k"),
     ('kept_optional_group', 'id int, n bigint',
      f"select d.id, count(*) as n from {F} f left join {D} d on f.k = d.id group by d.id"),
     ('kept_reads_other', 'k int, s bigint',
-     f"select f.k, coalesce(sum(d.region), 0) as s from {F} f left join {D} d on f.k = d.id group by f.k"),
+     f"select f.k, sum(d.region) as s from {F} f left join {D} d on f.k = d.id group by f.k"),
     ('kept_non_equi', 'k int, n bigint',
      f"select f.k, count(*) as n from {F} f left join {D} d on f.k = d.id and f.x > d.region group by f.k"),
 ]

@@ -39,7 +39,7 @@ CASES = [
      f"select a.id from {A} a where exists (select 1 from {B} b where b.k = a.k "
      f"and ((a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)))"),
     ('agg', 'n bigint, s bigint',
-     f"select count(*) as n, coalesce(sum(b.y), 0) as s from {A} a join {B} b on a.k = b.k "
+     f"select count(*) as n, sum(b.y) as s from {A} a join {B} b on a.k = b.k "
      f"where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)"),
     ('dup', 'v int, y int',
      f"select n.v, b.y from {N} n join {B} b on n.k = b.k where (n.v = 1 and b.y = 2) or (n.v = 2 and b.z = 3)"),

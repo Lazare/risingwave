@@ -65,7 +65,7 @@ statement ok
 create materialized view sdor_semi_off as select a.id from sdor_a a where exists (select 1 from sdor_b b where b.k = a.k and ((a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)));
 
 statement ok
-create materialized view sdor_agg_off as select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4);
+create materialized view sdor_agg_off as select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4);
 
 statement ok
 create materialized view sdor_dup_off as select n.v, b.y from sdor_n n join sdor_b b on n.k = b.k where (n.v = 1 and b.y = 2) or (n.v = 2 and b.z = 3);
@@ -134,7 +134,7 @@ statement ok
 create materialized view sdor_semi_on as select a.id from sdor_a a where exists (select 1 from sdor_b b where b.k = a.k and ((a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)));
 
 statement ok
-create materialized view sdor_agg_on as select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4);
+create materialized view sdor_agg_on as select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4);
 
 statement ok
 create materialized view sdor_dup_on as select n.v, b.y from sdor_n n join sdor_b b on n.k = b.k where (n.v = 1 and b.y = 2) or (n.v = 2 and b.z = 3);
@@ -331,9 +331,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
-  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
+  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
+  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
 ----
 0 0 0
 
@@ -701,9 +701,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
-  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
+  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
+  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
 ----
 0 0 0
 
@@ -1084,9 +1084,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
-  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
+  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
+  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
 ----
 0 0 0
 
@@ -1443,9 +1443,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
-  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
+  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
+  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
 ----
 0 0 0
 
@@ -1800,9 +1800,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
-  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
+  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
+  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
 ----
 0 0 0
 
@@ -2160,9 +2160,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
-  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
+  (select count(*) from (select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s except select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sdor_rows from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q group by n, s except select n, s, count(*) as sdor_rows from sdor_agg_on group by n, s) y),
+  (select count(*) from sdor_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sdor_a a join sdor_b b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4)) q);
 ----
 0 0 0
 

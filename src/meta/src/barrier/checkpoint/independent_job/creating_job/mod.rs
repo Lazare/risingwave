@@ -13,14 +13,16 @@
 // limitations under the License.
 
 mod barrier_control;
+mod lag;
 mod status;
 
 use std::cmp::max;
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::mem::take;
 use std::ops::Bound::{Excluded, Unbounded};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use lag::{LagSample, LagWarner, LagWarning};
 use risingwave_common::catalog::{DatabaseId, TableId};
 use risingwave_common::id::JobId;
 use risingwave_common::metrics::LabelGuardedIntGauge;
@@ -34,7 +36,7 @@ use risingwave_pb::stream_plan::barrier_mutation::Mutation;
 use risingwave_pb::stream_plan::{AddMutation, StopMutation};
 use risingwave_pb::stream_service::BarrierCompleteResponse;
 use status::CreatingStreamingJobStatus;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::super::state::RenderResult;
 use super::IndependentCheckpointJobControl;
@@ -95,6 +97,7 @@ pub(crate) struct CreatingStreamingJobControl {
     status: CreatingStreamingJobStatus,
     max_lagged_barrier_num: usize,
     max_pending_barrier_num: usize,
+    lag_warner: LagWarner,
 
     upstream_lag: LabelGuardedIntGauge,
 }
@@ -228,6 +231,10 @@ impl CreatingStreamingJobControl {
             opts.in_flight_barrier_nums,
             opts.snapshot_backfill_barrier_amplification_factor,
         );
+        let lag_warner = LagWarner::new(
+            opts.snapshot_backfill_lag_warn_threshold_secs,
+            opts.snapshot_backfill_lag_warn_max_interval_secs,
+        );
 
         let IndependentCheckpointJobControl::CreatingStreamingJob(job) = entry.insert(
             IndependentCheckpointJobControl::CreatingStreamingJob(Self {
@@ -239,6 +246,7 @@ impl CreatingStreamingJobControl {
                 status: CreatingStreamingJobStatus::PlaceHolder, // filled in later code
                 max_lagged_barrier_num,
                 max_pending_barrier_num,
+                lag_warner,
                 upstream_lag: GLOBAL_META_METRICS
                     .snapshot_backfill_lag
                     .with_guarded_label_values(&[&format!("{}", job_id)]),
@@ -712,6 +720,10 @@ impl CreatingStreamingJobControl {
             opts.in_flight_barrier_nums,
             opts.snapshot_backfill_barrier_amplification_factor,
         );
+        let lag_warner = LagWarner::new(
+            opts.snapshot_backfill_lag_warn_threshold_secs,
+            opts.snapshot_backfill_lag_warn_max_interval_secs,
+        );
 
         partial_graph_recoverer.recover_graph(
             partial_graph_id,
@@ -734,6 +746,7 @@ impl CreatingStreamingJobControl {
             status,
             max_lagged_barrier_num,
             max_pending_barrier_num,
+            lag_warner,
             upstream_lag: GLOBAL_META_METRICS
                 .snapshot_backfill_lag
                 .with_guarded_label_values(&[&format!("{}", job_id)]),
@@ -829,6 +842,9 @@ impl CreatingStreamingJobControl {
             prev_epoch = barrier_info.prev_epoch(),
             "start consuming upstream"
         );
+        if let Some(line) = self.lag_warner.end(Instant::now()) {
+            log_lag_warning(self.job_id, "upstream", &line);
+        }
         self.status.start_consume_upstream(barrier_info)
     }
 
@@ -907,6 +923,18 @@ impl CreatingStreamingJobControl {
                 notifier.take(),
                 None,
             )?;
+        }
+        if let Some(queued_barrier_num) = self.status.log_store_queued_barrier_num() {
+            let lag = LagSample {
+                epoch_lag_ms: Epoch(barrier_info.prev_epoch())
+                    .physical_time()
+                    .saturating_sub(Epoch(progress_epoch).physical_time()),
+                barriers: queued_barrier_num
+                    + partial_graph_manager.uncollected_barrier_num(self.partial_graph_id),
+            };
+            if let Some(line) = self.lag_warner.observe(lag, Instant::now()) {
+                log_lag_warning(self.job_id, "log_store", &line);
+            }
         }
         Ok(())
     }
@@ -1122,6 +1150,9 @@ impl CreatingStreamingJobControl {
             CreatingStreamingJobStatus::ConsumingSnapshot { .. }
             | CreatingStreamingJobStatus::ConsumingLogStore { .. }
             | CreatingStreamingJobStatus::ConsumingUpstream { .. } => {
+                if let Some(line) = self.lag_warner.end(Instant::now()) {
+                    log_lag_warning(self.job_id, "dropped", &line);
+                }
                 partial_graph_manager.reset_partial_graphs([self.partial_graph_id]);
                 self.status = CreatingStreamingJobStatus::Resetting(
                     notifier
@@ -1153,6 +1184,75 @@ impl CreatingStreamingJobControl {
             CreatingStreamingJobStatus::PlaceHolder => {
                 unreachable!()
             }
+        }
+    }
+}
+
+/// Writes a line about the lag of a job in the log store phase. Ids and numbers only.
+fn log_lag_warning(job_id: JobId, phase: &str, line: &LagWarning) {
+    fn change(lag: &LagSample, previous: &LagSample) -> (i64, i64) {
+        (
+            (lag.epoch_lag_ms / 1000) as i64 - (previous.epoch_lag_ms / 1000) as i64,
+            lag.barriers as i64 - previous.barriers as i64,
+        )
+    }
+    match line {
+        LagWarning::NotDecreasing {
+            warning,
+            not_decreasing_for,
+            lag,
+            previous,
+        } => {
+            let (lag_secs_change, lag_barriers_change) = change(lag, previous);
+            warn!(
+                %job_id,
+                phase,
+                warning,
+                not_decreasing_secs = not_decreasing_for.as_secs(),
+                lag_secs = lag.epoch_lag_ms / 1000,
+                lag_barriers = lag.barriers,
+                lag_secs_change,
+                lag_barriers_change,
+                "snapshot backfill job not catching up: its lag behind the upstream has not decreased"
+            );
+        }
+        LagWarning::DecreasingAgain {
+            warnings,
+            not_decreasing_for,
+            lag,
+            previous,
+        } => {
+            let (lag_secs_change, lag_barriers_change) = change(lag, previous);
+            warn!(
+                %job_id,
+                phase,
+                warnings,
+                not_decreasing_secs = not_decreasing_for.as_secs(),
+                lag_secs = lag.epoch_lag_ms / 1000,
+                lag_barriers = lag.barriers,
+                lag_secs_change,
+                lag_barriers_change,
+                "snapshot backfill job catching up again: its lag behind the upstream decreases"
+            );
+        }
+        LagWarning::Ended {
+            warnings,
+            behind_for,
+            lag,
+            previous,
+        } => {
+            let (lag_secs_change, lag_barriers_change) = change(lag, previous);
+            warn!(
+                %job_id,
+                phase,
+                warnings,
+                behind_secs = behind_for.as_secs(),
+                lag_secs = lag.epoch_lag_ms / 1000,
+                lag_barriers = lag.barriers,
+                lag_secs_change,
+                lag_barriers_change,
+                "snapshot backfill job left the log store phase after lag warnings"
+            );
         }
     }
 }

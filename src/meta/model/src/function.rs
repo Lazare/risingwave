@@ -16,16 +16,11 @@ use std::collections::BTreeMap;
 
 use risingwave_pb::catalog::PbFunction;
 use risingwave_pb::catalog::function::Kind;
-use risingwave_pb::expr::PbUdfVolatility;
 use sea_orm::ActiveValue::Set;
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{DataType, DataTypeArray, FunctionId, Property};
-
-/// The key in `options` storing the volatility declared by the user, encoded as the name of
-/// [`PbUdfVolatility`].
-pub const VOLATILITY_OPTION_KEY: &str = "volatility";
 
 #[derive(Clone, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum, Serialize, Deserialize)]
 #[sea_orm(rs_type = "String", db_type = "string(None)")]
@@ -55,8 +50,10 @@ pub struct Model {
     pub body: Option<String>,
     pub compressed_binary: Option<Vec<u8>>,
     pub kind: FunctionKind,
-    // To keep compatible with legacy code, this is not included in `options`.
+    // Keep these as dedicated columns rather than entries in `options`.
     pub always_retry_on_network_error: bool,
+    pub unsafe_skip_materializing_exprs: bool,
+    pub is_immutable: bool,
     pub options: Option<Property>,
 }
 
@@ -109,13 +106,6 @@ impl From<PbFunction> for ActiveModel {
         if let Some(b) = function.is_async {
             options.insert("async".to_string(), b.to_string());
         }
-        let volatility = function.volatility();
-        if volatility != PbUdfVolatility::Unspecified {
-            options.insert(
-                VOLATILITY_OPTION_KEY.to_owned(),
-                volatility.as_str_name().to_owned(),
-            );
-        }
         Self {
             function_id: Set(function.id),
             name: Set(function.name),
@@ -130,6 +120,8 @@ impl From<PbFunction> for ActiveModel {
             compressed_binary: Set(function.compressed_binary),
             kind: Set(function.kind.unwrap().into()),
             always_retry_on_network_error: Set(function.always_retry_on_network_error),
+            unsafe_skip_materializing_exprs: Set(function.unsafe_skip_materializing_exprs),
+            is_immutable: Set(function.is_immutable),
             options: Set(Some(options.into())),
         }
     }

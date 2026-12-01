@@ -20,18 +20,18 @@ AGGS = (f"(select k, count(*) as cnt from {C} group by k "
 # (name, columns, comment, query, settings set for both materialized views of the case)
 CASES = [
     ('agg', 'id, cnt, s', 'hash aggregation over a union on its key',
-     f"select id, count(*) as cnt, coalesce(sum(v), 0) as s from {AB} u group by id", []),
+     f"select id, count(*) as cnt, sum(v) as s from {AB} u group by id", []),
     ('agg3', 'id, mx, cv', 'hash aggregation over a union of three branches on its key',
      f"select id, max(v) as mx, count(v) as cv from (select id, v from {A} union all select id, v from {B} "
      f"union all select id, x as v from {E}) u group by id", []),
     ('agg_proj', 'id, cnt, s', 'hash aggregation with a projection between it and the union',
-     f"select id, count(*) as cnt, coalesce(sum(w), 0) as s from (select id, v + 1 as w from {AB} u) x group by id", []),
+     f"select id, count(*) as cnt, sum(w) as s from (select id, v + 1 as w from {AB} u) x group by id", []),
     ('union_distinct', 'id', 'union distinct of keys',
      f"select id from {A} union select id from {B}", []),
     ('agg_of_aggs', 'k, cnt', 'hash aggregation over a union of aggregations on their group key',
      f"select k, sum(cnt) as cnt from {AGGS} u group by k", []),
     ('split', 'id, cnt, s, ms', 'branches that filter the same table: updates move rows between branches',
-     f"select id, count(*) as cnt, coalesce(sum(v), 0) as s, min(src) as ms from "
+     f"select id, count(*) as cnt, sum(v) as s, min(src) as ms from "
      f"(select id, v, 1 as src from {A} where v > 0 union all select id, v, 2 as src from {A} where v <= 0 "
      f"union all select id, v, 3 as src from {B}) u group by id", []),
     ('topn', 'id, v, src', 'group top-n over a union on its key',
@@ -65,7 +65,7 @@ CASES = [
     ('kept_nonkey', 'k, cnt', 'kept: group key on a non-key column',
      f"select k, count(*) as cnt from (select k, v from {A} union all select k, v from {B}) u group by k", []),
     ('kept_single', 'cnt, s', 'kept: aggregation without group key',
-     f"select count(*) as cnt, coalesce(sum(v), 0) as s from {AB} u", []),
+     f"select count(*) as cnt, sum(v) as s from {AB} u", []),
     ('kept_root', 'id, v, src', 'kept: the union is the root of the materialized view',
      f"select id, v, src from {AB_SRC} u", []),
 ]
@@ -136,7 +136,7 @@ compare_all("After the backfill")
 
 out.append("# Spot checks of the rows themselves.\n")
 query('III', "select id, cnt, s from sdu_agg_on order by id",
-      ["1 2 9", "2 1 -3", "3 2 1", "4 1 0", "5 1 7", "6 1 2", "7 1 0", "8 1 -1", "9 1 9"])
+      ["1 2 9", "2 1 -3", "3 2 1", "4 1 NULL", "5 1 7", "6 1 2", "7 1 NULL", "8 1 -1", "9 1 9"])
 query('III', "select id, v, w from sdu_join_left_on order by id, v",
       ["1 4 100", "1 5 100", "2 -3 200", "3 0 300", "3 1 300", "4 NULL NULL", "7 NULL 700"])
 query('II', "select k, cnt from sdu_agg_of_aggs_on order by k",

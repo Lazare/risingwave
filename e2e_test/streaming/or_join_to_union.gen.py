@@ -26,7 +26,7 @@ CASES = [
     ('inner_where', 'id int, bid int',
      f"select a.id, b.id as bid from {A} a, {B} b where a.id = b.id1 or a.k = b.id2"),
     ('agg', 'n bigint, s bigint',
-     f"select count(*) as n, coalesce(sum(b.y), 0) as s from {A} a join {B} b on a.id = b.id1 or a.id = b.id2"),
+     f"select count(*) as n, sum(b.y) as s from {A} a join {B} b on a.id = b.id1 or a.id = b.id2"),
     ('left', 'id int, x int, bid int, y int',
      f"select a.id, a.x, b.id as bid, b.y from {A} a left join {B} b on a.id = b.id1 or a.id = b.id2"),
     ('left_extra', 'id int, bid int',

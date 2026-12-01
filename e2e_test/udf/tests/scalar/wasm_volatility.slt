@@ -1,23 +1,37 @@
-# A WASM function declared IMMUTABLE is pure: it can be used where an impure expression is
-# rejected, such as a filter on a retractable stream. Needs the module built by
-# `cargo build --release` in `e2e_test/udf/embedded_wasm`.
+# Purity options of WASM functions. A function declared IMMUTABLE is pure: it can be used where an
+# impure expression is rejected, such as a filter on a retractable stream. Its results are still
+# materialized in a select list unless `unsafe_skip_materializing_exprs` is set. In this fork, a
+# table function may be declared IMMUTABLE too. Needs the module built by `cargo build --release`
+# in `e2e_test/udf/embedded_wasm`.
 
 statement ok
 create table wasm_volatility_t (a int, b int);
 
 statement ok
 create function gcd(int, int) returns int
+immutable language wasm using link 'fs://e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm'
+with (unsafe_skip_materializing_exprs = true);
+
+statement ok
+create function gcd(int, int, int) returns int
 immutable language wasm using link 'fs://e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm';
 
 statement ok
 create function int_42() returns int
 language wasm using link 'fs://e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm';
 
-query TT
-select name, volatility from rw_functions where name in ('gcd', 'int_42') order by name;
+statement ok
+create function series(int) returns table (x int)
+immutable language wasm using link 'fs://e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm';
+
+query TITT
+select name, array_length(arg_type_ids), is_immutable, unsafe_skip_materializing_exprs
+from rw_functions where name in ('gcd', 'int_42', 'series') order by 1, 2;
 ----
-gcd IMMUTABLE
-int_42 NULL
+gcd 2 t t
+gcd 3 t f
+int_42 0 f f
+series 1 t f
 
 # Not declared: impure, as any user-defined function by default.
 statement error using an impure expression \(user-defined function `int_42`\) in WHERE or HAVING
@@ -27,6 +41,28 @@ select * from wasm_volatility_t where a > int_42();
 statement ok
 create materialized view wasm_volatility_mv as
 select a, b, gcd(a, b) as g from wasm_volatility_t where gcd(a, b) > 1;
+
+statement ok
+create materialized view wasm_volatility_mv_stored as
+select a, b, gcd(a, b, 6) as g from wasm_volatility_t;
+
+statement ok
+create materialized view wasm_volatility_mv_series as
+select a, series(b) as x from wasm_volatility_t where a = 7;
+
+# Only the function without the option has a state table for its results.
+query TI
+select mv.name, count(it.id)
+from rw_catalog.rw_materialized_views mv
+left join rw_catalog.rw_internal_tables it
+on it.job_id = mv.id and it.name like '%materializedexprs%'
+where mv.name like 'wasm_volatility_mv%'
+group by mv.name
+order by mv.name;
+----
+wasm_volatility_mv 0
+wasm_volatility_mv_series 0
+wasm_volatility_mv_stored 1
 
 statement ok
 insert into wasm_volatility_t values (25, 15), (7, 3), (12, 18);
@@ -40,8 +76,25 @@ select * from wasm_volatility_mv;
 12 18 6
 25 15 5
 
+query III rowsort
+select * from wasm_volatility_mv_stored;
+----
+12 18 6
+25 15 1
+7 3 1
+
+query II rowsort
+select * from wasm_volatility_mv_series;
+----
+7 0
+7 1
+7 2
+
 statement ok
 delete from wasm_volatility_t where a = 25;
+
+statement ok
+update wasm_volatility_t set b = 2 where a = 7;
 
 statement ok
 flush;
@@ -51,14 +104,38 @@ select * from wasm_volatility_mv;
 ----
 12 18 6
 
+query III rowsort
+select * from wasm_volatility_mv_stored;
+----
+12 18 6
+7 2 1
+
+query II rowsort
+select * from wasm_volatility_mv_series;
+----
+7 0
+7 1
+
 statement ok
 drop materialized view wasm_volatility_mv;
+
+statement ok
+drop materialized view wasm_volatility_mv_stored;
+
+statement ok
+drop materialized view wasm_volatility_mv_series;
 
 statement ok
 drop function gcd(int, int);
 
 statement ok
+drop function gcd(int, int, int);
+
+statement ok
 drop function int_42();
+
+statement ok
+drop function series(int);
 
 statement ok
 drop table wasm_volatility_t;

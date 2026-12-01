@@ -126,6 +126,96 @@
     └─LogicalAgg { group_key: [t.v1, t.v2, t.v3], aggs: [count, count(1:Int32)] }
       └─LogicalProject { exprs: [t.v1, t.v2, t.v3, 1:Int32] }
         └─LogicalScan { table: t, columns: [t.v1, t.v2, t.v3], predicate: (t.v1 = 10:Int32) AND (t.v2 = 20:Int32) AND (t.v3 = 30:Int32) AND (t.v2 > t.v3) }
+- name: impure filter should not transpose grouped agg
+  sql: |
+    create table t(g int);
+    select *
+    from (
+      select g, count(*) as n
+      from t
+      group by g
+    ) grouped
+    where g = 1 and random() < 0.5;
+  logical_plan: |-
+    LogicalProject { exprs: [t.g, count] }
+    └─LogicalFilter { predicate: (t.g = 1:Int32) AND (Random < 0.5:Decimal::Float64) }
+      └─LogicalProject { exprs: [t.g, count] }
+        └─LogicalAgg { group_key: [t.g], aggs: [count] }
+          └─LogicalProject { exprs: [t.g] }
+            └─LogicalScan { table: t, columns: [t.g, t._row_id, t._rw_timestamp] }
+  optimized_logical_plan_for_batch: |-
+    LogicalFilter { predicate: (Random < 0.5:Decimal::Float64) }
+    └─LogicalAgg { group_key: [t.g], aggs: [count] }
+      └─LogicalScan { table: t, columns: [t.g], predicate: (t.g = 1:Int32) }
+- name: (fork) a filter on now() and a group key is pushed below the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select *
+    from (
+      select ts, count(*) as n
+      from t
+      group by ts
+    ) grouped
+    where ts > now() - interval '1 hour';
+  optimized_logical_plan_for_batch: |-
+    LogicalAgg { group_key: [t.ts], aggs: [count] }
+    └─LogicalScan { table: t, columns: [t.ts], predicate: (t.ts > ('2021-04-01 00:00:00+00:00':Timestamptz - '01:00:00':Interval)) }
+  stream_plan: |-
+    StreamMaterialize { columns: [ts, n], stream_key: [ts], pk_columns: [ts], pk_conflict: NoCheck, watermark_columns: [ts] }
+    └─StreamHashAgg { group_key: [t.ts], aggs: [count], output_watermarks: [[t.ts]] }
+      └─StreamExchange { dist: HashShard(t.ts) }
+        └─StreamDynamicFilter { predicate: (t.ts > $expr1), output_watermarks: [[t.ts]], output: [t.ts, t._row_id], cleaned_by_watermark: true }
+          ├─StreamTableScan { table: t, columns: [t.ts, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
+          └─StreamExchange { dist: Broadcast }
+            └─StreamProject { exprs: [SubtractWithTimeZone(now, '01:00:00':Interval, 'UTC':Varchar) as $expr1], output_watermarks: [[$expr1]], noop_update_hint: true }
+              └─StreamNow { output: [now] }
+- name: (fork) a having clause on now() and a group key expression is pushed below the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select date_trunc('day', ts) as d, sum(v) as s
+    from t
+    group by date_trunc('day', ts)
+    having date_trunc('day', ts) > now() - interval '7 days';
+  stream_plan: |-
+    StreamMaterialize { columns: [d, s], stream_key: [d], pk_columns: [d], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [$expr3, sum(t.v)] }
+      └─StreamHashAgg { group_key: [$expr3], aggs: [sum(t.v), count] }
+        └─StreamExchange { dist: HashShard($expr3) }
+          └─StreamProject { exprs: [DateTrunc('day':Varchar, t.ts, 'UTC':Varchar) as $expr3, t.v, t._row_id] }
+            └─StreamDynamicFilter { predicate: ($expr1 > $expr2), output_watermarks: [[$expr1]], output: [t.ts, t.v, $expr1, t._row_id], cleaned_by_watermark: true }
+              ├─StreamProject { exprs: [t.ts, t.v, DateTrunc('day':Varchar, t.ts, 'UTC':Varchar) as $expr1, t._row_id] }
+              │ └─StreamTableScan { table: t, columns: [t.ts, t.v, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
+              └─StreamExchange { dist: Broadcast }
+                └─StreamProject { exprs: [SubtractWithTimeZone(now, '7 days':Interval, 'UTC':Varchar) as $expr2], output_watermarks: [[$expr2]], noop_update_hint: true }
+                  └─StreamNow { output: [now] }
+- name: (fork) next to a filter on now(), a volatile filter stays above the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select *
+    from (
+      select ts, count(*) as n
+      from t
+      group by ts
+    ) grouped
+    where ts > now() - interval '1 hour' and random() < 0.5;
+  optimized_logical_plan_for_batch: |-
+    LogicalFilter { predicate: (Random < 0.5:Decimal::Float64) }
+    └─LogicalAgg { group_key: [t.ts], aggs: [count] }
+      └─LogicalScan { table: t, columns: [t.ts], predicate: (t.ts > ('2021-04-01 00:00:00+00:00':Timestamptz - '01:00:00':Interval)) }
+- name: (fork) a filter that mixes now() and a volatile function stays above the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select *
+    from (
+      select ts, count(*) as n
+      from t
+      group by ts
+    ) grouped
+    where ts > now() - interval '1 hour' * random();
+  optimized_logical_plan_for_batch: |-
+    LogicalFilter { predicate: (t.ts > ('2021-04-01 00:00:00+00:00':Timestamptz - ('01:00:00':Interval * Random))) }
+    └─LogicalAgg { group_key: [t.ts], aggs: [count] }
+      └─LogicalScan { table: t, columns: [t.ts] }
 - name: filter project set transpose
   sql: |
     create table t(v1 int, v2 int, v3 int, arr int[]);

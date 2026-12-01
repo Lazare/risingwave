@@ -60,6 +60,65 @@
   expected_outputs:
   - logical_plan
   - optimized_logical_plan_for_batch
+- name: impure filter should not transpose grouped agg
+  sql: |
+    create table t(g int);
+    select *
+    from (
+      select g, count(*) as n
+      from t
+      group by g
+    ) grouped
+    where g = 1 and random() < 0.5;
+  expected_outputs:
+  - logical_plan
+  - optimized_logical_plan_for_batch
+- name: (fork) a filter on now() and a group key is pushed below the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select *
+    from (
+      select ts, count(*) as n
+      from t
+      group by ts
+    ) grouped
+    where ts > now() - interval '1 hour';
+  expected_outputs:
+  - optimized_logical_plan_for_batch
+  - stream_plan
+- name: (fork) a having clause on now() and a group key expression is pushed below the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select date_trunc('day', ts) as d, sum(v) as s
+    from t
+    group by date_trunc('day', ts)
+    having date_trunc('day', ts) > now() - interval '7 days';
+  expected_outputs:
+  - stream_plan
+- name: (fork) next to a filter on now(), a volatile filter stays above the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select *
+    from (
+      select ts, count(*) as n
+      from t
+      group by ts
+    ) grouped
+    where ts > now() - interval '1 hour' and random() < 0.5;
+  expected_outputs:
+  - optimized_logical_plan_for_batch
+- name: (fork) a filter that mixes now() and a volatile function stays above the aggregation
+  sql: |
+    create table t(ts timestamptz, v int);
+    select *
+    from (
+      select ts, count(*) as n
+      from t
+      group by ts
+    ) grouped
+    where ts > now() - interval '1 hour' * random();
+  expected_outputs:
+  - optimized_logical_plan_for_batch
 - name: filter project set transpose
   sql: |
     create table t(v1 int, v2 int, v3 int, arr int[]);

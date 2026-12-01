@@ -26,7 +26,7 @@ use super::protocol::{
 };
 use super::translator::{Relation, ResumePosition, Translator};
 use super::value::{PgValueKind, builtin_value_kind};
-use super::{AckRegistration, register_ack_channel};
+use super::{AckRegistration, primary_key_columns_query, register_ack_channel};
 use crate::connector_common::postgres::{
     PgConnectionConfig, create_pg_client, pg_connection_config_from_properties,
 };
@@ -475,14 +475,7 @@ impl TypeResolver {
             .await
             .context("failed to connect to the upstream Postgres to read the primary key")?;
         let rows = client
-            .query(
-                "SELECT a.attname::text \
-                 FROM pg_catalog.pg_index i \
-                 JOIN pg_catalog.pg_attribute a \
-                   ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
-                 WHERE i.indrelid = $1::int8 AND i.indisprimary",
-                &[&(rel_id as i64)],
-            )
+            .query(&primary_key_columns_query("$1::int8"), &[&(rel_id as i64)])
             .await?;
         Ok(rows.iter().map(|row| row.get(0)).collect())
     }

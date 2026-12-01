@@ -34,7 +34,7 @@ BRANCHES=(
   pg-cdc-native-engine
   postgres-sink-group
   sink-append-only-force-compaction
-  udf-volatility
+  upstream-udf-purity
   batch-resource-governance
   resource-journal-and-nofile-limit
   barrier-stall-warning

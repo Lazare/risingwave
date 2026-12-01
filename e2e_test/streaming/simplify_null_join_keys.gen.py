@@ -25,7 +25,7 @@ CASES = [
     ('cast', 'id, v',
      f"select a.id, c.v from {A} a join {C} c on a.bk = c.kb where a.bk is null"),
     ('count_inner', 'n, s',
-     f"select count(*) as n, coalesce(sum(a.x), 0) as s from {A} a join {B} b on a.bk = b.k "
+     f"select count(*) as n, sum(a.x) as s from {A} a join {B} b on a.bk = b.k "
      f"where b.k is null"),
     ('left_right_null', 'id, x, label',
      f"select a.id, a.x, b.label from {A} a left join (select * from {B} where k is null) b on a.bk = b.k"),
@@ -166,7 +166,7 @@ compare_all("After the backfill")
 out.append("# Spot checks of the rows themselves.\n")
 query('I', "select count(*) from snk_left_right_null_on where label is not null", ["0"])
 query('I', "select count(*) from snk_anti_right_on", ["8"])
-query('II', "select n, s from snk_count_inner_on", ["0 0"])
+query('II', "select n, s from snk_count_inner_on", ["0 NULL"])
 query('I', "select count(*) from snk_kept_coalesce_on", ["3"])
 
 out.append("# First round of changes: new rows, NULL keys and duplicates on both sides.\n")

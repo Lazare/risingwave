@@ -32,79 +32,79 @@ statement ok
 set streaming_prune_null_union_branches = false;
 
 statement ok
-create materialized view nbs_no_key_off as select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
+create materialized view nbs_no_key_off as select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_two_null_off as select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v;
+create materialized view nbs_two_null_off as select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v;
 
 statement ok
-create materialized view nbs_all_null_off as select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v;
+create materialized view nbs_all_null_off as select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_filter_null_off as select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v;
+create materialized view nbs_filter_null_off as select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v;
 
 statement ok
-create materialized view nbs_group_by_off as select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k;
+create materialized view nbs_group_by_off as select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k;
 
 statement ok
 create materialized view nbs_group_distinct_off as select k, max(m) as mx, count(m) as n from (select k, x as m from nbs_a union all select distinct k, null::int from nbs_b) v group by k;
 
 statement ok
-create materialized view nbs_group_by_x_off as select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x;
+create materialized view nbs_group_by_x_off as select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x;
 
 statement ok
 create materialized view nbs_group_distinct_y_off as select y, max(m) as mx from (select y, x as m from nbs_a union all select distinct y, null::int from nbs_b) v group by y;
 
 statement ok
-create materialized view nbs_kept_count_star_off as select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
+create materialized view nbs_kept_count_star_off as select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_kept_per_call_off as select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v;
+create materialized view nbs_kept_per_call_off as select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v;
 
 statement ok
 create materialized view nbs_kept_array_agg_off as select array_agg(m order by m) as l from (select x as m from nbs_a union all select null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_kept_group_off as select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k;
+create materialized view nbs_kept_group_off as select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k;
 
 statement ok
 set streaming_prune_null_union_branches = true;
 
 statement ok
-create materialized view nbs_no_key_on as select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
+create materialized view nbs_no_key_on as select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_two_null_on as select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v;
+create materialized view nbs_two_null_on as select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v;
 
 statement ok
-create materialized view nbs_all_null_on as select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v;
+create materialized view nbs_all_null_on as select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_filter_null_on as select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v;
+create materialized view nbs_filter_null_on as select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v;
 
 statement ok
-create materialized view nbs_group_by_on as select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k;
+create materialized view nbs_group_by_on as select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k;
 
 statement ok
 create materialized view nbs_group_distinct_on as select k, max(m) as mx, count(m) as n from (select k, x as m from nbs_a union all select distinct k, null::int from nbs_b) v group by k;
 
 statement ok
-create materialized view nbs_group_by_x_on as select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x;
+create materialized view nbs_group_by_x_on as select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x;
 
 statement ok
 create materialized view nbs_group_distinct_y_on as select y, max(m) as mx from (select y, x as m from nbs_a union all select distinct y, null::int from nbs_b) v group by y;
 
 statement ok
-create materialized view nbs_kept_count_star_on as select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
+create materialized view nbs_kept_count_star_on as select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_kept_per_call_on as select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v;
+create materialized view nbs_kept_per_call_on as select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v;
 
 statement ok
 create materialized view nbs_kept_array_agg_on as select array_agg(m order by m) as l from (select x as m from nbs_a union all select null::int from nbs_b) v;
 
 statement ok
-create materialized view nbs_kept_group_on as select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k;
+create materialized view nbs_kept_group_on as select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k;
 
 statement ok
 set streaming_prune_null_union_branches = false;
@@ -121,9 +121,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
-  (select count(*) from nbs_no_key_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
+  (select count(*) from nbs_no_key_on) - (select count(*) from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -137,9 +137,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
-  (select count(*) from nbs_two_null_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
+  (select count(*) from nbs_two_null_on) - (select count(*) from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
 ----
 0 0 0
 
@@ -153,9 +153,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
-  (select count(*) from nbs_all_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
+  (select count(*) from nbs_all_null_on) - (select count(*) from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -169,9 +169,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
-  (select count(*) from (select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
-  (select count(*) from nbs_filter_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
+  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
+  (select count(*) from (select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
+  (select count(*) from nbs_filter_null_on) - (select count(*) from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
 ----
 0 0 0
 
@@ -185,9 +185,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
-  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
+  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
 ----
 0 0 0
 
@@ -217,9 +217,9 @@ select
 
 query III
 select
-  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
-  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
-  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
+  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
+  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
+  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
 ----
 0 0 0
 
@@ -249,9 +249,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
-  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
+  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -265,9 +265,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
-  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
+  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
 ----
 0 0 0
 
@@ -297,9 +297,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
-  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
+  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
 ----
 0 0 0
 
@@ -323,9 +323,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
-  (select count(*) from nbs_no_key_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
+  (select count(*) from nbs_no_key_on) - (select count(*) from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -339,9 +339,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
-  (select count(*) from nbs_two_null_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
+  (select count(*) from nbs_two_null_on) - (select count(*) from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
 ----
 0 0 0
 
@@ -355,9 +355,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
-  (select count(*) from nbs_all_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
+  (select count(*) from nbs_all_null_on) - (select count(*) from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -371,9 +371,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
-  (select count(*) from (select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
-  (select count(*) from nbs_filter_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
+  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
+  (select count(*) from (select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
+  (select count(*) from nbs_filter_null_on) - (select count(*) from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
 ----
 0 0 0
 
@@ -387,9 +387,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
-  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
+  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
 ----
 0 0 0
 
@@ -419,9 +419,9 @@ select
 
 query III
 select
-  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
-  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
-  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
+  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
+  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
+  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
 ----
 0 0 0
 
@@ -451,9 +451,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
-  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
+  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -467,9 +467,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
-  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
+  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
 ----
 0 0 0
 
@@ -499,9 +499,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
-  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
+  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
 ----
 0 0 0
 
@@ -534,9 +534,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
-  (select count(*) from nbs_no_key_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
+  (select count(*) from nbs_no_key_on) - (select count(*) from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -550,9 +550,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
-  (select count(*) from nbs_two_null_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
+  (select count(*) from nbs_two_null_on) - (select count(*) from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
 ----
 0 0 0
 
@@ -566,9 +566,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
-  (select count(*) from nbs_all_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
+  (select count(*) from nbs_all_null_on) - (select count(*) from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -582,9 +582,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
-  (select count(*) from (select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
-  (select count(*) from nbs_filter_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
+  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
+  (select count(*) from (select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
+  (select count(*) from nbs_filter_null_on) - (select count(*) from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
 ----
 0 0 0
 
@@ -598,9 +598,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
-  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
+  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
 ----
 0 0 0
 
@@ -630,9 +630,9 @@ select
 
 query III
 select
-  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
-  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
-  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
+  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
+  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
+  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
 ----
 0 0 0
 
@@ -662,9 +662,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
-  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
+  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -678,9 +678,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
-  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
+  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
 ----
 0 0 0
 
@@ -710,9 +710,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
-  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
+  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
 ----
 0 0 0
 
@@ -733,9 +733,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
-  (select count(*) from nbs_no_key_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
+  (select count(*) from nbs_no_key_on) - (select count(*) from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -749,9 +749,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
-  (select count(*) from nbs_two_null_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
+  (select count(*) from nbs_two_null_on) - (select count(*) from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
 ----
 0 0 0
 
@@ -765,9 +765,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
-  (select count(*) from nbs_all_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
+  (select count(*) from nbs_all_null_on) - (select count(*) from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -781,9 +781,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
-  (select count(*) from (select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
-  (select count(*) from nbs_filter_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
+  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
+  (select count(*) from (select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
+  (select count(*) from nbs_filter_null_on) - (select count(*) from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
 ----
 0 0 0
 
@@ -797,9 +797,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
-  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
+  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
 ----
 0 0 0
 
@@ -829,9 +829,9 @@ select
 
 query III
 select
-  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
-  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
-  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
+  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
+  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
+  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
 ----
 0 0 0
 
@@ -861,9 +861,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
-  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
+  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -877,9 +877,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
-  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
+  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
 ----
 0 0 0
 
@@ -909,9 +909,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
-  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
+  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
 ----
 0 0 0
 
@@ -935,9 +935,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
-  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
-  (select count(*) from nbs_no_key_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx except select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx) x),
+  (select count(*) from (select s, n, mx, count(*) as nbs_rows from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n, mx except select s, n, mx, count(*) as nbs_rows from nbs_no_key_on group by s, n, mx) y),
+  (select count(*) from nbs_no_key_on) - (select count(*) from (select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -951,9 +951,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
-  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
-  (select count(*) from nbs_two_null_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2 except select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2) x),
+  (select count(*) from (select s1, m2, count(*) as nbs_rows from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q group by s1, m2 except select s1, m2, count(*) as nbs_rows from nbs_two_null_on group by s1, m2) y),
+  (select count(*) from nbs_two_null_on) - (select count(*) from (select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from nbs_a union all select null::int, null::int from nbs_b union all select null::int, null::int from nbs_c) v) q);
 ----
 0 0 0
 
@@ -967,9 +967,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
-  (select count(*) from nbs_all_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_all_null_on group by s, n) y),
+  (select count(*) from nbs_all_null_on) - (select count(*) from (select sum(m) as s, count(m) as n from (select null::int as m from nbs_a union all select null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -983,9 +983,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
-  (select count(*) from (select s, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
-  (select count(*) from nbs_filter_null_on) - (select count(*) from (select coalesce(sum(m), 0) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
+  (select count(*) from (select s, count(*) as nbs_rows from nbs_filter_null_on group by s except select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s) x),
+  (select count(*) from (select s, count(*) as nbs_rows from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q group by s except select s, count(*) as nbs_rows from nbs_filter_null_on group by s) y),
+  (select count(*) from nbs_filter_null_on) - (select count(*) from (select sum(m) as s from (select x as m from nbs_a union all select y from nbs_b where y is null) v) q);
 ----
 0 0 0
 
@@ -999,9 +999,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
-  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_group_by_on group by k, s) y),
+  (select count(*) from nbs_group_by_on) - (select count(*) from (select k, sum(m) as s from (select k, sum(x) as m from nbs_a group by k union all select k, null::bigint from nbs_b group by k) v group by k) q);
 ----
 0 0 0
 
@@ -1031,9 +1031,9 @@ select
 
 query III
 select
-  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
-  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
-  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
+  (select count(*) from (select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s except select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s) x),
+  (select count(*) from (select x, s, count(*) as nbs_rows from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q group by x, s except select x, s, count(*) as nbs_rows from nbs_group_by_x_on group by x, s) y),
+  (select count(*) from nbs_group_by_x_on) - (select count(*) from (select x, sum(m) as s from (select x, sum(y) as m from nbs_a group by x union all select x, null::bigint from nbs_b group by x) v group by x) q);
 ----
 0 0 0
 
@@ -1063,9 +1063,9 @@ select
 
 query III
 select
-  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
-  (select count(*) from (select s, n, count(*) as nbs_rows from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
-  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
+  (select count(*) from (select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n except select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n) x),
+  (select count(*) from (select s, n, count(*) as nbs_rows from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q group by s, n except select s, n, count(*) as nbs_rows from nbs_kept_count_star_on group by s, n) y),
+  (select count(*) from nbs_kept_count_star_on) - (select count(*) from (select sum(m) as s, count(*) as n from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v) q);
 ----
 0 0 0
 
@@ -1079,9 +1079,9 @@ select
 
 query III
 select
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
-  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
-  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2 except select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2) x),
+  (select count(*) from (select s1, s2, count(*) as nbs_rows from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q group by s1, s2 except select s1, s2, count(*) as nbs_rows from nbs_kept_per_call_on group by s1, s2) y),
+  (select count(*) from nbs_kept_per_call_on) - (select count(*) from (select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from nbs_a union all select null::int, y from nbs_b) v) q);
 ----
 0 0 0
 
@@ -1111,9 +1111,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
-  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
-  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, coalesce(sum(m), 0) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
+  (select count(*) from (select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s except select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s) x),
+  (select count(*) from (select k, s, count(*) as nbs_rows from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q group by k, s except select k, s, count(*) as nbs_rows from nbs_kept_group_on group by k, s) y),
+  (select count(*) from nbs_kept_group_on) - (select count(*) from (select k, sum(m) as s from (select k, x as m from nbs_a union all select k, null::int from nbs_b) v group by k) q);
 ----
 0 0 0
 

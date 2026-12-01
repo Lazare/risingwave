@@ -1,0 +1,155 @@
+# The primary key of an upstream table declared with `PRIMARY KEY (..) INCLUDE (..)` is made of
+# its key columns only: the INCLUDE columns are stored in the index, and so listed in
+# `pg_index.indkey`, but they are not part of the key. The native engine (`cdc.engine = 'native'`)
+# must validate, snapshot and stream such a table with the key columns as primary key, with the
+# default replica identity and with the replica identity `FULL`, for which the engine reads the
+# primary key from the catalog.
+
+control substitution on
+
+statement ok
+drop source if exists pg_native_pk_include_src cascade;
+
+system ok
+PGDATABASE=${PGDATABASE:-postgres} psql -v ON_ERROR_STOP=1 -c "
+    SELECT pg_terminate_backend(active_pid)
+    FROM pg_replication_slots
+    WHERE slot_name = 'pg_native_pk_include_slot' AND active_pid IS NOT NULL;
+    SELECT pg_sleep(1);
+    SELECT pg_drop_replication_slot(slot_name)
+    FROM pg_replication_slots
+    WHERE slot_name = 'pg_native_pk_include_slot';
+    DROP PUBLICATION IF EXISTS pg_native_pk_include_pub;
+    DROP TABLE IF EXISTS public.pg_native_pk_include CASCADE;
+    DROP TABLE IF EXISTS public.pg_native_pk_include_full CASCADE;
+    CREATE TABLE public.pg_native_pk_include (
+        a int NOT NULL,
+        b text,
+        c int,
+        PRIMARY KEY (a) INCLUDE (b)
+    );
+    CREATE TABLE public.pg_native_pk_include_full (
+        a int NOT NULL,
+        b text,
+        c int,
+        PRIMARY KEY (a) INCLUDE (b)
+    );
+    ALTER TABLE public.pg_native_pk_include_full REPLICA IDENTITY FULL;
+    INSERT INTO public.pg_native_pk_include VALUES (1, 'one', 10), (2, 'two', 20), (3, 'three', 30);
+    INSERT INTO public.pg_native_pk_include_full VALUES (1, 'one', 10), (2, 'two', 20), (3, 'three', 30);
+    "
+
+statement ok
+create source pg_native_pk_include_src with (
+    connector = 'postgres-cdc',
+    hostname = '${PGHOST:localhost}',
+    port = '${PGPORT:5432}',
+    username = '${PGUSER:$USER}',
+    password = '${PGPASSWORD:}',
+    database.name = '${PGDATABASE:postgres}',
+    schema.name = 'public',
+    publication.name = 'pg_native_pk_include_pub',
+    slot.name = 'pg_native_pk_include_slot',
+    cdc.engine = 'native'
+);
+
+# Validation: the INCLUDE column is not a primary key column.
+statement error Primary key mismatch: the SQL schema defines 2 primary key columns, but the source table in Postgres has 1 columns.
+create table pg_native_pk_include_rw (a int, b varchar, c int, primary key (a, b))
+from pg_native_pk_include_src table 'public.pg_native_pk_include';
+
+statement ok
+create table pg_native_pk_include_rw (a int, b varchar, c int, primary key (a))
+from pg_native_pk_include_src table 'public.pg_native_pk_include';
+
+statement ok
+create table pg_native_pk_include_full_rw (a int, b varchar, c int, primary key (a))
+from pg_native_pk_include_src table 'public.pg_native_pk_include_full';
+
+# Snapshot.
+query ITI retry 30 backoff 1s
+select a, b, c from pg_native_pk_include_rw order by a;
+----
+1 one 10
+2 two 20
+3 three 30
+
+query ITI retry 30 backoff 1s
+select a, b, c from pg_native_pk_include_full_rw order by a;
+----
+1 one 10
+2 two 20
+3 three 30
+
+# Streaming: an insert, updates of the INCLUDE column alone, of another column and of both,
+# the delete of a row whose INCLUDE column has been updated, and an update of the key.
+system ok
+PGDATABASE=${PGDATABASE:-postgres} psql -v ON_ERROR_STOP=1 -c "
+    INSERT INTO public.pg_native_pk_include VALUES (4, 'four', 40);
+    UPDATE public.pg_native_pk_include SET b = 'TWO' WHERE a = 2;
+    UPDATE public.pg_native_pk_include SET c = 11 WHERE a = 1;
+    UPDATE public.pg_native_pk_include SET b = 'THREE', c = 31 WHERE a = 3;
+    DELETE FROM public.pg_native_pk_include WHERE a = 3;
+    UPDATE public.pg_native_pk_include SET a = 5 WHERE a = 4;
+    INSERT INTO public.pg_native_pk_include_full VALUES (4, 'four', 40);
+    UPDATE public.pg_native_pk_include_full SET b = 'TWO' WHERE a = 2;
+    UPDATE public.pg_native_pk_include_full SET c = 11 WHERE a = 1;
+    UPDATE public.pg_native_pk_include_full SET b = 'THREE', c = 31 WHERE a = 3;
+    DELETE FROM public.pg_native_pk_include_full WHERE a = 3;
+    UPDATE public.pg_native_pk_include_full SET a = 5 WHERE a = 4;
+    "
+
+# One row per key: the update of the INCLUDE column replaces the row, the delete removes it.
+query ITI retry 30 backoff 1s
+select a, b, c from pg_native_pk_include_rw order by a, b;
+----
+1 one 11
+2 TWO 20
+5 four 40
+
+query ITI retry 30 backoff 1s
+select a, b, c from pg_native_pk_include_full_rw order by a, b;
+----
+1 one 11
+2 TWO 20
+5 four 40
+
+# A second round, once the rows above have been through the streaming path.
+system ok
+PGDATABASE=${PGDATABASE:-postgres} psql -v ON_ERROR_STOP=1 -c "
+    UPDATE public.pg_native_pk_include SET b = NULL WHERE a = 1;
+    UPDATE public.pg_native_pk_include SET b = 'two again' WHERE a = 2;
+    DELETE FROM public.pg_native_pk_include WHERE a = 5;
+    UPDATE public.pg_native_pk_include_full SET b = NULL WHERE a = 1;
+    UPDATE public.pg_native_pk_include_full SET b = 'two again' WHERE a = 2;
+    DELETE FROM public.pg_native_pk_include_full WHERE a = 5;
+    "
+
+query ITI retry 30 backoff 1s
+select a, b, c from pg_native_pk_include_rw order by a, b;
+----
+1 NULL 11
+2 two again 20
+
+query ITI retry 30 backoff 1s
+select a, b, c from pg_native_pk_include_full_rw order by a, b;
+----
+1 NULL 11
+2 two again 20
+
+statement ok
+drop source pg_native_pk_include_src cascade;
+
+system ok
+PGDATABASE=${PGDATABASE:-postgres} psql -v ON_ERROR_STOP=1 -c "
+    SELECT pg_terminate_backend(active_pid)
+    FROM pg_replication_slots
+    WHERE slot_name = 'pg_native_pk_include_slot' AND active_pid IS NOT NULL;
+    SELECT pg_sleep(1);
+    SELECT pg_drop_replication_slot(slot_name)
+    FROM pg_replication_slots
+    WHERE slot_name = 'pg_native_pk_include_slot';
+    DROP PUBLICATION IF EXISTS pg_native_pk_include_pub;
+    DROP TABLE IF EXISTS public.pg_native_pk_include CASCADE;
+    DROP TABLE IF EXISTS public.pg_native_pk_include_full CASCADE;
+    "

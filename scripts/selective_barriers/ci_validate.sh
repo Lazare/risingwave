@@ -10,9 +10,12 @@
 #   batch                 batch SLT with selective barriers on
 #   after-upgrade <profile>   restart the cluster of a previous `matrix <profile>` on the same
 #                         data with the binary of the current tree, and check every object
-#   udf                   SLT of embedded user-defined functions and of their volatility
+#   udf                   SLT of embedded user-defined functions and of their purity options
 #                         (needs a build with ENABLE_UDF=true and the WASM test module)
 #   sink-into-table       SLT of sinks into tables with selective barriers on
+#   cdc-postgres [file..] SLT of Postgres CDC against the Postgres of PGHOST, with the Debezium
+#                         based engine and the native one (default: the files of
+#                         CDC_POSTGRES_SLT below)
 #   sink-chaos            crash/restart test of decoupled sinks
 #   sink-final-delete     SLT of the final delete of a Postgres upsert sink that lags or recovers
 #   suite                 SLT and chaos tests with the feature off, on, and on with
@@ -275,6 +278,7 @@ step_udf() {
   fresh selbar-on || return 1
   run_slt udf "$log" -p $PORT -d dev \
     './e2e_test/streaming/impure_expr_materialize.slt' \
+    './e2e_test/streaming/udf_purity_fork.slt' \
     './e2e_test/udf/tests/scalar/javascript.slt' \
     './e2e_test/udf/tests/scalar/python.slt' \
     './e2e_test/udf/tests/scalar/wasm.slt' \
@@ -293,6 +297,29 @@ step_sink_into_table() {
   echo "ok=$(grep -a -c '\[OK\]' "$log") failed=$(grep -a -c '\[FAILED\]' "$log")"
   [[ $rc -eq 0 ]] || sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -A25 '^failed to run' | cut -c1-300 | head -60
   save_logs sink-into-table
+  no_panic || rc=1
+  return $rc
+}
+
+# SLT files of Postgres CDC that need an upstream Postgres with wal_level = logical. Not listed:
+# `postgres_native_engine_extensions.slt` needs pgvector and PostGIS in the upstream database,
+# `postgres_native_engine_recovery.slt.serial` (`recover` statements) has not been run here yet.
+CDC_POSTGRES_SLT=(
+  ./e2e_test/source_inline/cdc/postgres/postgres_primary_key_include.slt
+  ./e2e_test/source_inline/cdc/postgres/postgres_native_engine.slt
+  ./e2e_test/source_inline/cdc/postgres/postgres_native_engine_validate.slt
+  ./e2e_test/source_inline/cdc/postgres/postgres_native_engine_primary_key_include.slt
+)
+
+step_cdc_postgres() {
+  local rc=0 log="$OUT/slt-cdc-postgres.log"
+  [[ -n "${PGHOST:-}" ]] || { echo "skipped: no Postgres"; return 0; }
+  [[ $# -gt 0 ]] || set -- "${CDC_POSTGRES_SLT[@]}"
+  fresh selbar-on || return 1
+  run_slt cdc-postgres "$log" -p $PORT -d dev "$@" || rc=1
+  echo "ok=$(grep -a -c '\[OK\]' "$log") failed=$(grep -a -c '\[FAILED\]' "$log")"
+  [[ $rc -eq 0 ]] || sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -A25 '^failed to run' | cut -c1-300 | head -60
+  save_logs cdc-postgres
   no_panic || rc=1
   return $rc
 }
@@ -345,10 +372,11 @@ case "$step" in
   udf) step_udf ;;
   after-upgrade) step_after_upgrade "${1:?profile}" ;;
   sink-into-table) step_sink_into_table ;;
+  cdc-postgres) step_cdc_postgres "$@" ;;
   sink-chaos) step_sink_chaos ;;
   sink-final-delete) step_sink_final_delete ;;
   suite) step_suite ;;
-  *) sed -n '2,20p' "$0"; exit 2 ;;
+  *) sed -n '2,23p' "$0"; exit 2 ;;
 esac
 rc=$?
 ./risedev k >/dev/null 2>&1 || true

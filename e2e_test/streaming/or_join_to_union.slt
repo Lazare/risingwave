@@ -58,7 +58,7 @@ statement ok
 create materialized view sojt_inner_where_on as select a.id, b.id as bid from sojt_a a, sojt_b b where a.id = b.id1 or a.k = b.id2;
 
 statement ok
-create materialized view sojt_agg_on as select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2;
+create materialized view sojt_agg_on as select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2;
 
 statement ok
 create materialized view sojt_left_on as select a.id, a.x, b.id as bid, b.y from sojt_a a left join sojt_b b on a.id = b.id1 or a.id = b.id2;
@@ -146,9 +146,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
-  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
+  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
+  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
 ----
 0 0 0
 
@@ -331,9 +331,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
-  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
+  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
+  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
 ----
 0 0 0
 
@@ -522,9 +522,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
-  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
+  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
+  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
 ----
 0 0 0
 
@@ -689,9 +689,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
-  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
+  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
+  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
 ----
 0 0 0
 
@@ -854,9 +854,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
-  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
+  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
+  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
 ----
 0 0 0
 
@@ -1022,9 +1022,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
-  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, coalesce(sum(b.y), 0) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
+  (select count(*) from (select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s except select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as sojt_rows from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q group by n, s except select n, s, count(*) as sojt_rows from sojt_agg_on group by n, s) y),
+  (select count(*) from sojt_agg_on) - (select count(*) from (select count(*) as n, sum(b.y) as s from sojt_a a join sojt_b b on a.id = b.id1 or a.id = b.id2) q);
 ----
 0 0 0
 

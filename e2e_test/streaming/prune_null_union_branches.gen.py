@@ -18,19 +18,19 @@ TABLES = [('a', 'k int primary key, x int, y int'), ('b', 'k int primary key, x 
 # (name, columns of the result, query)
 CASES = [
     # Rewritten by the rule.
-    ('no_key', 's, n, mx', 'select coalesce(sum(m), 0) as s, count(m) as n, max(m) as mx from (select k, x as m from {p}a union all select k, null::int from {p}b) v'),
-    ('two_null', 's1, m2', 'select coalesce(sum(m1), 0) as s1, min(m2) as m2 from (select x as m1, y as m2 from {p}a union all select null::int, null::int from {p}b union all select null::int, null::int from {p}c) v'),
-    ('all_null', 's, n', 'select coalesce(sum(m), 0) as s, count(m) as n from (select null::int as m from {p}a union all select null::int from {p}b) v'),
-    ('filter_null', 's', 'select coalesce(sum(m), 0) as s from (select x as m from {p}a union all select y from {p}b where y is null) v'),
-    ('group_by', 'k, s', 'select k, coalesce(sum(m), 0) as s from (select k, sum(x) as m from {p}a group by k union all select k, null::bigint from {p}b group by k) v group by k'),
+    ('no_key', 's, n, mx', 'select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from {p}a union all select k, null::int from {p}b) v'),
+    ('two_null', 's1, m2', 'select sum(m1) as s1, min(m2) as m2 from (select x as m1, y as m2 from {p}a union all select null::int, null::int from {p}b union all select null::int, null::int from {p}c) v'),
+    ('all_null', 's, n', 'select sum(m) as s, count(m) as n from (select null::int as m from {p}a union all select null::int from {p}b) v'),
+    ('filter_null', 's', 'select sum(m) as s from (select x as m from {p}a union all select y from {p}b where y is null) v'),
+    ('group_by', 'k, s', 'select k, sum(m) as s from (select k, sum(x) as m from {p}a group by k union all select k, null::bigint from {p}b group by k) v group by k'),
     ('group_distinct', 'k, mx, n', 'select k, max(m) as mx, count(m) as n from (select k, x as m from {p}a union all select distinct k, null::int from {p}b) v group by k'),
-    ('group_by_x', 'x, s', 'select x, coalesce(sum(m), 0) as s from (select x, sum(y) as m from {p}a group by x union all select x, null::bigint from {p}b group by x) v group by x'),
+    ('group_by_x', 'x, s', 'select x, sum(m) as s from (select x, sum(y) as m from {p}a group by x union all select x, null::bigint from {p}b group by x) v group by x'),
     ('group_distinct_y', 'y, mx', 'select y, max(m) as mx from (select y, x as m from {p}a union all select distinct y, null::int from {p}b) v group by y'),
     # Left as they are by the rule.
-    ('kept_count_star', 's, n', 'select coalesce(sum(m), 0) as s, count(*) as n from (select k, x as m from {p}a union all select k, null::int from {p}b) v'),
-    ('kept_per_call', 's1, s2', 'select coalesce(sum(m1), 0) as s1, coalesce(sum(m2), 0) as s2 from (select x as m1, null::int as m2 from {p}a union all select null::int, y from {p}b) v'),
+    ('kept_count_star', 's, n', 'select sum(m) as s, count(*) as n from (select k, x as m from {p}a union all select k, null::int from {p}b) v'),
+    ('kept_per_call', 's1, s2', 'select sum(m1) as s1, sum(m2) as s2 from (select x as m1, null::int as m2 from {p}a union all select null::int, y from {p}b) v'),
     ('kept_array_agg', 'l', 'select array_agg(m order by m) as l from (select x as m from {p}a union all select null::int from {p}b) v'),
-    ('kept_group', 'k, s', 'select k, coalesce(sum(m), 0) as s from (select k, x as m from {p}a union all select k, null::int from {p}b) v group by k'),
+    ('kept_group', 'k, s', 'select k, sum(m) as s from (select k, x as m from {p}a union all select k, null::int from {p}b) v group by k'),
 ]
 CASES = [(name, cols, sql.format(p=P)) for name, cols, sql in CASES]
 

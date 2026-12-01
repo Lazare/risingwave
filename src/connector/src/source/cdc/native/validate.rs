@@ -35,6 +35,7 @@ use thiserror_ext::AsReport;
 use tokio_postgres::Row;
 use tokio_postgres::types::ToSql;
 
+use super::primary_key_columns_query;
 use super::protocol::quote_identifier;
 use crate::connector_common::postgres::create_pg_client_from_properties;
 
@@ -645,9 +646,7 @@ impl Validator<'_> {
         // primary key
         let rows = self
             .query(
-                "SELECT a.attname::text FROM pg_index i \
-                 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
-                 WHERE i.indrelid = $1::text::regclass AND i.indisprimary",
+                &primary_key_columns_query("$1::text::regclass"),
                 &[&self.qualified_table_name(self.table)],
             )
             .await?;

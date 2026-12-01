@@ -62,7 +62,7 @@ statement ok
 create materialized view snk_cast_off as select a.id, c.v from snk_a a join snk_c c on a.bk = c.kb where a.bk is null;
 
 statement ok
-create materialized view snk_count_inner_off as select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null;
+create materialized view snk_count_inner_off as select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null;
 
 statement ok
 create materialized view snk_left_right_null_off as select a.id, a.x, b.label from snk_a a left join (select * from snk_b where k is null) b on a.bk = b.k;
@@ -161,7 +161,7 @@ statement ok
 create materialized view snk_cast_on as select a.id, c.v from snk_a a join snk_c c on a.bk = c.kb where a.bk is null;
 
 statement ok
-create materialized view snk_count_inner_on as select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null;
+create materialized view snk_count_inner_on as select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null;
 
 statement ok
 create materialized view snk_left_right_null_on as select a.id, a.x, b.label from snk_a a left join (select * from snk_b where k is null) b on a.bk = b.k;
@@ -323,9 +323,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
-  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
+  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
+  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
 ----
 0 0 0
 
@@ -776,7 +776,7 @@ select count(*) from snk_anti_right_on;
 query II
 select n, s from snk_count_inner_on;
 ----
-0 0
+0 NULL
 
 query I
 select count(*) from snk_kept_coalesce_on;
@@ -884,9 +884,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
-  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
+  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
+  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
 ----
 0 0 0
 
@@ -1427,9 +1427,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
-  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
+  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
+  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
 ----
 0 0 0
 
@@ -1946,9 +1946,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
-  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
+  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
+  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
 ----
 0 0 0
 
@@ -2463,9 +2463,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
-  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
+  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
+  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
 ----
 0 0 0
 
@@ -2983,9 +2983,9 @@ select
 
 query III
 select
-  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
-  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
-  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, coalesce(sum(a.x), 0) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
+  (select count(*) from (select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s except select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s) x),
+  (select count(*) from (select n, s, count(*) as snk_rows from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q group by n, s except select n, s, count(*) as snk_rows from snk_count_inner_on group by n, s) y),
+  (select count(*) from snk_count_inner_on) - (select count(*) from (select count(*) as n, sum(a.x) as s from snk_a a join snk_b b on a.bk = b.k where b.k is null) q);
 ----
 0 0 0
 

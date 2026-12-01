@@ -79,10 +79,11 @@ CASES = [
      f"select t.id, array(select jsonb_array_elements_text(t.j -> 'zs')) as a from {T} t"),
 ]
 
-# Compared with the query only: a streaming `sum` without the variable returns 0, where the query
-# returns NULL, once all the non-NULL values of its group are retracted while the group still
-# holds rows.
-NOT_OFF = {'sum_raw', 'count_exists'}
+# Compared with the query only: see REFERENCE below. (`sum_raw` is compared with both plans again:
+# since the fix of the streaming `sum`, upstream #27429 `fork/fix-streaming-sum-null`, the plan
+# without the variable returns NULL like the query once all the non-NULL values of its group are
+# retracted while the group still holds rows; it used to return 0.)
+NOT_OFF = {'count_exists'}
 # Compared with each other only: the batch query fails on the rows where a function fails; and
 # a batch `ARRAY(..)` without `ORDER BY` does not keep the order of the rows of the function, which
 # both streaming plans keep.
@@ -182,7 +183,8 @@ stmt(f"insert into {U} values (4, array[0]), (1, array[1, 2]), (null, array[6])"
 compare_all("After the inserts")
 
 out.append("# Second round of changes: the source columns are updated, set to NULL or emptied.\n")
-out.append("# The sum of row 1 loses all its non-NULL values while the row keeps elements.\n")
+out.append("# The sum of row 1 loses all its non-NULL values while the row keeps elements: NULL in\n"
+           "# both plans and in the query.\n")
 stmt(f"""update {T} set j = '{{"xs": ["a"], "ys": [{{"a": null}}], "obj": {{"p": 2}}}}' where id = 1""")
 stmt(f"update {T} set arr = array[]::int[], n = 0 where id = 1")
 stmt(f"update {T} set s = 'B1 B2 A9', c = 'K' where id = 4")
