@@ -195,13 +195,25 @@ for _ in $(seq 1 90); do
 done
 [ "$ok" = 1 ] || { echo "the node did not start"; docker logs rw 2>&1 | grep -v DEBUG | tail -60 | cut -c1-600; exit 2; }
 # The frontend accepts connections before the compute node is registered: wait until a table can
-# be written and read.
+# be written and read. Some starts never get there (the frontend keeps answering "No worker node
+# found for worker slot id"): the node is then restarted on the same data.
 ok=0
-for _ in $(seq 1 60); do
-  if "${RW[@]}" -c "create table if not exists warmup (v int); insert into warmup values (1); flush; select count(*) from warmup;" > /dev/null 2>&1; then ok=1; break; fi
-  sleep 2
+for attempt in 1 2 3 4; do
+  sleep 5
+  for _ in $(seq 1 15); do
+    if timeout 60 "${RW[@]}" -c "create table if not exists warmup (v int); insert into warmup values (1); flush; select count(*) from warmup;" > /dev/null 2>&1; then ok=1; break; fi
+    sleep 2
+  done
+  [ "$ok" = 1 ] && break
+  echo "attempt $attempt: the node cannot run a statement, restarting it"
+  docker logs rw 2>&1 | grep -v DEBUG | grep -E 'ERROR|WARN' | tail -3 | cut -c1-400
+  docker restart rw > /dev/null
+  for _ in $(seq 1 90); do
+    "${RW[@]}" -c 'select 1' > /dev/null 2>&1 && break
+    sleep 2
+  done
 done
-[ "$ok" = 1 ] || { echo "the node cannot run a statement"; docker logs rw 2>&1 | grep -v DEBUG | tail -60 | cut -c1-600; exit 2; }
+[ "$ok" = 1 ] || { echo "the node cannot run a statement"; docker logs rw 2>&1 | grep -v DEBUG | tail -30 | cut -c1-600; exit 2; }
 NODE_PID=$(docker inspect -f '{{.State.Pid}}' rw)
 ts() { date -u +%H:%M:%S; }
 rss_mb() { sudo awk '/VmRSS/ {printf "%d", $2/1024}' "/proc/$NODE_PID/status" 2> /dev/null; }
