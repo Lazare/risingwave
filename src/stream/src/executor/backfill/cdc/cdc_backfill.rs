@@ -730,6 +730,13 @@ impl<S: StateStore> CdcBackfillExecutor<S> {
                                     // that follows a barrier releasing the fragment is always
                                     // delivered to it.
                                     let wakes_up = state_impl.commit_skips_epochs(barrier.epoch);
+                                    if wakes_up {
+                                        tracing::debug!(
+                                            %table_id,
+                                            epoch = ?barrier.epoch,
+                                            "cdc backfill woken up by a barrier that skips epochs"
+                                        );
+                                    }
 
                                     // increase the barrier count and check whether need to start a new snapshot
                                     barrier_count += 1;
