@@ -243,38 +243,63 @@ jobs:
           restore-keys: cargo-registry-amd64-
       - name: Check formatting
         run: cargo fmt --all -- --check
+      # Clippy also lints the workspace crates that these depend on, some of which have warnings
+      # of their own: only the warnings in the files of this change fail the job.
       - name: Clippy
         if: ${{ !cancelled() }}
         run: |
+          set -o pipefail
           cargo clippy --locked -p risingwave_stream -p risingwave_expr -p risingwave_expr_impl \
-            -p risingwave_common_estimate_size --all-targets -- -D warnings
+            -p risingwave_common_estimate_size --all-targets --message-format short 2>&1 \
+            | tee "$RUNNER_TEMP/clippy.log"
+          files='executor/aggregate/hash_agg|executor/aggregate/agg_group\.rs|aggregate/first_last_value\.rs|collections/hashmap\.rs|monitor/streaming_stats\.rs|expr/core/src/aggregate/mod\.rs'
+          if grep -E "^src/[^ ]*($files)[^ ]*: (warning|error)" "$RUNNER_TEMP/clippy.log"; then
+            echo "warnings in the files of the change"
+            exit 1
+          fi
+          echo "warnings elsewhere: $(grep -c -E ': warning' "$RUNNER_TEMP/clippy.log")"
 
   scenario:
     name: ${{ matrix.name }}
     needs: build
-    if: ${{ always() && !contains(github.event.head_commit.message, '[no-scenario]') }}
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-scenario]') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
           # Long epoch at the aggregation (see `W_ROWS` in the script): `lsv` aggregates with
-          # `internal_last_seen_value`, `max` with `max`. `base`: the commit this branch starts
-          # from, expected to be killed with `lsv`. Launched with the `standalone` command, on
-          # the emulator of Azure Blob Storage, memory limit of the container 4000 MiB.
+          # `internal_last_seen_value`, `max` with `max`, `mixed` with one
+          # `internal_last_seen_value` and eight `min` and `max` calls. `base`: the commit this
+          # branch starts from, expected to be killed with `internal_last_seen_value`. Launched
+          # with the `standalone` command, on the emulator of Azure Blob Storage, memory limit of
+          # the container 3000 MiB.
           - { name: ep-base-lsv, artifact: bin-base, expect: killed, env_line: 'JOBSET=v1' }
           - { name: ep-new-lsv, artifact: bin-new, expect: alive, env_line: 'JOBSET=v1' }
           - { name: ep-base-max, artifact: bin-base, expect: alive, env_line: 'JOBSET=v2' }
           - { name: ep-new-max, artifact: bin-new, expect: alive, env_line: 'JOBSET=v2' }
+          - { name: ep-base-mixed, artifact: bin-base, expect: killed, env_line: 'JOBSET=v3' }
+          - { name: ep-new-mixed, artifact: bin-new, expect: alive, env_line: 'JOBSET=v3' }
+          # The mixed aggregation behind a locality provider, created with snapshot backfill: its
+          # input arrives in the order of the group key. The job is not behind the blocked
+          # upstream: whether its epochs are long is what the run shows.
+          - { name: lp-base-mixed, artifact: bin-base, expect: any, env_line: 'JOBSET=v3 SNAPSHOT_BACKFILL=true LOCALITY=always' }
+          - { name: lp-new-mixed, artifact: bin-new, expect: any, env_line: 'JOBSET=v3 SNAPSHOT_BACKFILL=true LOCALITY=always' }
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
+      # The binaries of an earlier run are used when `ci/scripts/dirty_groups_bin_run.txt` names it.
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/dirty_groups_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: bin
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Prepare
         run: |
           apt_ok=0
@@ -293,12 +318,15 @@ jobs:
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
           docker pull "$IMAGE"
           nproc; free -h; df -h /
+      # The whole script is bounded: a statement of its setup that never returns must not hold
+      # the runner (its node log is then written by the exit trap of the script).
       - name: Run the scenario
         run: |
-          env LAUNCH=standalone COMPUTE_MEM_MB=3600 SIDE_MEM_MB=1200 MEM_LIMIT_MB=4000 STORE=azurite \
-            ROWS_A=1000 FANOUT=4 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=50 MAX_MINUTES=55 \
-            SNAPSHOT_BACKFILL=false W_ROWS=2400000 DUMP_EVERY_S=150 MAX_DUMPS=24 \
-            ${{ matrix.env_line }} bash ci/scripts/lru_stall.sh "$IMAGE" out
+          env LAUNCH=standalone COMPUTE_MEM_MB=2700 SIDE_MEM_MB=1200 MEM_LIMIT_MB=3000 STORE=azurite \
+            ROWS_A=1000 FANOUT=4 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=28 MAX_MINUTES=32 \
+            SNAPSHOT_BACKFILL=false W_ROWS=1200000 DUMP_EVERY_S=150 MAX_DUMPS=24 \
+            ${{ matrix.env_line }} timeout --signal=TERM --kill-after=120 75m \
+            bash ci/scripts/lru_stall.sh "$IMAGE" out
       - name: Resolve the heap profiles
         if: ${{ always() }}
         run: |
@@ -330,13 +358,16 @@ jobs:
         run: |
           sudo chmod -R a+rX out
           # Largest memory of the control group (MiB), largest dirty groups of the aggregation.
-          awk '$5 != "NA" && $5 + 0 > m {m = $5 + 0; t = $1} END {printf "max_cgroup_mb=%d at %s\n", m, t}' out/lag.log | tee out/peaks.txt
+          set +e
+          cat out/setup.log 2> /dev/null | tail -3
+          grep -h -o -E 'Stream(HashAgg|LocalityProvider) \{[^}]*\}' out/plan_v*.txt 2> /dev/null | cut -c1-400 | tee out/plan_lines.txt
+          awk '$5 != "NA" && $5 + 0 > m {m = $5 + 0; t = $1} $6 != "NA" && $6 + 0 > a {a = $6 + 0} END {printf "max_cgroup_mb=%d at %s max_anon_mb=%d\n", m, t, a}' out/lag.log | tee out/peaks.txt
           awk '/^stream_agg_dirty_groups_heap_size/ && $2 + 0 > m {m = $2 + 0} /^stream_agg_dirty_groups_count/ && $2 + 0 > c {c = $2 + 0}
                /^stream_agg_pinned_dirty_groups_count/ && $2 + 0 > p {p = $2 + 0}
                END {printf "max_dirty_groups_heap_mb_one_actor=%d max_dirty_groups_count_one_actor=%d max_pinned_groups_one_actor=%d\n", m / 1048576, c, p}' out/metrics.log | tee -a out/peaks.txt
           {
             echo "## ${{ matrix.name }}"; echo '```'
-            cat out/peaks.txt
+            cat out/plan_lines.txt out/peaks.txt
             grep -v 'burst statement' out/summary.txt 2> /dev/null
             column -t out/heap_categories.txt 2> /dev/null | cut -c1-240
             echo '```'
@@ -354,26 +385,33 @@ jobs:
           if grep -q 'oom_killed=true' out/exit_state_end.txt; then state=killed; else state=alive; fi
           grep -q 'running' out/exit_state_end.txt || state=killed
           echo "state=$state expected=${{ matrix.expect }}"
-          [ "$state" = "${{ matrix.expect }}" ]
+          [ "${{ matrix.expect }}" = any ] || [ "$state" = "${{ matrix.expect }}" ]
 
   throughput:
     name: throughput
     needs: build
-    if: ${{ always() && !contains(github.event.head_commit.message, '[no-scenario]') }}
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-throughput]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/dirty_groups_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: bin-base
           path: bin-base
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
         with:
           name: bin-new
           path: bin-new
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Prepare
         run: |
           apt_ok=0
@@ -448,7 +486,7 @@ jobs:
     # memory manager evicts every cache entry.
     name: differential ${{ matrix.name }}
     needs: build
-    if: ${{ always() && !contains(github.event.head_commit.message, '[no-differential]') }}
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-differential]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
@@ -466,10 +504,15 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 1
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/dirty_groups_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           name: bin-new
           path: bin
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Prepare
         run: |
           apt_ok=0

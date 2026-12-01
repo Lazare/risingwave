@@ -27,21 +27,22 @@ use futures::{FutureExt, StreamExt};
 use rand::rngs::SmallRng;
 use rand::{Rng, SeedableRng};
 use risingwave_common::array::{Op, StreamChunk};
-use risingwave_common::catalog::{Field, Schema, TableId};
+use risingwave_common::catalog::{ColumnDesc, ColumnId, Field, Schema, TableId};
 use risingwave_common::hash::SerializedKey;
 use risingwave_common::row::{OwnedRow, Row};
 use risingwave_common::types::{DataType, ScalarImpl};
 use risingwave_common::util::epoch::test_epoch;
-use risingwave_expr::aggregate::AggCall;
+use risingwave_common::util::sort_util::OrderType;
+use risingwave_expr::aggregate::{AggCall, AggType, PbAggKind};
 use risingwave_expr::expr::build_from_pretty;
 use risingwave_pb::stream_plan::PbAggNodeVersion;
 use risingwave_storage::memory::MemoryStateStore;
 
 use super::{HashAggExecutor, flush_before_barrier};
+use crate::common::table::state_table::StateTable;
+use crate::common::table::test_utils::gen_pbtable_with_value_indices;
 use crate::executor::aggregate::{AggExecutorArgs, AggStateStorage, HashAggExecutorExtraArgs};
-use crate::executor::test_utils::agg_executor::{
-    create_intermediate_state_table, generate_agg_schema,
-};
+use crate::executor::test_utils::agg_executor::{create_agg_state_storage, generate_agg_schema};
 use crate::executor::test_utils::{MessageSender, MockSource};
 use crate::executor::{ActorContext, BoxedMessageStream, Executor, ExecutorInfo, Message};
 
@@ -75,30 +76,80 @@ async fn new_hash_agg(
     emit_on_window_close: bool,
     watermark: Arc<AtomicU64>,
 ) -> (MessageSender, ExecutorInfo, TestExecutor) {
+    build_hash_agg(
+        2,
+        vec![],
+        agg_calls,
+        ROW_COUNT_INDEX,
+        max_dirty_groups_heap_size,
+        emit_on_window_close,
+        watermark,
+    )
+    .await
+}
+
+/// An aggregation grouped by the first of `input_columns` integer columns. A `max` call gets a
+/// materialized input state, as on an input that is not append-only (it needs a stream key); the
+/// other calls a value state.
+async fn build_hash_agg(
+    input_columns: usize,
+    stream_key: Vec<usize>,
+    agg_calls: Vec<AggCall>,
+    row_count_index: usize,
+    max_dirty_groups_heap_size: usize,
+    emit_on_window_close: bool,
+    watermark: Arc<AtomicU64>,
+) -> (MessageSender, ExecutorInfo, TestExecutor) {
+    let fields = vec![Field::unnamed(DataType::Int32); input_columns];
     let schema = Schema {
-        fields: vec![
-            Field::unnamed(DataType::Int32),
-            Field::unnamed(DataType::Int32),
-        ],
+        fields: fields.clone(),
     };
     let (tx, source) = MockSource::channel();
-    let input = source.into_executor(schema, vec![]);
+    let input = source.into_executor(schema, stream_key.clone());
     let group_key_indices = vec![0];
-    let intermediate_state_table = create_intermediate_state_table(
-        MemoryStateStore::new(),
+    let store = MemoryStateStore::new();
+    // Like the table that the frontend plans: the group key, then one column per call, and the
+    // columns of the calls as its value, which is what a group reads back.
+    let column_types = std::iter::once(DataType::Int32)
+        .chain(agg_calls.iter().map(|call| call.return_type.clone()));
+    let column_descs = column_types
+        .enumerate()
+        .map(|(i, data_type)| ColumnDesc::unnamed(ColumnId::new(i as i32), data_type))
+        .collect();
+    let table_catalog = gen_pbtable_with_value_indices(
         TableId::new(0),
-        &agg_calls,
-        &group_key_indices,
-        input.info.schema.fields.clone(),
-    )
-    .await;
+        column_descs,
+        vec![OrderType::ascending()],
+        vec![0],
+        0,
+        (1..=agg_calls.len()).collect(),
+    );
+    let intermediate_state_table =
+        StateTable::from_table_catalog_inconsistent_op(&table_catalog, store.clone(), None).await;
     let info = ExecutorInfo::for_test(
         generate_agg_schema(&input, &agg_calls, Some(&group_key_indices)),
         vec![],
         "HashAggExecutor".to_owned(),
         1,
     );
-    let storages = agg_calls.iter().map(|_| AggStateStorage::Value).collect();
+    let mut storages = vec![];
+    for (i, call) in agg_calls.iter().enumerate() {
+        storages.push(match call.agg_type {
+            AggType::Builtin(PbAggKind::Max) => {
+                create_agg_state_storage(
+                    store.clone(),
+                    TableId::new(1 + i as u32),
+                    call,
+                    &group_key_indices,
+                    &stream_key,
+                    fields.clone(),
+                    false,
+                )
+                .await
+            }
+            _ => AggStateStorage::Value,
+        });
+    }
     let executor = HashAggExecutor::new(AggExecutorArgs {
         version: PbAggNodeVersion::LATEST,
         input,
@@ -106,7 +157,7 @@ async fn new_hash_agg(
         info: info.clone(),
         extreme_cache_size: 1024,
         agg_calls,
-        row_count_index: ROW_COUNT_INDEX,
+        row_count_index,
         storages,
         intermediate_state_table,
         distinct_dedup_tables: Default::default(),
@@ -132,6 +183,11 @@ struct Run {
     epoch: u64,
     /// The rows emitted before the barrier of their epoch.
     rows_before_barrier: usize,
+    /// The output column of the row count.
+    count_col: usize,
+    /// An output column that must hold the same value as `internal_last_seen_value` in every
+    /// row emitted for a group that has rows: a `max` of the same input column.
+    same_value_col: Option<usize>,
 }
 
 impl Run {
@@ -153,6 +209,8 @@ impl Run {
             view: View::new(),
             epoch: 1,
             rows_before_barrier: 0,
+            count_col: 2,
+            same_value_col: None,
         }
     }
 
@@ -162,7 +220,16 @@ impl Run {
         for (op, row) in chunk.rows() {
             let key = row.datum_at(0).unwrap().into_int32();
             let value = row.datum_at(1).map(|value| value.into_int32());
-            let count = row.datum_at(2).unwrap().into_int64();
+            let count = row.datum_at(self.count_col).unwrap().into_int64();
+            if let Some(col) = self.same_value_col
+                && count > 0
+                && row.datum_at(col).map(|value| value.into_int32()) != value
+            {
+                return Err(format!(
+                    "group {key}: {:?} next to the value {value:?}",
+                    row.datum_at(col)
+                ));
+            }
             match op {
                 Op::Insert | Op::UpdateInsert => {
                     if self.view.insert(key, (value, count)).is_some() {
@@ -186,8 +253,6 @@ impl Run {
     /// Sends a chunk, lets the aggregation process it, and applies what it emits before the
     /// barrier. Returns the number of rows emitted.
     fn chunk(&mut self, changes: &[Change], evict: bool) -> Result<usize, String> {
-        let sequence = if evict { u64::MAX } else { 0 };
-        self.watermark.store(sequence, Ordering::Relaxed);
         let rows: Vec<_> = (changes.iter())
             .map(|(op, key, value)| {
                 let key = Some(ScalarImpl::Int32(*key));
@@ -195,8 +260,14 @@ impl Run {
             })
             .collect();
         let data_types = [DataType::Int32, DataType::Int32];
-        self.tx
-            .push_chunk(StreamChunk::from_rows(&rows, &data_types));
+        self.send(StreamChunk::from_rows(&rows, &data_types), evict)
+    }
+
+    /// Like [`Self::chunk`], with the chunk of any input.
+    fn send(&mut self, chunk: StreamChunk, evict: bool) -> Result<usize, String> {
+        let sequence = if evict { u64::MAX } else { 0 };
+        self.watermark.store(sequence, Ordering::Relaxed);
+        self.tx.push_chunk(chunk);
         let mut emitted = 0;
         while let Some(message) = self.stream.next().now_or_never() {
             match message.unwrap().unwrap() {
@@ -431,6 +502,102 @@ async fn test_last_seen_value_fallback_never_flushes_before_barrier() {
     run.barrier().await.unwrap();
     assert_eq!(run.view, view(&[(1, Some(5), 1)]));
     assert_eq!(run.rows_before_barrier, 0);
+}
+
+/// The rows `(group key, value, row id)` of the mixed aggregation below, as a chunk.
+fn id_chunk(rows: &[(Op, i32, i32, i32)]) -> StreamChunk {
+    let rows: Vec<_> = (rows.iter())
+        .map(|(op, key, value, id)| {
+            let row = [*key, *value, *id].map(|datum| Some(ScalarImpl::Int32(datum)));
+            (*op, OwnedRow::new(row.to_vec()))
+        })
+        .collect();
+    StreamChunk::from_rows(&rows, &[DataType::Int32, DataType::Int32, DataType::Int32])
+}
+
+/// `internal_last_seen_value` next to a `max` with a materialized input state, on new groups that
+/// arrive in the order of the group key (the output of a locality provider during a backfill),
+/// then on updates of every group. Returns the number of rows emitted before a barrier.
+async fn replay_mixed_calls(threshold: usize, evict: bool) -> Result<usize, String> {
+    const GROUPS: i32 = 60;
+    let watermark = Arc::new(AtomicU64::new(0));
+    let calls = vec![
+        AggCall::from_pretty(LAST_SEEN),
+        AggCall::from_pretty("(max:int4 $1:int4)"),
+        AggCall::from_pretty(ROW_COUNT),
+    ];
+    let (tx, info, executor) =
+        build_hash_agg(3, vec![2], calls, 2, threshold, false, watermark.clone()).await;
+    assert_eq!(executor.flush_before_barrier_for_test(), (threshold, true));
+    let mut run = Run::start(tx, info, executor, watermark).await;
+    run.count_col = 3;
+    run.same_value_col = Some(2);
+    let old = |key: i32| key % 5;
+    let new = |key: i32| key % 5 + 10;
+    let expected = |value: &dyn Fn(i32) -> i32, keys: &mut dyn Iterator<Item = i32>| -> View {
+        keys.map(|key| (key, (Some(value(key)), 2))).collect()
+    };
+
+    // The backfill: two rows per group, in the order of the group key, in chunks of three rows.
+    let mut rows = vec![];
+    for key in 0..GROUPS {
+        rows.push((Op::Insert, key, old(key), 2 * key));
+        rows.push((Op::Insert, key, old(key), 2 * key + 1));
+    }
+    for chunk in rows.chunks(3) {
+        run.send(id_chunk(chunk), evict)?;
+    }
+    run.barrier().await?;
+    if run.view != expected(&old, &mut (0..GROUPS)) {
+        return Err(format!("after the backfill: {:?}", run.view));
+    }
+
+    // Every group gets another value: the old rows first for the even groups, the new rows
+    // first for the odd ones, whose rows then hold two values for a while.
+    let mut rows = vec![];
+    for key in 0..GROUPS {
+        let deletes = [0, 1].map(|i| (Op::Delete, key, old(key), 2 * key + i));
+        let inserts = [0, 1].map(|i| (Op::Insert, key, new(key), 1000 + 2 * key + i));
+        if key % 2 == 0 {
+            rows.extend(deletes);
+            rows.extend(inserts);
+        } else {
+            rows.extend(inserts);
+            rows.extend(deletes);
+        }
+    }
+    for chunk in rows.chunks(3) {
+        run.send(id_chunk(chunk), evict)?;
+    }
+    run.barrier().await?;
+    if run.view != expected(&new, &mut (0..GROUPS)) {
+        return Err(format!("after the updates: {:?}", run.view));
+    }
+
+    // The even groups go.
+    let mut rows = vec![];
+    for key in (0..GROUPS).step_by(2) {
+        rows.push((Op::Delete, key, new(key), 1000 + 2 * key));
+        rows.push((Op::Delete, key, new(key), 1000 + 2 * key + 1));
+    }
+    for chunk in rows.chunks(3) {
+        run.send(id_chunk(chunk), evict)?;
+    }
+    run.barrier().await?;
+    if run.view != expected(&new, &mut (1..GROUPS).step_by(2)) {
+        return Err(format!("after the deletions: {:?}", run.view));
+    }
+    Ok(run.rows_before_barrier)
+}
+
+/// The groups of an aggregation that mixes `internal_last_seen_value` with materialized input
+/// states are flushed before the barrier like the others, when their rows hold one value.
+#[tokio::test]
+async fn test_last_seen_value_with_materialized_input_calls() {
+    assert_eq!(replay_mixed_calls(NEVER_BEFORE_BARRIER, false).await, Ok(0));
+    let rows_before_barrier = replay_mixed_calls(AFTER_EVERY_CHUNK, true).await.unwrap();
+    // Most of the groups of the backfill are flushed before its barrier.
+    assert!(rows_before_barrier > 30, "{rows_before_barrier}");
 }
 
 /// One epoch of a random input: its chunks, each with whether the cache is evicted while the

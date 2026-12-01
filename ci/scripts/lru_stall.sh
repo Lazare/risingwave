@@ -284,9 +284,10 @@ if [ "$W_ROWS" -gt 0 ]; then
   for lo in $(seq 1 $SLICE "$W_ROWS"); do
     hi=$((lo + SLICE - 1)); [ $hi -gt "$W_ROWS" ] && hi=$W_ROWS
     "${RW[@]}" -c "insert into w select g, g % 1000, 1, repeat(md5(g::varchar), 8), repeat(md5((g + 1)::varchar), 8), repeat(md5((g + 2)::varchar), 8) from generate_series($lo, $hi) g;" || exit 2
+    echo "$(date -u +%H:%M:%S) w rows up to $hi" >> "$OUT/setup.log"
   done
   "${RW[@]}" -c "flush; set streaming_parallelism = 2; set streaming_use_snapshot_backfill = false; create materialized view blocker as select grp, count(*) as c, sum(g) as s from (select grp, generate_series(1, amp) as g from w) x group by grp; flush;" || exit 2
-  echo "$(ts) wide table loaded rss_mb=$(rss_mb)"
+  echo "$(ts) wide table loaded rss_mb=$(rss_mb)" | tee -a "$OUT/setup.log"
 fi
 BY_DOWN="select id, max(payload) as mp, count(*) as c from (select id + 1000000 as id, payload from idle union all select id, payload from ma) u group by id"
 BY_INDEP="select id, max(payload) as mp, count(*) as c from (select id + 1000000 as id, payload from idle union all select id, payload from idle2) u group by id"
@@ -415,10 +416,17 @@ select mb.a_id, mb.st, ma.amount from mb join ma on ma.id = mb.a_id where mb.dec
 
 SQL[v1]="create materialized view v1 as
 select id, grp, p1, p2, p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id, grp, p1, p2, p3"
+# `v3`: the same aggregation with `internal_last_seen_value` for one column and eight `min` and
+# `max` calls, which keep their input in state tables (the input is not append-only).
+SQL[v3]="create materialized view v3 as
+select id, grp, max(p1) as a1, max(p2) as a2, max(p3) as a3, max(amp) as a4, min(p1) as i1, min(p2) as i2, min(p3) as i3, min(amp) as i4, count(*) as c from (select w.id, w.grp, w.amp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id, grp"
 SQL[v2]="create materialized view v2 as
 select id, max(grp) as grp, max(p1) as p1, max(p2) as p2, max(p3) as p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id"
 
 SESSION="set streaming_parallelism = 2; set streaming_use_snapshot_backfill = $SNAPSHOT_BACKFILL;"
+# LOCALITY=always: a locality provider in front of the aggregations of the jobs, whose backfill
+# then delivers the rows in the order of the group key.
+[ "${LOCALITY:-}" = always ] && SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = 'always';"
 for j in $JOBSET; do
   "${RW[@]}" -c "$SESSION explain ${SQL[$j]};" > "$OUT/plan_$j.txt" 2>&1 || true
 done
@@ -486,7 +494,7 @@ while [ $SECONDS -lt $END ]; do
   fi
   sleep 5
 done
-"${RW[@]}" -c "select id, name from rw_catalog.rw_relations union all select id, name from rw_catalog.rw_internal_tables order by 1;" > "$OUT/tables_end.txt" 2>&1 || true
+timeout 60 "${RW[@]}" -c "select id, name from rw_catalog.rw_relations union all select id, name from rw_catalog.rw_internal_tables order by 1;" > "$OUT/tables_end.txt" 2>&1 || true
 echo "$(ts) wait end (jobs still running: $alive)" | tee -a "$OUT/timeline.log"
 # Throughput with ordinary barriers (POST_UPDATE_ROWS > 0, long epoch tables): once the jobs are
 # created, the columns of `w` that the aggregation carries are updated, in statements of
@@ -520,7 +528,7 @@ fi
 echo "$(ts) node state at the end: $(node_state) cgroup=$(cg_mem)" | tee -a "$OUT/timeline.log"
 echo "node state at the end: $(node_state)" > "$OUT/exit_state_end.txt"
 sudo dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process' | tail -5 > "$OUT/dmesg_oom.txt" || true
-"${RW[@]}" -c "select name, total_key_count, (total_key_size + total_value_size) / 1048576 as mb from rw_catalog.rw_table_stats s join rw_catalog.rw_relations r on r.id = s.id order by 3 desc limit 40;" > "$OUT/table_stats.txt" 2>&1 || true
+timeout 60 "${RW[@]}" -c "select name, total_key_count, (total_key_size + total_value_size) / 1048576 as mb from rw_catalog.rw_table_stats s join rw_catalog.rw_relations r on r.id = s.id order by 3 desc limit 40;" > "$OUT/table_stats.txt" 2>&1 || true
 
 docker logs rw > "$OUT/node.log" 2>&1 || true
 # --- summary -------------------------------------------------------------------------------------
