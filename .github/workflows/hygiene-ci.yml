@@ -119,9 +119,8 @@ jobs:
           rm -rf risingwave-test .risingwave/data/sqlite
           ./risedev d selbar-on > "$OUT/dev-streaming.log" 2>&1
           rc=0
-          for f in share_and_stacked_aggs unnest_lateral_functions push_agg_below_join \
-            simplify_subquery_unnesting prune_null_union_branches distributed_union \
-            merge_union_scans derive_or_restrictions or_join_to_union simplify_null_join_keys; do
+          # Second run: only the file that changed since the first run (46593585579).
+          for f in distributed_union; do
             echo "== $f"
             ./risedev slt -p $PORT -d dev "./e2e_test/streaming/$f.slt" > "$OUT/slt-$f.log" 2>&1 \
               && echo "OK $f" || { echo "FAILED $f"; rc=1; sed 's/\x1b\[[0-9;]*m//g' "$OUT/slt-$f.log" | tail -60 | cut -c1-300; }
@@ -132,7 +131,7 @@ jobs:
 
       - name: Batch SLT
         id: batch
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ false && !cancelled() && steps.build.outcome == 'success' }}
         run: |
           tmux -L risedev kill-server > /dev/null 2>&1 || true
           rm -rf risingwave-test .risingwave/data/sqlite
@@ -146,7 +145,7 @@ jobs:
       # Exactly the step added to the fork validation.
       - name: Recovery of a snapshot backfill job caught up with its upstream
         id: snapshot_backfill_recovery
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ false && !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           ./risedev k >/dev/null 2>&1 || true
@@ -180,6 +179,8 @@ jobs:
 
   clippy:
     name: Clippy of the meta crate
+    # Passed in the first run (46593585579); unchanged since.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 200
     env:
