@@ -5,6 +5,7 @@ use sea_orm_migration::prelude::Table as MigrationTable;
 
 use super::*;
 use crate::m20261103_000000_function_purity_options::Migration;
+use crate::utils::ColumnDefExt;
 
 /// The upstream options of a function declared with the given volatility of the old format.
 fn set_volatility(udf: &mut PbUserDefinedFunction, volatility: i32) {
@@ -99,8 +100,16 @@ fn test_schema() {
         assert_eq!(field.r#type(), Type::Bool);
     }
 
-    // The message types that can contain the call of a user-defined function.
+    // Every message type that a field refers to is described: the walk never meets a type that
+    // it does not know.
     let fields = &WIRE_SCHEMA.message_fields;
+    for (name, message_fields) in fields {
+        for child in message_fields.values() {
+            assert!(fields.contains_key(child), "{child} in {name}");
+        }
+    }
+
+    // The message types that can contain the call of a user-defined function.
     let mut reaching = HashSet::from([UDF_MESSAGE]);
     loop {
         let before = reaching.len();
@@ -323,7 +332,7 @@ async fn create_tables(manager: &SchemaManager<'_>) {
             .table(Alias::new(table))
             .col(ColumnDef::new(Alias::new(id)).integer().primary_key());
         for column in columns {
-            create.col(ColumnDef::new(Alias::new(*column)).blob());
+            create.col(ColumnDef::new(Alias::new(*column)).rw_binary(manager));
         }
         manager.create_table(create).await.unwrap();
     }
