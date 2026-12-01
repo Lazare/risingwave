@@ -93,7 +93,7 @@ jobs:
   scenario:
     name: ${{ matrix.name }}
     needs: build
-    if: ${{ always() }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[image-only]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -216,10 +216,10 @@ jobs:
       matrix:
         include:
           # The published release image (before the delayed runtime edges), limits scaled.
-          - { name: ep-rc10-azurite-lsv, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=3000000 W_AMP=200000 STORE=azurite JOBSET=v1' }
-          - { name: ep-rc10-azurite-max, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=3000000 W_AMP=200000 STORE=azurite JOBSET=v2' }
-          # - { name: sa-rc10-azurite-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false STORE=azurite' }
-          # - { name: sa-rc10-azurite-sb, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=true STORE=azurite' }
+          # - { name: ep-rc10-azurite-lsv, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=3000000 W_AMP=200000 STORE=azurite JOBSET=v1' }
+          # - { name: ep-rc10-azurite-max, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=1000 BURST_ROWS=1000 BY_ROWS=0 BURST_DELAY=5 BURST_MIN=12 MAX_MINUTES=25 SNAPSHOT_BACKFILL=false W_ROWS=3000000 W_AMP=200000 STORE=azurite JOBSET=v2' }
+          - { name: sa-rc10-azurite-bp, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=false STORE=azurite' }
+          - { name: sa-rc10-azurite-sb, artifact: '', env_line: 'LAUNCH=standalone COMPUTE_MEM_MB=5400 SIDE_MEM_MB=1200 MEM_LIMIT_MB=6000 ROWS_A=200000 FANOUT=8 BURST_ROWS=200000 BY_ROWS=300000 SNAPSHOT_BACKFILL=true STORE=azurite' }
     steps:
       - uses: actions/checkout@v5
         with:

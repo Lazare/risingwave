@@ -142,7 +142,12 @@ if [ "$STORE" = azurite ]; then
   AZ_KEY=$(head -c 32 /dev/urandom | base64)
   AZ_ENDPOINT="http://127.0.0.1:10000/$AZ_ACCOUNT"
   docker rm -f objstore > /dev/null 2>&1 || true
+  # Its data on the large disk of the runner.
+  sudo rm -rf /mnt/lru-stall-azurite
+  sudo mkdir -p /mnt/lru-stall-azurite
+  sudo chmod 777 /mnt/lru-stall-azurite
   docker run -d --name objstore --network host -e "AZURITE_ACCOUNTS=$AZ_ACCOUNT:$AZ_KEY" \
+    -v /mnt/lru-stall-azurite:/data \
     mcr.microsoft.com/azure-storage/azurite \
     azurite-blob --blobHost 127.0.0.1 --blobPort 10000 --skipApiVersionCheck --loose -l /data \
     > /dev/null || exit 2
