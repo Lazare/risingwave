@@ -123,6 +123,7 @@ clean_lists() {
 
 try_mirror() {
   local mirror=$1 out
+  shift
   cat > "$work/sources.list.d/ubuntu.sources" <<EOF
 Types: deb
 URIs: $mirror
