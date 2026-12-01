@@ -89,7 +89,7 @@
 - name: (fork) a having clause on now() and a group key expression is pushed below the aggregation
   sql: |
     create table t(ts timestamptz, v int);
-    select date_trunc('day', ts) as d, sum(v) as s
+    select date_trunc('day', ts) as d, count(*) as n
     from t
     group by date_trunc('day', ts)
     having date_trunc('day', ts) > now() - interval '7 days';
