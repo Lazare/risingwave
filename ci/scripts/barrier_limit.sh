@@ -48,6 +48,14 @@ chmod -R 777 "$OUT"
   echo "[meta.developer]"
   echo "enable_selective_barrier = $([ "$SELECTIVE" = on ] && echo true || echo false)"
   echo
+  # System parameters set at the first start rather than with ALTER SYSTEM: a value-changing
+  # ALTER SYSTEM right after the start can deadlock the meta node on a SQLite meta store (fixed
+  # on fork/fix-system-params-lock-deadlock, not in this tree).
+  echo "[system]"
+  echo "barrier_interval_ms = $BARRIER_MS"
+  echo "checkpoint_frequency = $CKPT_FREQ"
+  echo "max_concurrent_creating_streaming_jobs = 12"
+  echo
   echo "[server.heap_profiling]"
   echo 'dir = "/out/heap"'
   if [ -n "$LIMIT" ]; then
@@ -175,10 +183,8 @@ node_state() { docker inspect -f '{{.State.Status}} oom_killed={{.State.OOMKille
 mark() { echo "$(ts) $(now) $*" | tee -a "$OUT/timeline.log"; }
 
 "${RW[@]}" -c "select version();" | tee "$OUT/version.txt"
+"${RW[@]}" -c "show parameters;" > "$OUT/parameters.txt" 2>&1 || true
 "${RW[@]}" <<EOF || exit 2
-alter system set barrier_interval_ms = $BARRIER_MS;
-alter system set checkpoint_frequency = $CKPT_FREQ;
-alter system set max_concurrent_creating_streaming_jobs = 12;
 create table a (id int primary key, grp int, kind varchar, amount bigint, payload varchar);
 create table b (a_id int primary key, st varchar, r1 varchar, decided_at timestamptz, note varchar);
 create table d (grp int, k int, label varchar, primary key (grp, k));

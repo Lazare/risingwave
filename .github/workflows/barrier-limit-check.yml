@@ -85,21 +85,17 @@ jobs:
     needs: build
     if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         include:
-          # `st-*`: healthy phase then a stall of 20 min, barriers every 500 ms, a checkpoint
-          # every 4 barriers, selective barriers on. `h2s-*`: healthy phase only, barriers every
-          # 2 s, a checkpoint at each barrier.
-          - { name: st-10000, env_line: 'LIMIT=' }
-          - { name: st-1000, env_line: 'LIMIT=1000' }
-          - { name: st-200, env_line: 'LIMIT=200' }
-          - { name: st-50, env_line: 'LIMIT=50' }
-          - { name: st-10000-nosel, env_line: 'LIMIT= SELECTIVE=off' }
-          - { name: h2s-10000, env_line: 'LIMIT= BARRIER_MS=2000 CKPT_FREQ=1 STALL_S=0' }
-          - { name: h2s-50, env_line: 'LIMIT=50 BARRIER_MS=2000 CKPT_FREQ=1 STALL_S=0' }
+          # `rep-*`: the healthy phase only, barriers every 500 ms, repeated on one runner for
+          # the default limit, 50 and 200, interleaved. `wide`: stall with the default limit and
+          # about three times more actors.
+          - { name: rep-a, env_line: '', rep: 'default 50 200 default 50 200' }
+          - { name: rep-b, env_line: '', rep: '200 default 50 200 default 50' }
+          - { name: wide-10000, env_line: 'LIMIT= STALL_MVS=900', rep: '' }
     steps:
       - uses: actions/checkout@v5
         with:
@@ -134,6 +130,11 @@ jobs:
           nproc; free -h; df -h /
       - name: Run the scenario
         run: |
+          if [ -n "${{ matrix.rep }}" ]; then
+            bash ci/scripts/barrier_limit_rep.sh "$IMAGE" out ${{ matrix.rep }}
+            for d in out/*/; do echo "== $d"; cat "$d/summary.txt" 2> /dev/null | head -30; done
+            exit 0
+          fi
           env ${{ matrix.env_line }} bash ci/scripts/barrier_limit.sh "$IMAGE" out
           grep -m 1 -A 3 'barrier not collected' out/node.log | cut -c1-800 || true
       - name: Resolve the heap profiles
