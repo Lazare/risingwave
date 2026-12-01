@@ -108,12 +108,8 @@ pub struct MetaOpts {
     pub parallelism_control_trigger_first_delay_sec: u64,
     /// The maximum number of pending barriers in each partial graph.
     pub in_flight_barrier_nums: usize,
-    /// The maximum number of lagged barriers when finishing snapshot backfill: barriers that the
-    /// job has not collected yet.
+    /// The maximum number of lagged barriers when finishing snapshot backfill.
     pub snapshot_backfill_finish_max_lagged_barriers: usize,
-    /// How long the lag of a snapshot backfill job must have stopped decreasing before it is
-    /// finished with lagged barriers. 0 disables the wait.
-    pub snapshot_backfill_finish_wait_converging_secs: u64,
     /// Warn when the lag of a snapshot backfill job has not decreased for this long. 0 disables.
     pub snapshot_backfill_lag_warn_threshold_secs: u64,
     /// The longest interval between two such warnings about the same job.
@@ -349,7 +345,6 @@ impl MetaOpts {
             in_flight_barrier_nums: 40,
             snapshot_backfill_finish_max_lagged_barriers: 100,
             snapshot_backfill_barrier_amplification_factor: 1,
-            snapshot_backfill_finish_wait_converging_secs: 10,
             snapshot_backfill_lag_warn_threshold_secs: 300,
             snapshot_backfill_lag_warn_max_interval_secs: 1800,
             max_idle_ms: 0,

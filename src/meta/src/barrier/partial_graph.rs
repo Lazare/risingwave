@@ -119,8 +119,7 @@ impl PartialGraphRunningState {
 
     /// The number of injected barriers that some actor of the graph has not collected yet: the
     /// work the graph still has to do. Unlike [`Self::pending_barrier_num`], it does not count the
-    /// barriers that are collected but not committed yet, e.g. because they wait for the commit of
-    /// another graph.
+    /// barriers that are collected but not committed yet.
     fn uncollected_barrier_num(&self) -> usize {
         self.barrier_item_collector.inflight_barrier_num()
     }
@@ -161,7 +160,7 @@ impl PartialGraphRunningState {
                 self.barrier_item_collector.inflight_barrier_num(),
                 self.barrier_item_collector.collected_barrier_num(),
             );
-            Some(temp_ref.collected_barrier(epoch, self.uncollected_barrier_num()))
+            Some(temp_ref.collected_barrier(epoch, self.pending_barrier_num()))
         } else {
             None
         }
@@ -252,12 +251,12 @@ impl CollectedBarrierTempRef {
     fn collected_barrier(
         &self,
         epoch: EpochPair,
-        uncollected_barrier_num: usize,
+        pending_barrier_num: usize,
     ) -> CollectedBarrier<'_> {
         CollectedBarrier {
             epoch,
             resps: self.resps,
-            uncollected_barrier_num,
+            pending_barrier_num,
         }
     }
 
@@ -270,7 +269,7 @@ impl CollectedBarrierTempRef {
             PartialGraphManagerEvent::PartialGraph(partial_graph_id, event) => {
                 let event = match event {
                     PartialGraphEvent::BarrierCollected(collected) => {
-                        let uncollected_barrier_num = collected.uncollected_barrier_num;
+                        let pending_barrier_num = collected.pending_barrier_num;
                         let state = manager.running_graph(partial_graph_id);
                         let (epoch, resps, _) = state
                             .barrier_item_collector
@@ -280,7 +279,7 @@ impl CollectedBarrierTempRef {
                         PartialGraphEvent::BarrierCollected(CollectedBarrier {
                             epoch,
                             resps,
-                            uncollected_barrier_num,
+                            pending_barrier_num,
                         })
                     }
                     PartialGraphEvent::Reset(resps) => PartialGraphEvent::Reset(resps),
@@ -303,8 +302,7 @@ impl CollectedBarrierTempRef {
 pub(super) struct CollectedBarrier<'a> {
     pub epoch: EpochPair,
     pub resps: &'a HashMap<WorkerId, BarrierCompleteResponse>,
-    /// The number of barriers of the graph that are still uncollected once this one is collected.
-    pub uncollected_barrier_num: usize,
+    pub pending_barrier_num: usize,
 }
 
 pub(super) enum PartialGraphEvent<'a> {

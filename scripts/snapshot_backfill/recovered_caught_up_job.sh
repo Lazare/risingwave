@@ -11,12 +11,12 @@
 # the database once it replays its change log, so the job and the database can only have the same
 # committed epoch when a periodic checkpoint of the database falls during the snapshot and the job
 # is not handed off right after replaying it. Two knobs make this happen:
-# - a backfill rate limit makes the snapshot last longer than a checkpoint interval (20 s: 10 s
-#   barriers, checkpoint_frequency = 2);
-# - long barriers: once the job has collected all the barriers of its change log (at most
-#   `snapshot_backfill_finish_max_lagged_barriers = 0` uncollected barriers), it forces the next
-#   barrier to be a checkpoint, which hands it off. Until that barrier, up to 10 s later, the job
-#   stays caught up in the log store phase with the committed epoch of the database.
+# - a backfill rate limit makes the snapshot last longer than a checkpoint interval (20 s: 1 s
+#   barriers, checkpoint_frequency = 20);
+# - `snapshot_backfill_finish_max_lagged_barriers = 0`: normally the job forces a checkpoint that
+#   hands it off as soon as it collects a barrier with at most that many pending barriers; a
+#   collected barrier counts itself, so with 0 the job is only handed off by the next periodic
+#   checkpoint and stays caught up in the log store phase until then.
 # The node is killed with kill -9 as soon as the progress shows the log store phase and every state
 # table, the job's included, has the same committed epoch (`rw_hummock_snapshot`), which is the
 # condition the meta node checks at recovery, then restarted. If the snapshot ends right before a
@@ -66,8 +66,8 @@ created() {
 
 start_node node1 || exit 1
 "${PSQL[@]}" <<EOF || exit 1
-alter system set barrier_interval_ms = 10000;
-alter system set checkpoint_frequency = 2;
+alter system set barrier_interval_ms = 1000;
+alter system set checkpoint_frequency = 20;
 create table t1 (id int primary key, k int, v int);
 insert into t1 select g, g % 100, g % 7 from generate_series(1, $ROWS) g;
 flush;
@@ -82,7 +82,7 @@ for ATTEMPT in 1 2 3; do
   "${PSQL[@]}" -c "$SET create materialized view mv1 as $MV1;" >> "$OUT/ddl.log" 2>&1 \
     || { log "create failed"; exit 1; }
   # Wait until the job is caught up in the log store phase. No statement that injects a barrier
-  # (FLUSH, DDL) may run meanwhile, otherwise it may hand the job off earlier.
+  # (FLUSH, DDL) may run meanwhile, otherwise it forces a checkpoint that hands the job off.
   END_WAIT=$(( $(date +%s) + 600 ))
   while [ "$(date +%s)" -lt "$END_WAIT" ]; do
     P=$(progress)
