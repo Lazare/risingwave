@@ -111,6 +111,8 @@ pub struct StreamingMetrics {
     agg_chunk_total_lookup_count: LabelGuardedIntCounterVec,
     agg_dirty_groups_count: LabelGuardedIntGaugeVec,
     agg_dirty_groups_heap_size: LabelGuardedIntGaugeVec,
+    agg_pinned_dirty_groups_count: LabelGuardedIntGaugeVec,
+    agg_pinned_dirty_groups_heap_size: LabelGuardedIntGaugeVec,
     agg_distinct_cache_miss_count: LabelGuardedIntCounterVec,
     agg_distinct_total_cache_count: LabelGuardedIntCounterVec,
     agg_distinct_cached_entry_count: LabelGuardedIntGaugeVec,
@@ -658,6 +660,22 @@ impl StreamingMetrics {
         let agg_dirty_groups_heap_size = register_guarded_int_gauge_vec_with_registry!(
             "stream_agg_dirty_groups_heap_size",
             "Total dirty group heap size in aggregation executor",
+            &["table_id", "actor_id", "fragment_id"],
+            registry
+        )
+        .unwrap();
+
+        let agg_pinned_dirty_groups_count = register_guarded_int_gauge_vec_with_registry!(
+            "stream_agg_pinned_dirty_groups_count",
+            "Dirty groups that the last flush before the barrier had to leave in memory in aggregation executor",
+            &["table_id", "actor_id", "fragment_id"],
+            registry
+        )
+        .unwrap();
+
+        let agg_pinned_dirty_groups_heap_size = register_guarded_int_gauge_vec_with_registry!(
+            "stream_agg_pinned_dirty_groups_heap_size",
+            "Heap size of the dirty groups that the last flush before the barrier had to leave in memory in aggregation executor",
             &["table_id", "actor_id", "fragment_id"],
             registry
         )
@@ -1368,6 +1386,8 @@ impl StreamingMetrics {
             agg_chunk_total_lookup_count,
             agg_dirty_groups_count,
             agg_dirty_groups_heap_size,
+            agg_pinned_dirty_groups_count,
+            agg_pinned_dirty_groups_heap_size,
             agg_distinct_cache_miss_count,
             agg_distinct_total_cache_count,
             agg_distinct_cached_entry_count,
@@ -1645,6 +1665,12 @@ impl StreamingMetrics {
             agg_dirty_groups_heap_size: self
                 .agg_dirty_groups_heap_size
                 .with_guarded_label_values(label_list),
+            agg_pinned_dirty_groups_count: self
+                .agg_pinned_dirty_groups_count
+                .with_guarded_label_values(label_list),
+            agg_pinned_dirty_groups_heap_size: self
+                .agg_pinned_dirty_groups_heap_size
+                .with_guarded_label_values(label_list),
             agg_state_cache_lookup_count: self
                 .agg_state_cache_lookup_count
                 .with_guarded_label_values(label_list),
@@ -1900,6 +1926,8 @@ pub struct HashAggMetrics {
     pub agg_chunk_total_lookup_count: LabelGuardedIntCounter,
     pub agg_dirty_groups_count: LabelGuardedIntGauge,
     pub agg_dirty_groups_heap_size: LabelGuardedIntGauge,
+    pub agg_pinned_dirty_groups_count: LabelGuardedIntGauge,
+    pub agg_pinned_dirty_groups_heap_size: LabelGuardedIntGauge,
     pub agg_state_cache_lookup_count: LabelGuardedIntCounter,
     pub agg_state_cache_miss_count: LabelGuardedIntCounter,
 }

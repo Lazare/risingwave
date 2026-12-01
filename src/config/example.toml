@@ -247,6 +247,7 @@ memory_controller_eviction_factor_stable = 1.0
 memory_controller_update_interval_ms = 100
 memory_controller_sequence_tls_step = 128
 memory_controller_sequence_tls_lag = 32
+memory_manager_exhausted_warn_threshold_secs = 60
 enable_arrangement_backfill = true
 enable_snapshot_backfill = true
 high_join_amplification_threshold = 2048

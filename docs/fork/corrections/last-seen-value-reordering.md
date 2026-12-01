@@ -98,10 +98,140 @@ differed from the batch query after 24 of the 50 steps (12432 differing rows; Gi
 Fix: a hash aggregation that has an `internal_last_seen_value` call keeps its dirty groups until
 the barrier (`max_dirty_groups_heap_size = usize::MAX` in `HashAggExecutor::new`). Cost: the
 dirty groups of such an aggregation are no longer bounded within an epoch (the behavior before the
-upstream threshold existed); they are bounded by the number of groups changed in one epoch.
+upstream threshold existed); they are bounded by the number of groups changed in one epoch. That
+cost turned out to be a node killed in a long epoch: see the third change below, which replaces
+this rule by a weaker one.
 Commit "fix(stream): keep the dirty groups of internal_last_seen_value until the barrier" on
 branch `proto/plan-reduction-lastseen-evictfix`: `lastseen-evict` passes (GitHub run
 46199093580).
+
+## Third change: the dirty groups are bounded again
+
+The second fix removed the bound on the dirty groups of these aggregations within an epoch. In a
+long epoch (the input keeps arriving and no barrier does, for instance the backfill of a new job
+behind an upstream that is blocked) the dirty groups, which the memory manager cannot evict, grew
+until the node was killed: first seen on the image `rc10` (GitHub run 46605433874), then with
+the commit before this change in a container limited to 3000 MiB, killed after 25 minutes with
+788 000 dirty groups and 1376 MiB of aggregation state in its last heap profile (job
+`ep-base-lsv`, run 46689144370).
+
+What the first fix needs is weaker than "nothing is written before the barrier". Call a group
+uniform when its rows all hold one value of the column, or it has no row. The state in memory
+(`base`, net counts) is right at a barrier as long as `base` is the value of a past uniform moment
+and the net counts hold every change since. The encoded state is the result alone, and decoding
+it gives that result as `base` with no net count: this keeps the property exactly when the group
+is uniform at the moment of the encoding. So a group may be written, evicted and read back in the
+middle of an epoch if, and only if, it is uniform when it is written. The second fix guaranteed
+it by writing nothing before the barrier.
+
+Uniformity is decided from the state and the row count of the group, without any assumption on
+the order of the changes: with `n` rows at the base moment, the rows now are `n` times `base` plus
+the net counts, and `n` is the row count minus the sum of the net counts. The group is uniform
+when the net counts only concern `base`, or `base` and one other value whose net count is the row
+count (`LastSeenState::is_uniform`, exposed as `AggregateFunction::encodes_state_exactly`, which
+is `true` for every other function).
+
+Change: the threshold `hash_agg_max_dirty_groups_heap_size` applies to these aggregations again.
+A flush before the barrier leaves dirty, in memory, with nothing written or emitted, the groups
+that are not uniform; the others are flushed as in any other aggregation, and may be evicted.
+The groups left dirty are flushed by a later flush once they are uniform, or at the barrier.
+After a flush that left groups dirty, the next one waits until the dirty groups have at least
+doubled. On the sequence of the symptom (`+(1, 5)`, `+(1, 2)`, `-(1, 2)`, `-(1, 2)` on a group
+holding 2) the group stays dirty through the first three changes and can be written, with 5,
+after the fourth.
+
+Nothing new is stored: the format of the intermediate state table, the plans and the recovery
+are unchanged (what a checkpoint commits for a group is the value of a barrier flush, or of a
+uniform moment with no later change in the epoch), and the aggregations of existing streaming
+jobs get the bound on upgrade. Selective barriers change nothing to it: a fragment that receives
+data in an epoch receives the barrier that closes it. Commits "feat(expr): tell when the state
+of internal_last_seen_value is encoded exactly" and "fix(stream): bound the dirty groups of
+internal_last_seen_value before the barrier" on branch `work/last-seen-value-dirty-groups-bound`.
+
+### Where the old behaviour remains
+
+- **Groups that stay non-uniform within one long epoch remain in memory until the barrier.**
+  What bounds them: when the changes of one update reach the aggregation through the actors of
+  one upstream fragment, the groups in flight are those whose changes sit in the exchange
+  buffers of these actors (`exchange_initial_permits`, 2048 rows per channel). What does not:
+  a plan in which many groups receive one half of their changes long before the other half in
+  the same epoch, for instance through two branches one of which only emits at its own flush;
+  and a column that is not identical in every row of a group at the barriers either (two
+  representations of equal values). These groups are held as after the second fix, and the
+  dirty groups may reach twice their size plus the threshold before the next flush. A hard bound
+  needs the net counts in the intermediate state, that is a new state format for new jobs.
+- An aggregation where `internal_last_seen_value` and the row count call may not see the same
+  rows keeps all its dirty groups until the barrier: a filter or `DISTINCT` on either call, a
+  row count call that is not a plain `count(*)` (the global phase of a two-phase aggregation),
+  and an aggregation that emits on window close. No planner rule produces these forms today
+  (none among the 473 calls of the planner test outputs); the executor checks them because a
+  persisted plan may come from any build (`flush_before_barrier` in `hash_agg.rs`).
+- To watch: `stream_agg_pinned_dirty_groups_heap_size` and `stream_agg_pinned_dirty_groups_count`
+  (per actor: what the last flush before the barrier had to leave in memory, 0 after each
+  barrier), next to `stream_agg_dirty_groups_heap_size`, which stays near the threshold when the
+  bound works and grows through an epoch when it does not. The warning "dirty groups over the
+  threshold stay in memory until the barrier" is logged at most once a minute when the groups
+  left dirty alone exceed the threshold.
+
+### The estimated size of a group
+
+The threshold is compared with an estimate that left out part of every group: the buffer of the
+states, the group key, the copies of the intermediate states and of the outputs kept once a group
+has been flushed, the capacity of the net counts. On the groups of the scenario (four
+`internal_last_seen_value` calls) it gave 1224 bytes for about 1800 allocated. These parts are
+now counted, for every hash aggregation (commit "fix(stream): count the whole group in the
+estimated size of an aggregation group"): **the threshold of 64 MiB of every hash aggregation is
+reached about 1.5 times earlier than before** on new groups (1746 bytes per group estimated in
+the scenario), and earlier still on groups that were flushed before and are changed again, whose
+two copies of wide values were not counted (by the same count, about 3.5 KiB against 1224 bytes
+for the groups of the scenario: three times earlier). With ordinary barriers (1 s) the cost is
+within the noise, on new groups and on updates: on debug binaries, the commit before and after in
+turn on one runner, two rounds (job `throughput`, run 46640296049), creating the view of the
+scenario on 120 000 rows took 25.6 s before and 23.7 s after, three updates of 60 000 rows in
+statements of 5000 rows 44.4 s and 43.8 s on average, in one statement 22.5 s and 22.2 s. With
+the threshold lowered to 1 MiB, so that the flush before the barrier happens all the time:
+28.1 s, 44.6 s and 25.6 s (the single statement 14 % slower). The view was equal to its batch
+query at the end of the six runs.
+
+Not changed, and a follow-up: an aggregate with a materialized-input state (`min`, `max` on an
+input that is not append-only) keeps about 175 bytes per state that the estimate does not count
+(with eight of them next to one `internal_last_seen_value`: 2.2 KiB estimated before, 2.6 KiB
+now, about 4.0 KiB allocated), and, more important, the caches of a new group are empty when
+the group is measured: a flush fills the cache of every dirty group before it releases any of
+them. In the scenario with these nine calls, the aggregation state reached 933 MiB in a heap
+profile (two actors, each flushing at 64 MiB estimated; the figure includes the groups just
+released to the cache), and 912 MiB with four `max`. The flush would have to release the groups
+as it goes.
+
+### Tests of the third change
+
+- Unit tests (job `Unit tests`, run 46689144370: 686 tests of the stream, expression and size
+  estimate crates pass). `test_last_seen_value_is_uniform` (expression crate); in
+  `src/stream/src/executor/aggregate/hash_agg/tests.rs`: the sequence of the symptom with a flush
+  after every chunk and every cache entry evicted; the same sequence when every group is flushed,
+  which gives the stale value; the forms that keep the old behaviour; an aggregation that mixes
+  `internal_last_seen_value` with a materialized-input `max` on groups that arrive in the order
+  of the group key; and 200 random inputs (8 epochs, 24 groups, updates split into deletes and
+  inserts delivered through 3 actors in random interleavings and chunks, 51 571 chunks in all,
+  cache evicted during random chunks) compared at every barrier with the input and with an
+  aggregation that only flushes at the barrier. The same inputs give a wrong view in 199 cases
+  of 200 when every group is flushed.
+- Differential tests on a node that flushes after every chunk and evicts every cache entry
+  (`agg-mid-epoch-eviction.toml`), five times each (run 46640296049): `lastseen-evict` (14 518
+  flushes before a barrier, 316 111 groups left dirty by them), `setopfilters-evict`, and
+  `lastseen-selbar-evict` with selective barriers on (9707 flushes, 56 194 groups left dirty,
+  sleeping fragments at 2088 of 2238 barriers). The same tests on ordinary nodes: `lastseen`,
+  `setopfilters`, `lastseen-selbar`, `lastseen-selbar-cf12`, three to five times each. No
+  difference with the batch query in any of them.
+- Long epoch (run 46689144370, 1.2 million groups to backfill behind a blocked upstream,
+  `standalone` on an emulator of Azure Blob Storage, container limited to 3000 MiB, selective
+  barriers on): with four `internal_last_seen_value` calls the commit before is killed after 25
+  minutes (788 000 dirty groups), this change is alive after 32 minutes with at least 739 000
+  groups aggregated, at most 38 419 dirty groups (64 MiB) per actor and 1570 MiB for the
+  container. With one `internal_last_seen_value` and eight `min` and `max` calls: the dirty
+  groups of the commit before grow through the run (139 365 groups per actor at the end, not
+  killed within the 32 minutes), those of this change stay under 25 615 per actor. With `max`
+  alone both stay alive, as before.
 
 ## Selective barriers
 

@@ -14,11 +14,14 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
+use prometheus::core::Collector;
 use risingwave_common::sequence::{SEQUENCE_GLOBAL, Sequence};
 use risingwave_jni_core::jvm_runtime::load_jvm_memory_stats;
 use risingwave_stream::executor::monitor::StreamingMetrics;
 
+use super::exhausted::{ExhaustedLine, ExhaustedWarner};
 use super::manager::MemoryManagerConfig;
 
 pub enum LruEvictionPolicy {
@@ -72,6 +75,7 @@ pub struct MemoryStats {
 pub struct LruWatermarkController {
     metrics: Arc<StreamingMetrics>,
 
+    target_memory: usize,
     threshold_stable: usize,
     threshold_graceful: usize,
     threshold_aggressive: usize,
@@ -81,6 +85,10 @@ pub struct LruWatermarkController {
     eviction_factor_aggressive: f64,
 
     watermark_sequence: Sequence,
+    /// The latest sequence at the previous tick.
+    previous_latest_sequence: Sequence,
+
+    exhausted_warner: ExhaustedWarner,
 }
 
 impl LruWatermarkController {
@@ -92,6 +100,7 @@ impl LruWatermarkController {
 
         Self {
             metrics: config.metrics.clone(),
+            target_memory: config.target_memory,
             threshold_stable,
             threshold_graceful,
             threshold_aggressive,
@@ -99,6 +108,8 @@ impl LruWatermarkController {
             eviction_factor_graceful: config.eviction_factor_graceful,
             eviction_factor_aggressive: config.eviction_factor_aggressive,
             watermark_sequence: 0,
+            previous_latest_sequence: 0,
+            exhausted_warner: ExhaustedWarner::new(config.exhausted_warn_threshold_secs),
         }
     }
 }
@@ -188,6 +199,24 @@ impl LruWatermarkController {
             LruEvictionPolicy::None
         };
 
+        let aggressive = matches!(policy, LruEvictionPolicy::Aggressive);
+        if self.exhausted_warner.needs_observe(aggressive)
+            && let Some(line) = self.exhausted_warner.observe(aggressive, Instant::now())
+        {
+            self.write_exhausted_line(
+                line,
+                MemoryStats {
+                    allocated: jemalloc_allocated_bytes,
+                    active: jemalloc_active_bytes,
+                    resident: jemalloc_resident_bytes,
+                    metadata: jemalloc_metadata_bytes,
+                },
+                jvm_allocated_bytes,
+                latest_sequence,
+            );
+        }
+        self.previous_latest_sequence = latest_sequence;
+
         self.metrics.lru_latest_sequence.set(latest_sequence as _);
         self.metrics
             .lru_watermark_sequence
@@ -214,5 +243,73 @@ impl LruWatermarkController {
         self.metrics.jvm_active_bytes.set(jvm_active_bytes as _);
 
         self.watermark_sequence
+    }
+}
+
+const MIB: usize = 1 << 20;
+
+impl LruWatermarkController {
+    /// Writes a line about a manager that has nothing left to evict, see
+    /// [`super::exhausted`]. Numbers only.
+    fn write_exhausted_line(
+        &self,
+        line: ExhaustedLine,
+        jemalloc: MemoryStats,
+        jvm_allocated_bytes: usize,
+        latest_sequence: Sequence,
+    ) {
+        match line {
+            ExhaustedLine::Exhausted {
+                warning,
+                exhausted_for,
+            } => {
+                tracing::warn!(
+                    warning,
+                    exhausted_secs = exhausted_for.as_secs(),
+                    jemalloc_active_mib = jemalloc.active / MIB,
+                    jemalloc_allocated_mib = jemalloc.allocated / MIB,
+                    jemalloc_resident_mib = jemalloc.resident / MIB,
+                    jvm_allocated_mib = jvm_allocated_bytes / MIB,
+                    target_mib = self.target_memory / MIB,
+                    threshold_stable_mib = self.threshold_stable / MIB,
+                    threshold_graceful_mib = self.threshold_graceful / MIB,
+                    threshold_aggressive_mib = self.threshold_aggressive / MIB,
+                    stream_lru_cache_mib = self.stream_lru_cache_bytes() / MIB,
+                    watermark_behind_latest =
+                        latest_sequence.saturating_sub(self.watermark_sequence),
+                    sequences_last_tick =
+                        latest_sequence.saturating_sub(self.previous_latest_sequence),
+                    "memory manager has nothing left to evict: the memory stays above the aggressive threshold while the LRU watermark is at the latest sequence",
+                );
+            }
+            ExhaustedLine::Ended {
+                warnings,
+                exhausted_for,
+            } => {
+                tracing::warn!(
+                    warnings,
+                    exhausted_secs = exhausted_for.as_secs(),
+                    jemalloc_active_mib = jemalloc.active / MIB,
+                    threshold_aggressive_mib = self.threshold_aggressive / MIB,
+                    stream_lru_cache_mib = self.stream_lru_cache_bytes() / MIB,
+                    "memory manager back below the aggressive threshold",
+                );
+            }
+        }
+    }
+
+    /// The memory accounted to the streaming LRU caches (`stream_memory_usage`), summed over all
+    /// caches. Collecting the metric costs in proportion to the number of caches: only called
+    /// when a line is written.
+    fn stream_lru_cache_bytes(&self) -> usize {
+        let total: f64 = self
+            .metrics
+            .stream_memory_usage
+            .collect()
+            .iter()
+            .flat_map(|family| family.get_metric())
+            .map(|metric| metric.get_gauge().value())
+            .sum();
+        total.max(0.0) as usize
     }
 }

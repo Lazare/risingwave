@@ -84,6 +84,8 @@ in any image), **in progress** (no published code).
 | [Resource journal and open file limit](evolutions/resource-journal-and-nofile-limit.md) | operations | `fork/resource-journal-and-nofile-limit` | integrated | `RW_RESOURCE_JOURNAL_INTERVAL_SECS` (60) |
 | [Barrier stall warning](evolutions/barrier-stall-warning.md) | operations | `fork/barrier-stall-warning` | candidate | `[streaming.developer] barrier_stall_warn_threshold_secs` (120, 0 disables) |
 | [Snapshot backfill lag warning](evolutions/snapshot-backfill-lag-warning.md) | operations | `fork/fix-snapshot-backfill` | candidate | `[meta.developer] snapshot_backfill_lag_warn_threshold_secs` (300, 0 disables), `snapshot_backfill_lag_warn_max_interval_secs` (1800) |
+| [Block cache read buffers](evolutions/block-cache-read-buffers.md) | engine | `fork/block-cache-exact-buffers` | candidate | none |
+| [Memory manager exhausted warning](evolutions/memory-manager-exhausted-warning.md) | operations | `fork/memory-manager-exhausted-warning` | candidate | `[streaming.developer] memory_manager_exhausted_warn_threshold_secs` (60, 0 disables) |
 | [Default license](evolutions/license.md) | operations | `fork/license` | integrated | none |
 | [Multi-arch image workflow](evolutions/ci-multiarch-image.md) | tooling | `fork/ci-multiarch-image` | integrated | workflow inputs |
 | [Validation workflows and rebuild script](evolutions/ci-validation.md) | tooling | `fork/ci-validation` | integrated | `check/**`, `validate/**` |

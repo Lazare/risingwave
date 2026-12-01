@@ -248,11 +248,20 @@ impl<S: StateStore, Strtg: Strategy> Debug for AggGroup<S, Strtg> {
 
 impl<S: StateStore, Strtg: Strategy> EstimateSize for AggGroup<S, Strtg> {
     fn estimated_heap_size(&self) -> usize {
-        // TODO(rc): should include the size of `prev_inter_states` and `prev_outputs`
-        self.states
+        // The buffer of `states`, what each state holds, and the rows kept next to the states:
+        // the group key and, once the group has been flushed, a copy of its intermediate states
+        // and of its outputs. The table pk projection of the group key is shared.
+        let states_heap_size: usize = self
+            .states
             .iter()
             .map(|state| state.estimated_heap_size())
-            .sum()
+            .sum();
+        self.states.capacity() * std::mem::size_of::<AggState>()
+            + states_heap_size
+            + (self.ctx.group_key.as_ref())
+                .map_or(0, |group_key| group_key.row_prefix.estimated_heap_size())
+            + self.prev_inter_states.estimated_heap_size()
+            + self.prev_outputs.estimated_heap_size()
     }
 }
 
@@ -375,6 +384,32 @@ impl<S: StateStore, Strtg: Strategy> AggGroup<S, Strtg> {
 
     pub(crate) fn is_uninitialized(&self) -> bool {
         self.prev_inter_states.is_none()
+    }
+
+    /// Whether the intermediate states of the group can be written now and decoded later without
+    /// losing anything, see [`AggregateFunction::encodes_state_exactly`]. When they cannot, the
+    /// group must stay in memory until they can, which is the case at the next barrier at the
+    /// latest.
+    ///
+    /// The row count of the group is given to every value state: the caller checks that the
+    /// functions that use it receive the same rows as the row count call.
+    ///
+    /// [`AggregateFunction::encodes_state_exactly`]: risingwave_expr::aggregate::AggregateFunction::encodes_state_exactly
+    pub fn encodes_states_exactly(&self, funcs: &[BoxedAggregateFunction]) -> bool {
+        let row_count_state = must_match!(
+            self.states[self.row_count_index],
+            AggState::Value(ref state) => state
+        );
+        // Not `curr_row_count`, which hides a negative count.
+        let Some(row_count) = row_count_state.as_datum().as_ref().map(|c| *c.as_int64()) else {
+            return false;
+        };
+        (self.states.iter())
+            .zip_eq_fast(funcs)
+            .all(|(state, func)| match state {
+                AggState::Value(state) => func.encodes_state_exactly(state, row_count),
+                AggState::MaterializedInput(_) => true,
+            })
     }
 
     /// Apply input chunk to all managed agg states.

@@ -141,6 +141,12 @@ fn build_internal_last_seen_value(agg: &AggCall) -> Result<BoxedAggregateFunctio
 /// a positive net count, the last inserted one if several (when the input is not consistent, as
 /// the last inserted value did before), and `base` otherwise. A `NULL` input is a value like any
 /// other (the column may be updated to `NULL`).
+///
+/// The state is encoded as its result alone, which is everything it holds only when the rows of
+/// the group all hold one value at that moment (or the group has no row): the decoded state then
+/// starts from a valid base. Encoded at any other moment, the state would be decoded with a base
+/// that the group never had and without the net counts. [`LastSeenState::is_uniform`] tells the
+/// two apart, see `AggregateFunction::encodes_state_exactly`.
 struct InternalLastSeenValue {
     return_type: DataType,
 }
@@ -156,8 +162,10 @@ struct LastSeenState {
 
 impl EstimateSize for LastSeenState {
     fn estimated_heap_size(&self) -> usize {
+        // The buffer of `changes` is allocated for its capacity (four entries on the first
+        // change), not for its length.
         self.base.estimated_heap_size()
-            + std::mem::size_of_val(self.changes.as_slice())
+            + self.changes.capacity() * std::mem::size_of::<(Datum, i64)>()
             + self
                 .changes
                 .iter()
@@ -196,6 +204,34 @@ impl LastSeenState {
         match self.changes.iter().rev().find(|(_, count)| *count > 0) {
             Some((value, _)) => value.clone(),
             None => self.base.clone(),
+        }
+    }
+
+    /// Whether the rows of the group all hold the same value now, [`Self::result`], or the group
+    /// has no row. `row_count` is the number of rows of the group now.
+    ///
+    /// With `n` rows holding `base` when `base` was set, the rows now are `n` times `base` plus
+    /// `changes`, and `n` is `row_count` minus the sum of `changes`. So the rows all hold `base`
+    /// when `changes` has no other value, and they all hold another value `v` when `v` is the
+    /// only other value in `changes` and its net count is `row_count` (the net count of `base`
+    /// is then `-n`). This is exact whatever the order of the changes received so far.
+    fn is_uniform(&self, row_count: i64) -> bool {
+        if row_count < 0 {
+            return false;
+        }
+        let mut base_count = 0;
+        let mut other_count = None;
+        for (value, count) in &self.changes {
+            if datum_identical(value.to_datum_ref(), self.base.to_datum_ref()) {
+                base_count = *count;
+            } else if other_count.replace(*count).is_some() {
+                // Two values other than the base.
+                return false;
+            }
+        }
+        match other_count {
+            None => true,
+            Some(count) => count == row_count && base_count <= 0,
         }
     }
 }
@@ -246,6 +282,10 @@ impl AggregateFunction for InternalLastSeenValue {
             base: datum,
             changes: vec![],
         })))
+    }
+
+    fn encodes_state_exactly(&self, state: &AggregateState, row_count: i64) -> bool {
+        state.downcast_ref::<LastSeenState>().is_uniform(row_count)
     }
 }
 
@@ -307,5 +347,129 @@ mod tests {
         state.apply(Op::UpdateDelete, int(7));
         state.apply(Op::UpdateInsert, None);
         assert_eq!(result(&state), None);
+    }
+
+    /// Applies the changes to a copy of the state and to its encoded and decoded form, and
+    /// checks that both give the same result: what "encoded exactly" promises.
+    fn assert_same_after(state: &LastSeenState, changes: &[(Op, Option<i32>)]) {
+        let mut kept = LastSeenState {
+            base: state.base.clone(),
+            changes: state.changes.clone(),
+        };
+        let mut decoded = LastSeenState {
+            base: state.result(),
+            changes: vec![],
+        };
+        for (op, value) in changes {
+            kept.apply(*op, value.map(ScalarRefImpl::Int32));
+            decoded.apply(*op, value.map(ScalarRefImpl::Int32));
+        }
+        assert_eq!(result(&kept), result(&decoded));
+    }
+
+    #[test]
+    fn test_last_seen_value_is_uniform() {
+        // The sequence of the reordering bug: one row holding 2 is updated to 5, and the changes
+        // arrive as +5, +2, -2, -2 (the row count is 1, 2, 3, 2, 1).
+        let mut state = LastSeenState {
+            base: Some(ScalarImpl::Int32(2)),
+            changes: vec![],
+        };
+        assert!(state.is_uniform(1));
+        state.apply(Op::Insert, int(5));
+        assert!(!state.is_uniform(2));
+        state.apply(Op::Insert, int(2));
+        assert!(!state.is_uniform(3));
+        // Encoded here (as 2, the last inserted value), the state would lose the row holding 5.
+        assert_eq!(result(&state), Some(2));
+        state.apply(Op::Delete, int(2));
+        assert!(!state.is_uniform(2));
+        state.apply(Op::Delete, int(2));
+        assert!(state.is_uniform(1));
+        assert_eq!(result(&state), Some(5));
+        // From a uniform state, any later update gives the same result with the decoded state.
+        assert_same_after(&state, &[(Op::Insert, Some(7)), (Op::Delete, Some(5))]);
+        assert_same_after(&state, &[(Op::Insert, Some(2)), (Op::Delete, Some(5))]);
+        assert_same_after(&state, &[(Op::Insert, Some(5))]);
+
+        // A new group: uniform as long as it has seen one value.
+        let mut state = LastSeenState::default();
+        assert!(state.is_uniform(0));
+        state.apply(Op::Insert, int(3));
+        assert!(state.is_uniform(1));
+        state.apply(Op::Insert, int(3));
+        assert!(state.is_uniform(2));
+        state.apply(Op::Insert, int(4));
+        assert!(!state.is_uniform(3));
+        state.apply(Op::Delete, int(3));
+        assert!(!state.is_uniform(2));
+        state.apply(Op::Delete, int(3));
+        assert!(state.is_uniform(1));
+        assert_eq!(result(&state), Some(4));
+
+        // Rows added and removed with the value of the base.
+        let mut state = LastSeenState {
+            base: Some(ScalarImpl::Int32(7)),
+            changes: vec![],
+        };
+        state.apply(Op::Insert, int(7));
+        assert!(state.is_uniform(3));
+        state.apply(Op::Delete, int(7));
+        state.apply(Op::Delete, int(7));
+        assert!(state.is_uniform(1));
+        // The last row goes: the group is empty.
+        state.apply(Op::Delete, int(7));
+        assert!(state.is_uniform(0));
+
+        // Some rows of the base remain next to the new value: three rows held 7, two were
+        // deleted, two rows holding 9 were inserted.
+        let mut state = LastSeenState {
+            base: Some(ScalarImpl::Int32(7)),
+            changes: vec![],
+        };
+        state.apply(Op::Delete, int(7));
+        state.apply(Op::Delete, int(7));
+        state.apply(Op::Insert, int(9));
+        state.apply(Op::Insert, int(9));
+        assert!(!state.is_uniform(3));
+        state.apply(Op::Delete, int(7));
+        assert!(state.is_uniform(2));
+
+        // No row left, but the changes do not cancel: a delete arrived before its insert.
+        let mut state = LastSeenState {
+            base: Some(ScalarImpl::Int32(7)),
+            changes: vec![],
+        };
+        state.apply(Op::Insert, int(9));
+        state.apply(Op::Delete, int(8));
+        assert!(!state.is_uniform(1));
+        state.apply(Op::Delete, int(7));
+        assert!(!state.is_uniform(0));
+
+        // NULL is a value, and a negative row count is never uniform.
+        let mut state = LastSeenState {
+            base: None,
+            changes: vec![],
+        };
+        state.apply(Op::Insert, int(1));
+        state.apply(Op::Delete, None);
+        assert!(state.is_uniform(1));
+        assert!(!state.is_uniform(2));
+        assert!(!state.is_uniform(-1));
+    }
+
+    #[test]
+    fn test_last_seen_value_estimated_heap_size() {
+        use risingwave_common_estimate_size::EstimateSize;
+
+        let mut state = LastSeenState::default();
+        assert_eq!(state.estimated_heap_size(), 0);
+        state.apply(Op::Insert, int(2));
+        // The whole buffer of the changes, not only the entry in use.
+        assert!(state.changes.capacity() >= 1);
+        assert_eq!(
+            state.estimated_heap_size(),
+            state.changes.capacity() * std::mem::size_of::<(Option<ScalarImpl>, i64)>()
+        );
     }
 }

@@ -28,8 +28,8 @@ use risingwave_pb::meta::PbSystemParams;
 use risingwave_pb::meta::subscribe_response::{Info, Operation};
 use sea_orm::ActiveValue::Set;
 use sea_orm::{DatabaseConnection, EntityTrait, TransactionTrait};
-use tokio::sync::RwLock;
 use tokio::sync::oneshot::Sender;
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 use crate::controller::SqlMetaStore;
@@ -42,8 +42,13 @@ pub struct SystemParamsController {
     db: DatabaseConnection,
     // Notify workers and local subscribers of parameter change.
     notification_manager: NotificationManagerRef,
-    // Cached parameters.
+    // Cached parameters. The lock must not be held while accessing the meta store: a reader
+    // may wait for it while holding a connection of the meta store, as `commit_epoch` does
+    // inside its transaction. When the meta store has a single connection (SQLite), a holder
+    // that waits for a connection and such a reader would wait for each other forever.
     params: RwLock<PbSystemParams>,
+    /// Serializes `set_param`, which accesses the meta store before updating `params`.
+    set_param_lock: Mutex<()>,
     /// Common handler for system params.
     common_handler: CommonHandler,
 }
@@ -151,6 +156,7 @@ impl SystemParamsController {
             db,
             notification_manager,
             params: RwLock::new(params.clone()),
+            set_param_lock: Mutex::new(()),
             common_handler: CommonHandler::new(params.into()),
         };
         // flush to db.
@@ -168,8 +174,7 @@ impl SystemParamsController {
     }
 
     async fn flush_params(&self) -> MetaResult<()> {
-        let params = self.params.read().await;
-        let models = system_params_to_model(&params)?;
+        let models = system_params_to_model(&*self.params.read().await)?;
         let txn = self.db.begin().await?;
         // delete all params first and then insert all params. It follows the same logic
         // as the old code, we'd better change it to another way later to keep consistency.
@@ -180,7 +185,8 @@ impl SystemParamsController {
     }
 
     pub async fn set_param(&self, name: &str, value: Option<String>) -> MetaResult<PbSystemParams> {
-        let mut params_guard = self.params.write().await;
+        // See `params`: its lock is not held while accessing the meta store.
+        let _set_param_guard = self.set_param_lock.lock().await;
 
         let Some(param) = SystemParameter::find_by_id(name.to_owned())
             .one(&self.db)
@@ -191,7 +197,7 @@ impl SystemParamsController {
                 name
             )));
         };
-        let mut params = params_guard.clone();
+        let mut params = self.params.read().await.clone();
         let mut param: system_parameter::ActiveModel = param.into();
         let Some((new_value, diff)) =
             set_system_param(&mut params, name, value).map_err(MetaError::system_params)?
@@ -202,7 +208,7 @@ impl SystemParamsController {
 
         param.value = Set(new_value);
         SystemParameter::update(param).exec(&self.db).await?;
-        *params_guard = params.clone();
+        *self.params.write().await = params.clone();
 
         // Run common handler.
         self.common_handler.handle_change(&diff);
@@ -259,6 +265,7 @@ impl SystemParamsController {
 
 #[cfg(test)]
 mod tests {
+    use risingwave_common::system_param::reader::SystemParamsRead;
     use risingwave_common::system_param::system_params_for_test;
 
     use super::*;
@@ -325,5 +332,61 @@ mod tests {
             .unwrap();
         let db_params = system_params_from_db(models).unwrap();
         assert_eq!(db_params, new_params);
+    }
+
+    /// A reader of the system params may hold a connection of the meta store while it waits
+    /// for them, as `commit_epoch` does inside its transaction. `set_param` must not make such
+    /// a reader wait while it waits itself for a connection: when the meta store has a single
+    /// connection (SQLite), neither of them would ever proceed.
+    #[tokio::test]
+    async fn test_set_param_does_not_block_readers_while_waiting_for_meta_store() {
+        let env = MetaSrvEnv::for_test().await;
+        let meta_store = env.meta_store();
+        let system_param_ctl = Arc::new(
+            SystemParamsController::new(
+                meta_store.clone(),
+                env.notification_manager_ref(),
+                system_params_for_test(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_ne!(
+            system_param_ctl.get_params().await.checkpoint_frequency(),
+            15
+        );
+
+        // Hold the only connection of the meta store of the tests.
+        let txn = meta_store.conn.begin().await.unwrap();
+
+        let set_param = tokio::spawn({
+            let system_param_ctl = system_param_ctl.clone();
+            async move {
+                system_param_ctl
+                    .set_param("checkpoint_frequency", Some("15".into()))
+                    .await
+            }
+        });
+        // Let `set_param` start: it has to wait for the connection.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!set_param.is_finished());
+
+        // A reader that holds the connection still gets the params.
+        let params = tokio::time::timeout(Duration::from_secs(10), system_param_ctl.get_params())
+            .await
+            .expect("a reader waits for `set_param`, which waits for the meta store");
+        assert_ne!(params.checkpoint_frequency(), 15);
+
+        // Once the connection is released, `set_param` completes.
+        txn.commit().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), set_param)
+            .await
+            .expect("`set_param` did not complete")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            system_param_ctl.get_params().await.checkpoint_frequency(),
+            15
+        );
     }
 }

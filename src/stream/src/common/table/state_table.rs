@@ -1727,6 +1727,16 @@ where
         self.committed_watermark.as_ref()
     }
 
+    /// Whether a commit at `new_epoch` makes the table skip epochs: with selective barriers, the
+    /// barrier of `new_epoch` then wakes the fragment up after it slept. Such a commit is only
+    /// accepted if nothing was written since the last one, and operators downstream of the
+    /// executor are in the same situation. An executor that emits rows or writes its state on
+    /// its own at a barrier (buffered rows, progress, ...) must therefore check this before, and
+    /// postpone that work to a barrier that follows the previous one.
+    pub fn commit_skips_epochs(&self, new_epoch: EpochPair) -> bool {
+        self.epoch.is_some_and(|epoch| epoch.curr != new_epoch.prev)
+    }
+
     pub async fn commit(
         &mut self,
         new_epoch: EpochPair,

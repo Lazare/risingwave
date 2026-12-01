@@ -351,6 +351,10 @@ pub async fn compute_node_serve(
             .streaming
             .developer
             .memory_controller_eviction_factor_aggressive,
+        exhausted_warn_threshold_secs: config
+            .streaming
+            .developer
+            .memory_manager_exhausted_warn_threshold_secs,
         metrics: streaming_metrics.clone(),
     });
 

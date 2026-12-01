@@ -154,6 +154,13 @@ impl<S: StateStore> CdcBackfillState<S> {
         Ok(())
     }
 
+    /// Whether the barrier of `new_epoch` wakes the fragment up after it slept (selective
+    /// barriers): the state table then skips epochs, which it only accepts if the state was not
+    /// modified since the last commit.
+    pub fn commit_skips_epochs(&self, new_epoch: EpochPair) -> bool {
+        self.state_table.commit_skips_epochs(new_epoch)
+    }
+
     /// Persist the state to storage
     pub async fn commit_state(&mut self, new_epoch: EpochPair) -> StreamExecutorResult<()> {
         self.state_table

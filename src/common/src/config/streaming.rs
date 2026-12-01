@@ -185,6 +185,15 @@ pub struct StreamingDeveloperConfig {
     #[serde(default = "default::developer::memory_controller_sequence_tls_lag")]
     pub memory_controller_sequence_tls_lag: u64,
 
+    /// A compute node writes a warning when its memory manager has stayed at its aggressive
+    /// policy for this many seconds: the memory is above the aggressive threshold although the
+    /// LRU watermark already evicts every cache entry but the latest ones, so it is held outside
+    /// the streaming caches. The warning gives the memory counters, the thresholds and the
+    /// memory of the streaming caches; it is repeated at growing intervals while the state lasts,
+    /// and a last line says how long it lasted. 0 disables the warning.
+    #[serde(default = "default::developer::memory_manager_exhausted_warn_threshold_secs")]
+    pub memory_manager_exhausted_warn_threshold_secs: u64,
+
     #[serde(default = "default::developer::stream_enable_arrangement_backfill")]
     /// Deprecated and ignored for new streaming jobs. Arrangement backfill is always used as the
     /// fallback backfill type.

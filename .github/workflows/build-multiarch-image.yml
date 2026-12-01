@@ -108,10 +108,10 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
+          # A mirror of Ubuntu can be unreachable for an hour: the script tries several in turn.
           # `libprotobuf-dev` provides the well-known `google/protobuf/*.proto` files. It is only
           # recommended by `protobuf-compiler`, so it must be listed explicitly here.
-          sudo apt-get -y install --no-install-recommends \
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 3 \
             build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
             curl git unzip \
             libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
@@ -266,6 +266,8 @@ jobs:
 
       - name: Show build context
         run: |
+          # The package install of the image tries several mirrors with this script.
+          cp scripts/fork/apt-install-with-mirrors.sh context/
           ls -l context "context/${{ matrix.arch }}"
           du -sh context/*
 
