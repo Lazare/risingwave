@@ -446,3 +446,81 @@ jobs:
           name: scn-${{ matrix.name }}
           path: out/
           retention-days: 7
+
+  # Every unit test of the meta crate, on upstream v3.1.2 and on the fix: the fix must not add a
+  # failure.
+  unit-all:
+    name: unit-all ${{ matrix.name }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-unit-all]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: upstream, ref: 'f9581c23dac51d91996f9976d6ba490f0b86a4fe' }
+          - { name: fix, ref: 'fd3e3cb1163ae64c7d3677875ad17f42a2109471' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref || github.sha }}
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          # The package mirrors are sometimes unreachable for a few minutes: retry.
+          apt_ok=0
+          for attempt in 1 2 3 4 5; do
+            if sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd \
+              libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev; then
+              apt_ok=1
+              break
+            fi
+            echo "::warning::apt attempt $attempt failed"
+            sleep 60
+          done
+          [ "$apt_ok" = 1 ]
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Unit tests of the meta crate
+        run: |
+          set -o pipefail
+          rc=0
+          cargo test --locked -p risingwave_meta --lib --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/unit-all.log" || rc=$?
+          echo "rc=$rc"
+          grep -a -E '^test result|FAILED|panicked' "$RUNNER_TEMP/unit-all.log" | head -60 | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -a -E '^test .* \.\.\. FAILED' "$RUNNER_TEMP/unit-all.log" | sort > "$RUNNER_TEMP/failed-tests.txt" || true
+          grep -a -q '^test result' "$RUNNER_TEMP/unit-all.log"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: out-unit-all-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/unit-all.log
+            ${{ runner.temp }}/failed-tests.txt
+          retention-days: 7
