@@ -90,16 +90,37 @@ sudo mkdir -p "$DATA/state_store" "$DATA/meta_store"
 sudo chmod -R 777 "$DATA"
 STORE_URL="hummock+fs:///data/state_store"
 if [ "$STORE" = minio ]; then
+  # An S3-compatible object store on the host: a container image when one can be pulled, the
+  # released binary otherwise.
   docker rm -f objstore > /dev/null 2>&1 || true
-  docker run -d --name objstore --network host \
-    -e MINIO_ROOT_USER=hummockadmin -e MINIO_ROOT_PASSWORD=hummockadmin \
-    --entrypoint /bin/sh quay.io/minio/minio \
-    -c 'mkdir -p /data/hummock001 && exec minio server /data --address 127.0.0.1:9301 --console-address 127.0.0.1:9401' \
-    > /dev/null || exit 2
+  started=0
+  for img in quay.io/minio/minio:latest minio/minio:latest minio/minio:RELEASE.2025-04-22T22-12-26Z; do
+    if docker pull -q "$img" > /dev/null 2>&1; then
+      docker run -d --name objstore --network host \
+        -e MINIO_ROOT_USER=hummockadmin -e MINIO_ROOT_PASSWORD=hummockadmin \
+        --entrypoint /bin/sh "$img" \
+        -c 'mkdir -p /data/hummock001 && exec minio server /data --address 127.0.0.1:9301 --console-address 127.0.0.1:9401' \
+        > /dev/null && started=1
+      echo "object store: image $img"
+      break
+    fi
+  done
+  if [ $started = 0 ]; then
+    curl -fsSL -m 600 https://dl.min.io/server/minio/release/linux-amd64/minio -o /tmp/minio-server || exit 2
+    chmod +x /tmp/minio-server
+    sudo rm -rf /mnt/lru-stall-objstore
+    sudo mkdir -p /mnt/lru-stall-objstore/hummock001
+    sudo chmod -R 777 /mnt/lru-stall-objstore
+    MINIO_ROOT_USER=hummockadmin MINIO_ROOT_PASSWORD=hummockadmin nohup /tmp/minio-server server /mnt/lru-stall-objstore \
+      --address 127.0.0.1:9301 --console-address 127.0.0.1:9401 > "$OUT/objstore.log" 2>&1 &
+    echo "object store: released binary"
+  fi
+  up=0
   for _ in $(seq 1 60); do
-    curl -s -o /dev/null -m 2 http://127.0.0.1:9301/minio/health/live && break
+    curl -s -o /dev/null -m 2 http://127.0.0.1:9301/minio/health/live && { up=1; break; }
     sleep 1
   done
+  [ $up = 1 ] || { echo "the object store did not start"; tail -20 "$OUT/objstore.log" 2> /dev/null; exit 2; }
   STORE_URL="hummock+minio://hummockadmin:hummockadmin@127.0.0.1:9301/hummock001"
 fi
 CFG=/out/cfg/rw.toml
