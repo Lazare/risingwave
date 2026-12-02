@@ -55,6 +55,10 @@ impl<S: StateStore> EstimateSize for BoxedAggGroup<S> {
 
 type AggGroupCache<K, S> = ManagedLruCache<K, Option<BoxedAggGroup<S>>, PrecomputedBuildHasher>;
 
+/// The number of groups after which a flush evicts the group cache, see `flush_data`. Small in
+/// the tests of this crate, so that they evict in the middle of a flush.
+const FLUSH_EVICT_INTERVAL: usize = if cfg!(test) { 2 } else { 1024 };
+
 /// Decides how a hash aggregation flushes its dirty groups before the barrier: the heap size of
 /// the dirty groups from which it does (`usize::MAX`: never), and whether such a flush must leave
 /// dirty the groups whose intermediate states cannot be encoded exactly at that moment.
@@ -568,8 +572,14 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
         } else {
             // emit on update
             // TODO(wrj,rc): we may need to parallelize it and set a reasonable concurrency limit.
-            for mut agg_group in vars.dirty_groups.values_mut() {
-                let agg_group = agg_group.as_mut();
+            //
+            // Each group goes back to the cache as soon as its output is built, and the cache is
+            // evicted on the way: building the output of a materialized input state reads rows
+            // of the group into the cache of the state, so a group is several times larger after
+            // than before, and the flush would otherwise hold every group it has gone through
+            // until its end, out of reach of the memory manager.
+            let mut released_groups: usize = 0;
+            for (key, mut agg_group) in vars.dirty_groups.drain() {
                 let (change, stats) = agg_group
                     .build_outputs_change(&this.storages, &this.agg_funcs)
                     .await?;
@@ -580,10 +590,16 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 {
                     yield chunk;
                 }
+
+                vars.agg_group_cache.put(key, Some(agg_group));
+                released_groups += 1;
+                if released_groups.is_multiple_of(FLUSH_EVICT_INTERVAL) {
+                    vars.agg_group_cache.evict();
+                }
             }
         }
 
-        // move dirty groups back to cache
+        // move the dirty groups that are left (emit on window close) back to cache
         for (key, agg_group) in vars.dirty_groups.drain() {
             vars.agg_group_cache.put(key, Some(agg_group));
         }

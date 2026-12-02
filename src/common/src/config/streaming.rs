@@ -277,6 +277,12 @@ pub struct StreamingDeveloperConfig {
     #[serde(default = "default::developer::stream_locality_provider_upstream_buffer_max_bytes")]
     pub locality_provider_upstream_buffer_max_bytes: usize,
 
+    /// The number of barrier intervals during which a locality provider may emit the rows of its
+    /// backfill without having received a barrier. It then waits for the next barrier. `0`, the
+    /// default, means no bound.
+    #[serde(default = "default::developer::stream_locality_provider_wait_barrier_multiple_times")]
+    pub locality_provider_wait_barrier_multiple_times: u32,
+
     /// `IcebergListExecutor`: The interval in seconds for Iceberg source to list new files.
     #[serde(default = "default::developer::iceberg_list_interval_sec")]
     pub iceberg_list_interval_sec: u64,

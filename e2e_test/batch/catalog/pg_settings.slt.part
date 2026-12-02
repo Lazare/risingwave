@@ -116,6 +116,8 @@ user idle_in_transaction_session_timeout
 user implicit_flush
 user intervalstyle
 user locality_backfill_mode
+user locality_backfill_through_expressions
+user locality_backfill_through_joins
 user lock_timeout
 user max_split_range_gap
 user query_epoch

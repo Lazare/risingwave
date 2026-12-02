@@ -1,0 +1,152 @@
+# `locality_backfill_through_expressions`: which computed columns of a projection keep the
+# locality of the column they are computed from (here the key of a join below).
+- name: "(a) injective and monotone expression of the join key, single_column"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = single_column;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k * 2 as g, count(*) from a join b on a.k = b.k group by a.k * 2;
+  expected_outputs:
+    - stream_plan
+- name: "(a) injective and monotone expression of the join key, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k * 2 as g, count(*) from a join b on a.k = b.k group by a.k * 2;
+  expected_outputs:
+    - stream_plan
+- name: "(a) injective and monotone expression of the join key, none"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = none;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k * 2 as g, count(*) from a join b on a.k = b.k group by a.k * 2;
+  expected_outputs:
+    - stream_plan
+- name: "(b) injective in practice, not provably (hash), single_column"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = single_column;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select md5(a.k::varchar) as g, count(*) from a join b on a.k = b.k group by md5(a.k::varchar);
+  expected_outputs:
+    - stream_plan
+- name: "(b) injective in practice, not provably (hash), order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select md5(a.k::varchar) as g, count(*) from a join b on a.k = b.k group by md5(a.k::varchar);
+  expected_outputs:
+    - stream_plan
+- name: "(b) injective in practice, not provably (hash), none"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = none;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select md5(a.k::varchar) as g, count(*) from a join b on a.k = b.k group by md5(a.k::varchar);
+  expected_outputs:
+    - stream_plan
+- name: "(c) many keys to one value, single_column"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = single_column;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k % 1000 as g, count(*) from a join b on a.k = b.k group by a.k % 1000;
+  expected_outputs:
+    - stream_plan
+- name: "(c) many keys to one value, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k % 1000 as g, count(*) from a join b on a.k = b.k group by a.k % 1000;
+  expected_outputs:
+    - stream_plan
+- name: "(c) many keys to one value, none"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = none;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k % 1000 as g, count(*) from a join b on a.k = b.k group by a.k % 1000;
+  expected_outputs:
+    - stream_plan
+- name: "(d) expression of the join key and of a column that is not local, single_column"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = single_column;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k + b.v as g, count(*) from a join b on a.k = b.k group by a.k + b.v;
+  expected_outputs:
+    - stream_plan
+- name: "(d) expression of the join key and of a column that is not local, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k + b.v as g, count(*) from a join b on a.k = b.k group by a.k + b.v;
+  expected_outputs:
+    - stream_plan
+- name: "(d) expression of the join key and of a column that is not local, none"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = none;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k + b.v as g, count(*) from a join b on a.k = b.k group by a.k + b.v;
+  expected_outputs:
+    - stream_plan
+- name: "cast to bigint then add a constant, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k::bigint + 7 as g, count(*) from a join b on a.k = b.k group by a.k::bigint + 7;
+  expected_outputs:
+    - stream_plan
+- name: "cast to a string with a constant suffix, injective but not order preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k::varchar || '-x' as g, count(*) from a join b on a.k = b.k group by a.k::varchar || '-x';
+  expected_outputs:
+    - stream_plan
+- name: "integer division, not order preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k / 10 as g, count(*) from a join b on a.k = b.k group by a.k / 10;
+  expected_outputs:
+    - stream_plan

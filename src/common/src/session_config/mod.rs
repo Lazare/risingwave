@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod iceberg_query_storage_mode;
+mod locality_backfill_expressions;
 mod locality_backfill_mode;
 mod non_zero64;
 mod opt;
@@ -28,6 +29,7 @@ use anyhow::Context;
 use chrono_tz::Tz;
 pub use iceberg_query_storage_mode::IcebergQueryStorageMode;
 use itertools::Itertools;
+pub use locality_backfill_expressions::LocalityBackfillExpressions;
 pub use locality_backfill_mode::LocalityBackfillMode;
 pub use opt::OptionConfig;
 pub use query_mode::QueryMode;
@@ -1224,6 +1226,26 @@ pub struct SessionConfig {
     #[serde(default = "default_auto_locality_backfill_min_size")]
     #[parameter(default = AUTO_LOCALITY_BACKFILL_MIN_SIZE)]
     auto_locality_backfill_min_size: u64,
+
+    /// With locality backfill, an operator that needs the locality of columns starting with the
+    /// key of a join below it, in the order of the key (an aggregation grouped by the join key, a
+    /// join on the same key, ...), uses the locality that the join gets on its key from its
+    /// inputs, instead of a locality provider that buffers the whole output of the join. Also
+    /// through a `UNION ALL` of such joins. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
+    locality_backfill_through_joins: bool,
+
+    /// With locality backfill, which computed columns of a projection keep the locality of the
+    /// columns they are computed from. `single_column` (the upstream behaviour): any deterministic
+    /// expression of one column, even one that maps distant values of the column to the same
+    /// value (`k % 100`), whose rows then come from many runs of the input, or one that scatters
+    /// the order of the column (a hash). `order_preserving`: only the expressions of one column that the planner
+    /// proves strictly monotone (casts to wider numbers, adding, subtracting or multiplying an
+    /// integer by a constant, negation, a constant prefix of a string), whose rows arrive in their
+    /// own order. `none`: only plain column references, a locality provider goes above any other
+    /// projection. Defaults to `order_preserving`.
+    #[parameter(default = LocalityBackfillExpressions::OrderPreserving, flags = "SESSION_INIT")]
+    locality_backfill_through_expressions: LocalityBackfillExpressions,
 
     /// Duration in seconds before notifying the user that a long-running DDL operation (e.g., DROP TABLE, CANCEL JOBS)
     /// is still running. Set to 0 to disable notifications. Defaults to 30 seconds.

@@ -186,6 +186,8 @@ Enabled with `[meta.developer] enable_selective_barrier = true` (off by default)
   (`backfill.parallelism`) does the same for its splits; the rows it buffers for the split
   being read are dropped instead of flushed when its splits are reset or its actor stops at
   such a barrier, since the snapshot of an unfinished split is read again.
+  `scripts/selective_barriers/cdc_backfill_lag_test.py` runs backfills on a compute node that
+  is stopped again and again while the upstream tables are written.
 - A fragment may sleep only if all its operators are input driven: they emit data, emit
   watermarks and write state only as a consequence of the messages received from their input
   during the current epoch. `is_input_driven` (`barrier/checkpoint/selective.rs`) classifies

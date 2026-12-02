@@ -1,0 +1,214 @@
+# `locality_backfill_through_joins`: the views whose locality providers above joins are removed
+# give the result of their batch query, with changes arriving while they backfill and after.
+
+statement ok
+set enable_locality_backfill = true;
+
+statement ok
+set locality_backfill_mode = always;
+
+statement ok
+set locality_backfill_through_joins = true;
+
+statement ok
+create table a (k int primary key, x int);
+
+statement ok
+create table b (id int primary key, k int, v int);
+
+statement ok
+create table c (id int primary key, k int, w int);
+
+# Keys of `a` without rows in `b`, rows of `b` without key in `a` and with a NULL key.
+statement ok
+insert into a select g, g % 7 from generate_series(1, 1000) g;
+
+statement ok
+insert into b select g, case when g % 50 = 0 then null else (g * 7) % 1200 + 1 end, g % 100
+from generate_series(1, 4000) g;
+
+statement ok
+insert into c select g, (g * 3) % 1100 + 1, g % 13 from generate_series(1, 3000) g;
+
+statement ok
+flush;
+
+# Slow backfills, so that the changes below arrive while they run.
+statement ok
+set backfill_rate_limit = 400;
+
+statement ok
+set background_ddl = true;
+
+statement ok
+create materialized view m_inner as
+select a.k, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k;
+
+statement ok
+create materialized view m_inner_superset as
+select a.k, a.x, count(*) as n, max(b.v) as m from a join b on a.k = b.k group by a.k, a.x;
+
+# Grouped by a key of `b`, which determines the join key.
+statement ok
+create materialized view m_inner_right_key as
+select b.id, count(*) as n, max(a.x) as m from a join b on a.k = b.k group by b.id;
+
+statement ok
+create materialized view m_left as
+select a.k, count(b.v) as n, sum(b.v) as s from a left join b on a.k = b.k group by a.k;
+
+# Only columns of the padded side: every padded row falls into the NULL group.
+statement ok
+create materialized view m_left_padded_key as
+select b.k, count(*) as n, sum(a.x) as s from a left join b on a.k = b.k group by b.k;
+
+statement ok
+create materialized view m_right as
+select b.k, count(a.x) as n, sum(b.v) as s from a right join b on a.k = b.k group by b.k;
+
+statement ok
+create materialized view m_full as
+select a.k as ak, b.k as bk, count(*) as n from a full join b on a.k = b.k group by a.k, b.k;
+
+statement ok
+create materialized view m_full_left as
+select a.k, count(*) as n, sum(b.v) as s from a full join b on a.k = b.k group by a.k;
+
+statement ok
+create materialized view m_semi as
+select k, count(*) as n from b where exists (select 1 from a where a.k = b.k) group by k;
+
+statement ok
+create materialized view m_anti as
+select k, count(*) as n from b where not exists (select 1 from a where a.k = b.k) group by k;
+
+statement ok
+create materialized view m_chain as
+select a.k, count(*) as n, sum(c.w) as s from a join b on a.k = b.k join c on b.k = c.k group by a.k;
+
+statement ok
+create materialized view m_union as
+select k + 1 as g, count(*) as n, sum(v) as s from (
+  select a.k, b.v from a join b on a.k = b.k
+  union all
+  select a.k, c.w as v from a join c on a.k = c.k
+) u group by k + 1;
+
+statement ok
+create materialized view m_topn as
+select k, v, r from (
+  select a.k, b.v, row_number() over (partition by a.k order by b.v desc, b.id) as r
+  from a join b on a.k = b.k
+) t where r <= 2;
+
+# Changes while the views backfill.
+statement ok
+update b set v = v + 1 where id % 3 = 0;
+
+statement ok
+delete from b where id % 11 = 0;
+
+statement ok
+insert into b select g, case when g % 9 = 0 then null else g % 1300 + 1 end, g % 17
+from generate_series(4001, 4600) g;
+
+statement ok
+delete from a where k % 13 = 0;
+
+statement ok
+update a set x = x + 1 where k % 5 = 0;
+
+statement ok
+update b set k = null where id % 37 = 0;
+
+statement ok
+delete from c where id % 7 = 0;
+
+statement ok
+wait;
+
+statement ok
+set backfill_rate_limit = default;
+
+statement ok
+set background_ddl = false;
+
+include ./through_joins_check.slt.part
+
+# Changes after the backfills.
+statement ok
+insert into a select g, g % 7 from generate_series(1001, 1150) g;
+
+statement ok
+update b set k = k + 1 where id % 4 = 1 and k is not null;
+
+statement ok
+delete from b where id % 19 = 0;
+
+statement ok
+update a set x = x * 2 where k % 3 = 0;
+
+statement ok
+insert into c select g, g % 1150 + 1, g % 5 from generate_series(3001, 3300) g;
+
+statement ok
+flush;
+
+include ./through_joins_check.slt.part
+
+statement ok
+drop materialized view m_inner;
+
+statement ok
+drop materialized view m_inner_superset;
+
+statement ok
+drop materialized view m_inner_right_key;
+
+statement ok
+drop materialized view m_left;
+
+statement ok
+drop materialized view m_left_padded_key;
+
+statement ok
+drop materialized view m_right;
+
+statement ok
+drop materialized view m_full;
+
+statement ok
+drop materialized view m_full_left;
+
+statement ok
+drop materialized view m_semi;
+
+statement ok
+drop materialized view m_anti;
+
+statement ok
+drop materialized view m_chain;
+
+statement ok
+drop materialized view m_union;
+
+statement ok
+drop materialized view m_topn;
+
+statement ok
+drop table a;
+
+statement ok
+drop table b;
+
+statement ok
+drop table c;
+
+statement ok
+set locality_backfill_through_joins = default;
+
+statement ok
+set locality_backfill_mode = default;
+
+statement ok
+set enable_locality_backfill = default;

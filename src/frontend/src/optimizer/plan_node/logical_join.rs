@@ -19,6 +19,7 @@ use fixedbitset::FixedBitSet;
 use itertools::{EitherOrBoth, Itertools};
 use pretty_xmlish::{Pretty, XmlNode};
 use risingwave_common::types::DataType;
+use risingwave_common::util::iter_util::ZipEqFast;
 use risingwave_expr::bail;
 use risingwave_pb::expr::expr_node::PbType;
 use risingwave_pb::plan_common::{AsOfJoinDesc, JoinType, PbAsOfJoinInequalityType};
@@ -553,6 +554,109 @@ impl LogicalJoin {
     fn temporal_filter_candidate(&self) -> bool {
         self.right().as_logical_now().is_some()
             && self.dynamic_filter_candidate(self.on()).is_some()
+    }
+
+    /// `locality_backfill_through_joins`: whether the output of this join has the locality of the
+    /// output `columns` once `logical_rewrite_for_stream` has enforced the locality of the join
+    /// key on its inputs (on the left input only for a temporal join, whose right side is looked
+    /// up and never drives the output).
+    ///
+    /// The inputs are distributed by the whole join key and deliver their rows vnode by vnode in
+    /// the order of the join key, so the join emits its rows in that order too: when the left rows
+    /// of a key value arrive, and when the right ones do. The consumer that asks for `columns`
+    /// keeps its state in the order of `columns`: the join gives it the same locality as a
+    /// locality provider when `columns` start with the join key, column by column in the order of
+    /// the key. Columns after the key only refine the groups inside a run of one key value. A
+    /// strict part of a multi-column key is not enough (the rows of one of its values are spread
+    /// over every vnode), nor are columns that only determine the key (a unique key of a side):
+    /// their groups are contiguous but arrive in the order of the join key, not in their own
+    /// order, and the consumer then writes its state at random (measured slower than with a
+    /// provider).
+    ///
+    /// A column gives a key column when it is that column, the key column of the other side (both
+    /// are equal on the matched rows), or a column of the same side equal to it (each determines
+    /// the other, e.g. made equal by a join below). A row whose side is padded with `NULL`s is
+    /// ordered by the columns of its other side alone: they must start with the key, or be absent
+    /// from `columns` (all the padded rows then fall into one group).
+    fn provides_join_key_locality(&self, columns: &[usize]) -> bool {
+        #[derive(Clone, Copy)]
+        enum Side {
+            Left(usize),
+            Right(usize),
+        }
+
+        let eq_indexes = self.eq_indexes();
+        if columns.is_empty() || eq_indexes.is_empty() {
+            return false;
+        }
+        let o2i = self.core.o2i_col_mapping();
+        let i2l = self.core.i2l_col_mapping();
+        let i2r = self.core.i2r_col_mapping();
+        let mut cols = vec![];
+        for &col in columns {
+            let Some(internal) = o2i.try_map(col) else {
+                return false;
+            };
+            if let Some(left_col) = i2l.try_map(internal) {
+                cols.push(Side::Left(left_col));
+            } else if let Some(right_col) = i2r.try_map(internal) {
+                cols.push(Side::Right(right_col));
+            } else {
+                return false;
+            }
+        }
+
+        // Whether two columns of one side are equal: the same column, or each determines the other.
+        let equal_in = |side: &PlanRef| {
+            let len = side.schema().len();
+            let fd = side.functional_dependency().clone();
+            move |a: usize, b: usize| {
+                let bits = |c: usize| {
+                    let mut bits = FixedBitSet::with_capacity(len);
+                    bits.insert(c);
+                    bits
+                };
+                a == b
+                    || (fd.is_determined_by(&bits(a), &bits(b))
+                        && fd.is_determined_by(&bits(b), &bits(a)))
+            }
+        };
+        let left_equal = equal_in(&self.left());
+        let right_equal = equal_in(&self.right());
+        // Whether `cols` start with the join key, taking key columns from the allowed sides.
+        let starts_with_key = |cols: &[Side], use_left: bool, use_right: bool| {
+            cols.len() >= eq_indexes.len()
+                && eq_indexes
+                    .iter()
+                    .zip_eq_fast(&cols[..eq_indexes.len()])
+                    .all(|(&(l, r), col)| match *col {
+                        Side::Left(c) => use_left && left_equal(c, l),
+                        Side::Right(c) => use_right && right_equal(c, r),
+                    })
+        };
+        let left_only = cols
+            .iter()
+            .filter(|col| matches!(col, Side::Left(_)))
+            .copied()
+            .collect_vec();
+        let right_only = cols
+            .iter()
+            .filter(|col| matches!(col, Side::Right(_)))
+            .copied()
+            .collect_vec();
+        let matched_rows = starts_with_key(&cols, true, true);
+        // Rows whose right side is padded with `NULL`s, and those whose left side is.
+        let right_padded_rows = left_only.is_empty() || starts_with_key(&left_only, true, false);
+        let left_padded_rows = right_only.is_empty() || starts_with_key(&right_only, false, true);
+        match self.join_type() {
+            JoinType::Inner | JoinType::AsofInner => matched_rows,
+            JoinType::LeftOuter | JoinType::AsofLeftOuter => matched_rows && right_padded_rows,
+            JoinType::RightOuter => matched_rows && left_padded_rows,
+            JoinType::FullOuter => matched_rows && right_padded_rows && left_padded_rows,
+            JoinType::LeftSemi | JoinType::LeftAnti => starts_with_key(&cols, true, false),
+            JoinType::RightSemi | JoinType::RightAnti => starts_with_key(&cols, false, true),
+            JoinType::Unspecified => false,
+        }
     }
 }
 
@@ -1967,8 +2071,20 @@ impl ToStream for LogicalJoin {
     }
 
     fn try_better_locality(&self, columns: &[usize]) -> Option<PlanRef> {
-        // Only propagate locality for temporal-filter.
         if !self.temporal_filter_candidate() {
+            // `locality_backfill_through_joins`: like `LogicalAgg`, return the join itself without
+            // asking its inputs. `logical_rewrite_for_stream` enforces the locality of the join key
+            // on both inputs anyway; asking them now would miss the locality that the join gets
+            // from that enforcement, since its inputs do not have it yet at this moment.
+            if self
+                .ctx()
+                .session_ctx()
+                .config()
+                .locality_backfill_through_joins()
+                && self.provides_join_key_locality(columns)
+            {
+                return Some(self.clone().into());
+            }
             return None;
         }
 

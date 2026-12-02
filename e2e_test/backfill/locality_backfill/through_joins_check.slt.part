@@ -1,0 +1,132 @@
+# Included by `through_joins.slt`: every view equals its batch query.
+
+query I
+select count(*) from (
+  (select * from m_inner except (select a.k, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k))
+  union all
+  ((select a.k, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k) except select * from m_inner)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_inner_superset except (select a.k, a.x, count(*) as n, max(b.v) as m from a join b on a.k = b.k group by a.k, a.x))
+  union all
+  ((select a.k, a.x, count(*) as n, max(b.v) as m from a join b on a.k = b.k group by a.k, a.x) except select * from m_inner_superset)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_inner_right_key except (select b.id, count(*) as n, max(a.x) as m from a join b on a.k = b.k group by b.id))
+  union all
+  ((select b.id, count(*) as n, max(a.x) as m from a join b on a.k = b.k group by b.id) except select * from m_inner_right_key)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_left except (select a.k, count(b.v) as n, sum(b.v) as s from a left join b on a.k = b.k group by a.k))
+  union all
+  ((select a.k, count(b.v) as n, sum(b.v) as s from a left join b on a.k = b.k group by a.k) except select * from m_left)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_left_padded_key except (select b.k, count(*) as n, sum(a.x) as s from a left join b on a.k = b.k group by b.k))
+  union all
+  ((select b.k, count(*) as n, sum(a.x) as s from a left join b on a.k = b.k group by b.k) except select * from m_left_padded_key)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_right except (select b.k, count(a.x) as n, sum(b.v) as s from a right join b on a.k = b.k group by b.k))
+  union all
+  ((select b.k, count(a.x) as n, sum(b.v) as s from a right join b on a.k = b.k group by b.k) except select * from m_right)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_full except (select a.k as ak, b.k as bk, count(*) as n from a full join b on a.k = b.k group by a.k, b.k))
+  union all
+  ((select a.k as ak, b.k as bk, count(*) as n from a full join b on a.k = b.k group by a.k, b.k) except select * from m_full)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_full_left except (select a.k, count(*) as n, sum(b.v) as s from a full join b on a.k = b.k group by a.k))
+  union all
+  ((select a.k, count(*) as n, sum(b.v) as s from a full join b on a.k = b.k group by a.k) except select * from m_full_left)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_semi except (select k, count(*) as n from b where exists (select 1 from a where a.k = b.k) group by k))
+  union all
+  ((select k, count(*) as n from b where exists (select 1 from a where a.k = b.k) group by k) except select * from m_semi)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_anti except (select k, count(*) as n from b where not exists (select 1 from a where a.k = b.k) group by k))
+  union all
+  ((select k, count(*) as n from b where not exists (select 1 from a where a.k = b.k) group by k) except select * from m_anti)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_chain except (select a.k, count(*) as n, sum(c.w) as s from a join b on a.k = b.k join c on b.k = c.k group by a.k))
+  union all
+  ((select a.k, count(*) as n, sum(c.w) as s from a join b on a.k = b.k join c on b.k = c.k group by a.k) except select * from m_chain)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_union except (select k + 1 as g, count(*) as n, sum(v) as s from (
+  select a.k, b.v from a join b on a.k = b.k
+  union all
+  select a.k, c.w as v from a join c on a.k = c.k
+) u group by k + 1))
+  union all
+  ((select k + 1 as g, count(*) as n, sum(v) as s from (
+  select a.k, b.v from a join b on a.k = b.k
+  union all
+  select a.k, c.w as v from a join c on a.k = c.k
+) u group by k + 1) except select * from m_union)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_topn except (select k, v, r from (
+  select a.k, b.v, row_number() over (partition by a.k order by b.v desc, b.id) as r
+  from a join b on a.k = b.k
+) t where r <= 2))
+  union all
+  ((select k, v, r from (
+  select a.k, b.v, row_number() over (partition by a.k order by b.v desc, b.id) as r
+  from a join b on a.k = b.k
+) t where r <= 2) except select * from m_topn)
+) d;
+----
+0

@@ -42,8 +42,9 @@ Two workflows (see [ci-validation](evolutions/ci-validation.md)) check each bran
 
 `integration/v3.1.2-plan-reduction` is `integration/v3.1.2` plus a stack of prototype branches
 (`proto/*`), mostly optimizer rules, merged through intermediate branches (`proto/plan-reduction-int*`).
-Every rule of this line is behind a session variable that is **off by default**. Images of this line
-are built with the [multi-arch workflow](evolutions/ci-multiarch-image.md) and tagged
+Every rule of this line is behind a session variable that is **off by default**, except the
+[locality backfill rules](evolutions/locality-backfill-rules.md) (on by default since rc14). Images
+of this line are built with the [multi-arch workflow](evolutions/ci-multiarch-image.md) and tagged
 `integration-v3.1.2-plan-reduction-rc<N>`; **rc8** (commit `ef92fca4cd`) is the current one. The
 main design note of the line is `docs/dev/src/design/streaming-plan-reduction.md` (it covers batch
 rules too), with `docs/dev/src/design/batch-memory-safety.md` for batch memory.
@@ -111,6 +112,7 @@ in any image), **in progress** (no published code).
 | [Exchange buffer accounting](evolutions/exchange-buffer-accounting.md) | engine | `proto/plan-reduction-batch-exchange-mem` | candidate | `batch_exchange_buffer_max_mb` (0), `batch_compact_shuffle_output` (false) |
 | [Shared sub-plan spool](evolutions/batch-spool.md) | optimizer rule | `proto/plan-reduction-batch-spool` | candidate | `batch_share_identical_subplans` (false) |
 | [Limit / top-n pushdown](evolutions/limit-pushdown.md) | optimizer rule | `proto/plan-reduction-batch-limit` | candidate | `batch_push_down_limit` (false) |
+| [Locality backfill through joins and computed columns](evolutions/locality-backfill-rules.md) | optimizer rule | `work/locality-backfill-precise-rule` | prototype in rc14 | `locality_backfill_through_joins` (true), `locality_backfill_through_expressions` (`order_preserving`) |
 | [Rules in progress](evolutions/in-progress-rules.md) (limit-distinct, null-safe equality, `EXISTS` simplification, outer join reduction) | optimizer rule | none published | in progress | not defined |
 
 ## Validation
