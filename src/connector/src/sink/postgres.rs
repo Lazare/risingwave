@@ -40,11 +40,24 @@ use crate::connector_common::{
 use crate::enforce_secret::EnforceSecret;
 use crate::parser::scalar_adapter::{ScalarAdapter, validate_pg_type_to_rw_type};
 use crate::sink::log_store::{LogStoreReadItem, TruncateOffset};
+use crate::sink::postgres_log::{
+    BatchCounts, LOG_SEVERITY_ERROR, LOG_SEVERITY_INFO, call_log_function, event_content,
+    log_statement, parse_log_function_name,
+};
 use crate::sink::postgres_pool::{DEFAULT_POOL_MAX_SIZE, PgPool, PgPooledClient};
 use crate::sink::sink_group::{SINK_ORDER_LAST, SinkGroupMember, SinkGroupRegistry};
 use crate::sink::{Result, Sink, SinkParam, SinkWriterParam};
 
 pub const POSTGRES_SINK: &str = "postgres";
+
+/// Whether the properties of a sink are those of a Postgres sink with a log function, which logs
+/// the drop of the sink (see [`crate::sink::postgres_log`]).
+pub fn has_log_function(properties: &BTreeMap<String, String>) -> bool {
+    properties
+        .get(crate::sink::CONNECTOR_TYPE_KEY)
+        .is_some_and(|connector| connector.eq_ignore_ascii_case(POSTGRES_SINK))
+        && properties.contains_key(crate::sink::postgres_log::LOG_FUNCTION_OPTION)
+}
 
 /// Number of times a chunk is written again after a connection failure before the sink fails.
 const MAX_RECONNECT_RETRIES: u32 = 5;
@@ -112,6 +125,11 @@ pub struct PostgresConfig {
     #[serde(default, rename = "pool.max_size")]
     #[serde_as(as = "Option<DisplayFromStr>")]
     pub pool_max_size: Option<usize>,
+    /// A function that the sink calls after each committed batch, with a severity and the
+    /// number of rows written (see [`crate::sink::postgres_log`]). Usually set in the connection
+    /// of the group.
+    #[serde(default)]
+    pub log_function: Option<String>,
 
     #[serde(flatten)]
     pub unknown_fields: std::collections::HashMap<String, String>,
@@ -233,7 +251,17 @@ impl PostgresConfig {
                 "`pool.max_size` must be greater than 0"
             )));
         }
+        config.quoted_log_function()?;
         Ok(config)
+    }
+
+    /// The quoted name of the log function, if any.
+    pub fn quoted_log_function(&self) -> Result<Option<String>> {
+        self.log_function
+            .as_deref()
+            .map(parse_log_function_name)
+            .transpose()
+            .map_err(SinkError::Config)
     }
 
     pub fn is_last_in_group(&self) -> bool {
@@ -256,6 +284,8 @@ impl PostgresConfig {
 #[derive(Debug)]
 pub struct PostgresSink {
     pub config: PostgresConfig,
+    /// The name of the sink, for the events of the log function.
+    sink_name: String,
     schema: Schema,
     pk_indices: Vec<usize>,
     is_append_only: bool,
@@ -264,49 +294,22 @@ pub struct PostgresSink {
 impl PostgresSink {
     pub fn new(
         config: PostgresConfig,
+        sink_name: String,
         schema: Schema,
         pk_indices: Vec<usize>,
         is_append_only: bool,
     ) -> Result<Self> {
         Ok(Self {
             config,
+            sink_name,
             schema,
             pk_indices,
             is_append_only,
         })
     }
-}
 
-impl EnforceSecret for PostgresSink {
-    fn enforce_secret<'a>(
-        prop_iter: impl Iterator<Item = &'a str>,
-    ) -> crate::error::ConnectorResult<()> {
-        for prop in prop_iter {
-            PostgresConfig::enforce_one(prop)?;
-        }
-        Ok(())
-    }
-}
-
-impl TryFrom<SinkParam> for PostgresSink {
-    type Error = SinkError;
-
-    fn try_from(param: SinkParam) -> std::result::Result<Self, Self::Error> {
-        let schema = param.schema();
-        let pk_indices = param.downstream_pk_or_empty();
-        let config = PostgresConfig::from_btreemap(param.properties)?;
-        PostgresSink::new(config, schema, pk_indices, param.sink_type.is_append_only())
-    }
-}
-
-impl Sink for PostgresSink {
-    type LogSinker = PostgresSinkWriter;
-
-    const SINK_NAME: &'static str = POSTGRES_SINK;
-
-    crate::impl_validate_sink_unknown_fields!();
-
-    async fn validate(&self) -> Result<()> {
+    /// Checks the target table of the sink.
+    async fn validate_target(&self) -> Result<()> {
         if !self.is_append_only && self.pk_indices.is_empty() {
             return Err(SinkError::Config(anyhow!(
                 "Primary key not defined for upsert Postgres sink (please define in `primary_key` field)"
@@ -401,6 +404,107 @@ impl Sink for PostgresSink {
         Ok(())
     }
 
+    /// Calls the log function of the sink, if any, with an event of the sink (see
+    /// [`crate::sink::postgres_log`]).
+    async fn log_event(
+        &self,
+        severity: &str,
+        event: &str,
+        error: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let Some(log_function) = self.config.quoted_log_function()? else {
+            return Ok(());
+        };
+        let table = format!("{}.{}", self.config.schema, self.config.table);
+        let mut fields = vec![("sink", self.sink_name.as_str()), ("table", table.as_str())];
+        if let Some(error) = error {
+            fields.push(("error", error));
+        }
+        let client = create_pg_client(
+            &self.config.pg_connection_config(),
+            tcp_keepalive_from_config(&self.config),
+        )
+        .await?;
+        call_log_function(
+            &client,
+            &log_function,
+            severity,
+            &event_content(event, &fields),
+        )
+        .await
+    }
+
+    /// Logs that the sink is dropped, before it stops. Called by the meta node; a failure is only
+    /// reported, the sink is dropped anyway.
+    pub async fn log_dropped(&self) {
+        if let Err(e) = self.log_event(LOG_SEVERITY_INFO, "dropped", None).await {
+            tracing::warn!(
+                error = %e.as_report(),
+                sink = %self.sink_name,
+                "failed to log the drop of a postgres sink"
+            );
+        }
+    }
+}
+
+impl EnforceSecret for PostgresSink {
+    fn enforce_secret<'a>(
+        prop_iter: impl Iterator<Item = &'a str>,
+    ) -> crate::error::ConnectorResult<()> {
+        for prop in prop_iter {
+            PostgresConfig::enforce_one(prop)?;
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<SinkParam> for PostgresSink {
+    type Error = SinkError;
+
+    fn try_from(param: SinkParam) -> std::result::Result<Self, Self::Error> {
+        let schema = param.schema();
+        let pk_indices = param.downstream_pk_or_empty();
+        let config = PostgresConfig::from_btreemap(param.properties)?;
+        PostgresSink::new(
+            config,
+            param.sink_name,
+            schema,
+            pk_indices,
+            param.sink_type.is_append_only(),
+        )
+    }
+}
+
+impl Sink for PostgresSink {
+    type LogSinker = PostgresSinkWriter;
+
+    const SINK_NAME: &'static str = POSTGRES_SINK;
+
+    crate::impl_validate_sink_unknown_fields!();
+
+    /// Logs the creation of the sink first (its log function, if any, must accept the call), then
+    /// checks the sink; a failed check is logged too.
+    async fn validate(&self) -> Result<()> {
+        self.log_event(LOG_SEVERITY_INFO, "created", None)
+            .await
+            .map_err(SinkError::Config)?;
+        let result = self.validate_target().await;
+        if let Err(e) = &result {
+            let error = e.to_report_string();
+            if let Err(log_error) = self
+                .log_event(LOG_SEVERITY_ERROR, "creation_failed", Some(&error))
+                .await
+            {
+                tracing::warn!(
+                    error = %log_error.as_report(),
+                    sink = %self.sink_name,
+                    "failed to log the failed creation of a postgres sink"
+                );
+            }
+        }
+        result
+    }
+
     async fn new_log_sinker(&self, writer_param: SinkWriterParam) -> Result<Self::LogSinker> {
         PostgresSinkWriter::new(
             self.config.clone(),
@@ -426,6 +530,10 @@ pub struct PostgresSinkWriter {
     raw_insert_sql: Arc<String>,
     raw_upsert_sql: Arc<String>,
     raw_delete_sql: Arc<String>,
+    /// The statement that calls the log function after each committed batch, if any.
+    raw_log_sql: Option<Arc<String>>,
+    /// The target table, as named in the log.
+    log_table: String,
 }
 
 impl PostgresSinkWriter {
@@ -468,6 +576,10 @@ impl PostgresSinkWriter {
             &pk_indices_lookup,
         );
         let raw_delete_sql = create_delete_sql(&schema, &config.schema, &config.table, &pk_indices);
+        let raw_log_sql = config
+            .quoted_log_function()?
+            .map(|name| Arc::new(log_statement(&name)));
+        let log_table = format!("{}.{}", config.schema, config.table);
 
         // Check the target table and the statements once, to fail early. This runs on a
         // connection of the pool: creating a sink opens no other connection.
@@ -506,6 +618,8 @@ impl PostgresSinkWriter {
             raw_insert_sql: Arc::new(raw_insert_sql),
             raw_upsert_sql: Arc::new(raw_upsert_sql),
             raw_delete_sql: Arc::new(raw_delete_sql),
+            raw_log_sql,
+            log_table,
         };
         Ok(writer)
     }
@@ -515,6 +629,9 @@ impl PostgresSinkWriter {
     /// unless the failure happened while committing, in which case the chunk may be written twice
     /// (the sink is at-least-once).
     async fn write_batch(&mut self, chunk: StreamChunk) -> Result<()> {
+        let log_content = self.raw_log_sql.as_ref().and_then(|_| {
+            BatchCounts::of_chunk(&chunk, self.is_append_only).log_content(&self.log_table)
+        });
         let mut attempt = 0;
         loop {
             let (result, connection_failed) = match self.pool.acquire().await {
@@ -527,7 +644,12 @@ impl PostgresSinkWriter {
                         self.write_batch_non_append_only(&mut client, &chunk).await
                     };
                     match result {
-                        Ok(()) => (Ok(()), false),
+                        Ok(()) => {
+                            if let (Some(sql), Some(content)) = (&self.raw_log_sql, &log_content) {
+                                self.call_log_function(&mut client, sql, content).await;
+                            }
+                            (Ok(()), false)
+                        }
                         Err(e) => {
                             let connection_failed = client.is_closed() || is_connection_error(&e);
                             // The state of the connection is unknown: do not reuse it.
@@ -552,6 +674,27 @@ impl PostgresSinkWriter {
                 }
                 result => return result,
             }
+        }
+    }
+
+    /// Calls the log function after the commit of a batch, outside its transaction. A failure is
+    /// only reported: the batch is committed, and writing it again would duplicate the log.
+    async fn call_log_function(&self, client: &mut PgPooledClient, sql: &str, content: &str) {
+        let result = async {
+            let statement = client.prepare_cached(sql).await?;
+            client
+                .execute(&statement, &[&LOG_SEVERITY_INFO, &content])
+                .await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!(
+                error = %e.as_report(),
+                table = %self.log_table,
+                "failed to call the log function of the postgres sink"
+            );
+            // A broken connection is dropped by the pool the next time it is taken.
         }
     }
 
