@@ -1,0 +1,12 @@
+# Selective barriers on, with the node configuration of `agg-mid-epoch-eviction.toml`: hash
+# aggregations flush their dirty groups after every chunk and the memory manager evicts every
+# cache entry older than its last tick.
+[meta.developer]
+enable_selective_barrier = true
+
+[streaming.developer]
+hash_agg_max_dirty_groups_heap_size = 1
+memory_controller_threshold_aggressive = 0.003
+memory_controller_threshold_graceful = 0.002
+memory_controller_threshold_stable = 0.001
+memory_controller_update_interval_ms = 10

@@ -320,6 +320,10 @@ where
 
             current_epoch.set(barrier.epoch.curr as i64);
 
+            // Probe of the scratch branch: barriers of a job being created.
+            if barrier.epoch.curr < (1 << 40) {
+                tracing::info!(target: "epoch_probe", point = "actor_collect", actor_id = %id, epoch = barrier.epoch.curr >> 16, "probe");
+            }
             // Collect barriers to local barrier manager
             self.barrier_manager.collect(id, &barrier);
 

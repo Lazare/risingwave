@@ -804,9 +804,20 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
             table.init_epoch(first_epoch).await?;
         }
 
+        // Probe of the scratch branch: where the time of the epoch goes.
+        let mut probe_epoch_start = std::time::Instant::now();
+        let mut probe_last_done = std::time::Instant::now();
+        let mut probe_wait_ns: u128 = 0;
+        let mut probe_apply_ns: u128 = 0;
+        let mut probe_early_flush_ns: u128 = 0;
+        let mut probe_early_flushes: u64 = 0;
+        let mut probe_rows: u64 = 0;
+        let mut probe_chunks: u64 = 0;
+
         #[for_await]
         for msg in input {
             let msg = msg?;
+            probe_wait_ns += probe_last_done.elapsed().as_nanos();
             vars.agg_group_cache.evict();
             match msg {
                 Message::Watermark(watermark) => {
@@ -820,24 +831,60 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                     }
                 }
                 Message::Chunk(chunk) => {
+                    probe_rows += chunk.cardinality() as u64;
+                    probe_chunks += 1;
+                    let probe_t = std::time::Instant::now();
                     Self::apply_chunk(&mut this, &mut vars, chunk).await?;
+                    probe_apply_ns += probe_t.elapsed().as_nanos();
 
                     if vars.dirty_groups.estimated_heap_size() >= vars.flush_dirty_groups_heap_size
                     {
+                        let probe_t = std::time::Instant::now();
                         // flush dirty groups if heap size is too large, to better prevent from OOM
                         #[for_await]
                         for chunk in Self::flush_data_before_barrier(&mut this, &mut vars) {
                             yield Message::Chunk(chunk?);
                         }
+                        probe_early_flush_ns += probe_t.elapsed().as_nanos();
+                        probe_early_flushes += 1;
                     }
 
                     Self::try_flush_data(&mut this).await?;
                 }
                 Message::Barrier(barrier) => {
+                    let probe_dirty = vars.dirty_groups.len();
+                    let probe_dirty_bytes = vars.dirty_groups.estimated_heap_size();
+                    let probe_epoch_ms = probe_epoch_start.elapsed().as_millis() as u64;
+                    let probe_t = std::time::Instant::now();
                     #[for_await]
                     for chunk in Self::flush_data(&mut this, &mut vars) {
                         yield Message::Chunk(chunk?);
                     }
+                    if barrier.epoch.curr < (1 << 40) {
+                        tracing::info!(
+                            target: "epoch_probe",
+                            point = "agg_barrier",
+                            actor_id = %actor_id,
+                            epoch = barrier.epoch.curr >> 16,
+                            epoch_ms = probe_epoch_ms,
+                            rows = probe_rows,
+                            chunks = probe_chunks,
+                            dirty = probe_dirty,
+                            dirty_bytes = probe_dirty_bytes,
+                            wait_ms = (probe_wait_ns / 1_000_000) as u64,
+                            apply_ms = (probe_apply_ns / 1_000_000) as u64,
+                            early_flushes = probe_early_flushes,
+                            early_flush_ms = (probe_early_flush_ns / 1_000_000) as u64,
+                            barrier_flush_ms = probe_t.elapsed().as_millis() as u64,
+                            "probe"
+                        );
+                    }
+                    probe_wait_ns = 0;
+                    probe_apply_ns = 0;
+                    probe_early_flush_ns = 0;
+                    probe_early_flushes = 0;
+                    probe_rows = 0;
+                    probe_chunks = 0;
                     // Every group has been flushed.
                     vars.flush_dirty_groups_heap_size = this.max_dirty_groups_heap_size;
                     vars.metrics.agg_pinned_dirty_groups_count.set(0);
@@ -892,8 +939,10 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                             });
                         }
                     }
+                    probe_epoch_start = std::time::Instant::now();
                 }
             }
+            probe_last_done = std::time::Instant::now();
         }
     }
 }

@@ -206,6 +206,10 @@ impl DispatchExecutorInner {
                 if barrier_batch.is_empty() {
                     return Ok(());
                 }
+                // Probe of the scratch branch: barriers of a job being created.
+                let probe_epoch = barrier_batch[0].epoch.curr;
+                let probe_len = barrier_batch.len();
+                let probe_start = Instant::now();
                 // Only the first barrier in a batch can be mutation.
                 let mutation = barrier_batch[0].mutation.clone();
                 self.pre_mutate_dispatchers(&mutation).await?;
@@ -230,6 +234,9 @@ impl DispatchExecutorInner {
                         await_with_metrics(fut, metrics).await;
                     })
                     .await;
+                if probe_epoch < (1 << 40) {
+                    tracing::info!(target: "epoch_probe", point = "dispatch", actor_id = %self.actor_id, epoch = probe_epoch >> 16, batch = probe_len, ms = probe_start.elapsed().as_millis() as u64, "probe");
+                }
                 self.post_mutate_dispatchers(&mutation)?;
             }
             MessageBatch::Watermark(watermark) => {

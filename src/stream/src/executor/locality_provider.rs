@@ -660,6 +660,14 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
             pin_mut!(snapshot_stream);
 
             'backfill_loop: loop {
+                // Probe of the scratch branch: where the time of the epoch goes.
+                let probe_epoch_start = std::time::Instant::now();
+                let mut probe_select_ns: u128 = 0;
+                let mut probe_yield_ns: u128 = 0;
+                let mut probe_iters: u64 = 0;
+                let mut probe_snapshot_chunks: u64 = 0;
+                let mut probe_upstream_chunks: u64 = 0;
+                let mut probe_wait_start: Option<std::time::Instant> = None;
                 let mut cur_barrier_snapshot_processed_rows: u64 = 0;
                 let mut cur_barrier_upstream_processed_rows: u64 = 0;
                 let mut upstream_buffer_applications: usize = 0;
@@ -723,6 +731,7 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                         && max_snapshot_duration.is_some_and(|max| epoch_start.elapsed() > max)
                     {
                         snapshot_waits_for_barrier = true;
+                        probe_wait_start = Some(std::time::Instant::now());
                         static LOG_SUPPRESSOR: LazyLock<LogSuppressor> =
                             LazyLock::new(|| LogSuppressor::per_minute(1));
                         if let Ok(suppressed_count) = LOG_SUPPRESSOR.check() {
@@ -736,6 +745,7 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                         }
                     }
 
+                    let probe_t = std::time::Instant::now();
                     let next = if snapshot_waits_for_barrier {
                         FutureEither::Left(upstream.next().await)
                     } else {
@@ -749,6 +759,8 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                             FutureEither::Right((msg, _)) => FutureEither::Right(msg),
                         }
                     };
+                    probe_select_ns += probe_t.elapsed().as_nanos();
+                    probe_iters += 1;
 
                     match next {
                         FutureEither::Left(msg) => match msg.transpose()? {
@@ -757,6 +769,7 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                                 break barrier;
                             }
                             Some(Message::Chunk(chunk)) => {
+                                probe_upstream_chunks += 1;
                                 // Buffer the upstream chunk.
                                 let chunk = chunk.compact_vis();
                                 upstream_chunk_buffer_bytes += chunk.estimated_heap_size();
@@ -785,7 +798,10 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                                         &mut backfill_state,
                                         &mut cur_barrier_snapshot_processed_rows,
                                     )?;
+                                    let probe_t = std::time::Instant::now();
                                     yield Message::Chunk(chunk);
+                                    probe_yield_ns += probe_t.elapsed().as_nanos();
+                                    probe_snapshot_chunks += 1;
                                 }
                                 // If append_one_row returns None, row is buffered but no chunk is produced yet
                                 // Progress will be updated when the builder is consumed later
@@ -824,6 +840,22 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                     }
                 };
 
+                let probe_barrier_recv = std::time::Instant::now();
+                tracing::info!(
+                    target: "epoch_probe",
+                    point = "lp_barrier",
+                    actor_id = %self.actor_id,
+                    epoch = barrier.epoch.curr >> 16,
+                    epoch_ms = probe_epoch_start.elapsed().as_millis() as u64,
+                    select_ms = (probe_select_ns / 1_000_000) as u64,
+                    yield_ms = (probe_yield_ns / 1_000_000) as u64,
+                    iters = probe_iters,
+                    snapshot_chunks = probe_snapshot_chunks,
+                    upstream_chunks = probe_upstream_chunks,
+                    waited = probe_wait_start.is_some(),
+                    waited_ms = probe_wait_start.map_or(0, |t| t.elapsed().as_millis() as u64),
+                    "probe"
+                );
                 // Consume remaining rows from builders at barrier
                 for (vnode, builder) in &mut builders {
                     if let Some(data_chunk) = builder.consume_all() {
@@ -889,6 +921,16 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                     .backfill_upstream_output_row_count
                     .inc_by(cur_barrier_upstream_processed_rows);
 
+                tracing::info!(
+                    target: "epoch_probe",
+                    point = "lp_yield_barrier",
+                    actor_id = %self.actor_id,
+                    epoch = barrier.epoch.curr >> 16,
+                    snapshot_rows = cur_barrier_snapshot_processed_rows,
+                    upstream_rows = cur_barrier_upstream_processed_rows,
+                    after_recv_ms = probe_barrier_recv.elapsed().as_millis() as u64,
+                    "probe"
+                );
                 yield Message::Barrier(barrier);
 
                 if should_refresh_snapshot {
