@@ -23,8 +23,9 @@ pub enum LocalityBackfillExpressions {
     #[default]
     SingleColumn,
 
-    /// Only the expressions of one column that the planner proves injective.
-    Injective,
+    /// Only the expressions of one column that the planner proves strictly monotone (injective
+    /// and keeping the order of the column, or reversing it).
+    OrderPreserving,
 
     /// Only plain column references.
     None,
@@ -36,12 +37,12 @@ impl FromStr for LocalityBackfillExpressions {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.eq_ignore_ascii_case("single_column") {
             Ok(Self::SingleColumn)
-        } else if s.eq_ignore_ascii_case("injective") {
-            Ok(Self::Injective)
+        } else if s.eq_ignore_ascii_case("order_preserving") {
+            Ok(Self::OrderPreserving)
         } else if s.eq_ignore_ascii_case("none") {
             Ok(Self::None)
         } else {
-            Err("expect one of [single_column, injective, none]")
+            Err("expect one of [single_column, order_preserving, none]")
         }
     }
 }
@@ -50,7 +51,7 @@ impl std::fmt::Display for LocalityBackfillExpressions {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SingleColumn => write!(f, "single_column"),
-            Self::Injective => write!(f, "injective"),
+            Self::OrderPreserving => write!(f, "order_preserving"),
             Self::None => write!(f, "none"),
         }
     }

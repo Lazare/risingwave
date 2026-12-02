@@ -459,8 +459,8 @@ impl ToStream for LogicalProject {
                 let expr = &self.exprs()[col];
                 let keeps_locality = match expressions {
                     LocalityBackfillExpressions::SingleColumn => expr.is_pure(),
-                    LocalityBackfillExpressions::Injective => {
-                        expr.is_pure() && is_injective_in_one_column(expr)
+                    LocalityBackfillExpressions::OrderPreserving => {
+                        expr.is_pure() && is_strictly_monotone_in_one_column(expr)
                     }
                     LocalityBackfillExpressions::None => false,
                 };
@@ -481,22 +481,24 @@ impl ToStream for LogicalProject {
     }
 }
 
-/// `locality_backfill_through_expressions = injective`: whether `expr`, an expression of one
-/// column, gives different values for different values of that column, so that the rows of one
-/// value of `expr` are the rows of one value of the column and keep its locality. Proven for a
-/// column reference, a cast of an integer to a wider integer, to `numeric` or to `varchar`, of a
-/// `date` to a timestamp, adding or subtracting a constant to an integer, multiplying one by a
-/// non-zero constant, negating one, and concatenating a constant to a string. Not for `numeric`
-/// and float arithmetic (rounding), hashes, `%`, `/`, `extract`, `abs`, `lower`, user
-/// functions...
-fn is_injective_in_one_column(expr: &ExprImpl) -> bool {
+/// `locality_backfill_through_expressions = order_preserving`: whether `expr`, an expression of
+/// one column, is strictly monotone in that column: different values of the column give different
+/// values, in the same order (or the reverse order). The rows of one value of `expr` are then the
+/// rows of one value of the column, and they arrive in the order of `expr`, so that the consumer
+/// writes its state in order. Proven for a column reference, a cast of an integer to a wider
+/// integer or to `numeric`, of a `date` to a timestamp, adding or subtracting a constant to an
+/// integer, multiplying one by a non-zero constant, negating one, and a constant prefix of a
+/// string. Not for `numeric` and float arithmetic (rounding), casts to strings (`'10' < '9'`),
+/// a constant suffix of a string (`'a' || 'x' > 'ab' || 'x'`), hashes, `%`, `/`, `extract`,
+/// `abs`, `lower`, user functions...
+fn is_strictly_monotone_in_one_column(expr: &ExprImpl) -> bool {
     use risingwave_common::types::{DataType, Int256, ScalarImpl};
 
     use crate::expr::ExprType;
 
     // Integers only: they fail on overflow instead of rounding (`numeric` rounds beyond its
     // precision, floats round).
-    fn exact_number(data_type: &DataType) -> bool {
+    fn integer(data_type: &DataType) -> bool {
         matches!(
             data_type,
             DataType::Int16 | DataType::Int32 | DataType::Int64 | DataType::Int256
@@ -537,7 +539,7 @@ fn is_injective_in_one_column(expr: &ExprImpl) -> bool {
                     };
                     let from = input.return_type();
                     let widening = match (integer_width(&from), &return_type) {
-                        (Some(_), DataType::Decimal | DataType::Varchar) => true,
+                        (Some(_), DataType::Decimal) => true,
                         (Some(from_width), to) => {
                             integer_width(to).is_some_and(|to_width| to_width > from_width)
                         }
@@ -546,15 +548,15 @@ fn is_injective_in_one_column(expr: &ExprImpl) -> bool {
                         }
                         _ => false,
                     };
-                    widening && is_injective_in_one_column(input)
+                    widening && is_strictly_monotone_in_one_column(input)
                 }
                 ExprType::Neg => {
                     let [input] = inputs else {
                         return false;
                     };
-                    exact_number(&return_type) && is_injective_in_one_column(input)
+                    integer(&return_type) && is_strictly_monotone_in_one_column(input)
                 }
-                ExprType::Add | ExprType::Subtract | ExprType::Multiply | ExprType::ConcatOp => {
+                ExprType::Add | ExprType::Subtract | ExprType::Multiply => {
                     let [lhs, rhs] = inputs else {
                         return false;
                     };
@@ -564,14 +566,22 @@ fn is_injective_in_one_column(expr: &ExprImpl) -> bool {
                         (Some(constant), None) => (rhs, constant),
                         _ => return false,
                     };
-                    let type_ok = match call.func_type() {
-                        ExprType::ConcatOp => return_type == DataType::Varchar,
-                        ExprType::Multiply => {
-                            exact_number(&return_type) && non_zero_integer(constant)
-                        }
-                        _ => exact_number(&return_type),
+                    let constant_ok =
+                        call.func_type() != ExprType::Multiply || non_zero_integer(constant);
+                    integer(&return_type)
+                        && constant_ok
+                        && is_strictly_monotone_in_one_column(column)
+                }
+                ExprType::ConcatOp => {
+                    // Only a constant prefix: `'p' || s` keeps the order of `s`.
+                    let [lhs, rhs] = inputs else {
+                        return false;
                     };
-                    type_ok && is_injective_in_one_column(column)
+                    return_type == DataType::Varchar
+                        && rhs.return_type() == DataType::Varchar
+                        && non_null_constant(lhs).is_some()
+                        && non_null_constant(rhs).is_none()
+                        && is_strictly_monotone_in_one_column(rhs)
                 }
                 _ => false,
             }
