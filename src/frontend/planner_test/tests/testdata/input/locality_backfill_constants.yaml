@@ -1,0 +1,81 @@
+# Locality columns that hold the same constant in every row do not split the rows into groups:
+# they are left out of the locality asked from the input, and no locality provider is placed when
+# all of them are constant, whatever `locality_backfill_through_joins` and
+# `locality_backfill_through_expressions` say.
+- name: "join on a constant key with a one-row side"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table t (id int primary key, v int);
+    create table g (x int);
+    select t.id, t.v, s.m
+    from (select id, v, 1 as one from t) t
+    join (select max(x) as m, 1 as one from g) s on t.one = s.one;
+  expected_outputs:
+    - stream_plan
+- name: "left join on a constant key with a one-row side, upstream modes"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_joins = false;
+    set locality_backfill_through_expressions = single_column;
+    create table t (id int primary key, v int);
+    create table g (x int);
+    select t.id, t.v, s.m
+    from (select id, v, 1 as one from t) t
+    left join (select max(x) as m, 1 as one from g) s on t.one = s.one;
+  expected_outputs:
+    - stream_plan
+- name: "constant key of a shared one-row side"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table t (id int primary key, v int);
+    create table u (id int primary key, w int);
+    create table g (x int);
+    with s as (select max(x) as m, 1 as one from g)
+    select t.id, s.m from (select id, 1 as one from t) t join s on t.one = s.one
+    union all
+    select u.id, s.m from (select id, 1 as one from u) u join s on u.one = s.one;
+  expected_outputs:
+    - stream_plan
+- name: "constant tags of the branches of a union"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table a (k int primary key, x int);
+    create table b (k int primary key, y int);
+    select k, tag, count(*) from (
+      select k, 'a' as tag from a
+      union all
+      select k, 'b' as tag from b
+    ) u group by k, tag;
+  expected_outputs:
+    - stream_plan
+- name: "constant tags of the branches of a union, upstream modes"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_joins = false;
+    set locality_backfill_through_expressions = single_column;
+    create table a (k int primary key, x int);
+    create table b (k int primary key, y int);
+    select k, tag, count(*) from (
+      select k, 'a' as tag from a
+      union all
+      select k, 'b' as tag from b
+    ) u group by k, tag;
+  expected_outputs:
+    - stream_plan
+- name: "constant column of a shared aggregation"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table t (id int primary key, k int, v int);
+    create table r (id int primary key, one int);
+    with c as (select k, 1 as one, sum(v) as total from t group by k, 1)
+    select c.k, c.total, r.id from c join r on c.one = r.one
+    union all
+    select c.k, c.total, null from c where c.total > 10;
+  expected_outputs:
+    - stream_plan

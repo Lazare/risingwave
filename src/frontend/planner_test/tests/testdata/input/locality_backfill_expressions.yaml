@@ -140,7 +140,7 @@
     select a.k::varchar || '-x' as g, count(*) from a join b on a.k = b.k group by a.k::varchar || '-x';
   expected_outputs:
     - stream_plan
-- name: "integer division, not order preserving"
+- name: "integer division, monotone but not strictly"
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -148,5 +148,111 @@
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k / 10 as g, count(*) from a join b on a.k = b.k group by a.k / 10;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: join key then an expression of two columns, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k, a.x + b.v as s, count(*) from a join b on a.k = b.k group by a.k, a.x + b.v;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: join key then an expression of two columns, single_column"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = single_column;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k, a.x + b.v as s, count(*) from a join b on a.k = b.k group by a.k, a.x + b.v;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: strictly monotone expression of the join key then a hash, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k + 1 as g, md5(b.v::varchar) as h, count(*) from a join b on a.k = b.k group by a.k + 1, md5(b.v::varchar);
+  expected_outputs:
+    - stream_plan
+- name: "prefix: the first column does not map, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.x + b.v as s, a.k, count(*) from a join b on a.k = b.k group by a.x + b.v, a.k;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: a strict part of a two-column join key is not enough, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int, x int, primary key (k, x));
+    create table b (id int primary key, k int, v int);
+    select a.k, a.x % 7 as m, count(*) from a join b on a.k = b.k and a.x = b.v group by a.k, a.x % 7;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: an index on the first column, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table t (id int primary key, k int, x int);
+    create index t_k on t (k) include (x);
+    select k, x % 10 as m, count(*) from t group by k, x % 10;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: an index on the first column, single_column"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = single_column;
+    create table t (id int primary key, k int, x int);
+    create index t_k on t (k) include (x);
+    select k, x % 10 as m, count(*) from t group by k, x % 10;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: a union of a join and of an index, order_preserving"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    create table t (id int primary key, k int, x int);
+    create index t_k on t (k) include (x);
+    select k, s, count(*) from (
+      select a.k, a.x + b.v as s from a join b on a.k = b.k
+      union all
+      select k, x * id as s from t
+    ) u group by k, s;
+  expected_outputs:
+    - stream_plan
+- name: "date_trunc, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts);
+  expected_outputs:
+    - stream_plan
+- name: "left, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select left(a.s, 3) as p, count(*) from a join b on a.s = b.s group by left(a.s, 3);
   expected_outputs:
     - stream_plan

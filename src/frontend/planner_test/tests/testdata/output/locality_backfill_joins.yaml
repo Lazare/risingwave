@@ -659,3 +659,107 @@
         │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
         └─StreamExchange { dist: HashShard(b.k) }
           └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: shared aggregation grouped by the key of the join above it, no provider above the share
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table s (id int primary key, k int, v int);
+    create table r (id int primary key, k int, w int);
+    with c as (select k, sum(v) as total from s group by k)
+    select c.k, c.total, r.w from c join r on c.k = r.k
+    union all
+    select c.k, c.total, null::int from c where c.total > 10;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, total, w, s.k(hidden), r.id(hidden), $src(hidden)], stream_key: [s.k, r.id, $src], pk_columns: [s.k, r.id, $src], pk_conflict: NoCheck }
+    └─StreamUnion { all: true }
+      ├─StreamExchange { dist: HashShard(s.k, r.id, 0:Int32) }
+      │ └─StreamProject { exprs: [s.k, $expr1, r.w, s.k, r.id, 0:Int32] }
+      │   └─StreamHashJoin { type: Inner, predicate: s.k = r.k, output: [s.k, $expr1, r.w, r.k, r.id] }
+      │     ├─StreamExchange { dist: HashShard(s.k) }
+      │     │ └─StreamShare { id: 5 }
+      │     │   └─StreamProject { exprs: [s.k, Case((count(s.v) = 0:Int64), null:Int64, sum(s.v)) as $expr1] }
+      │     │     └─StreamHashAgg { group_key: [s.k], aggs: [sum(s.v), count(s.v), count] }
+      │     │       └─StreamLocalityProvider { locality_columns: [s.k] }
+      │     │         └─StreamExchange { dist: HashShard(s.k) }
+      │     │           └─StreamTableScan { table: s, columns: [s.k, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+      │     └─StreamExchange { dist: HashShard(r.k) }
+      │       └─StreamLocalityProvider { locality_columns: [r.k] }
+      │         └─StreamExchange { dist: HashShard(r.k) }
+      │           └─StreamTableScan { table: r, columns: [r.k, r.w, r.id], stream_scan_type: SnapshotBackfill, stream_key: [r.id], pk: [id], dist: UpstreamHashShard(r.id) }
+      └─StreamExchange { dist: HashShard(s.k, null:Int32, 1:Int32) }
+        └─StreamProject { exprs: [s.k, $expr1, null:Int32, s.k, null:Int32, 1:Int32] }
+          └─StreamFilter { predicate: ($expr1 > 10:Int32) }
+            └─StreamShare { id: 5 }
+              └─StreamProject { exprs: [s.k, Case((count(s.v) = 0:Int64), null:Int64, sum(s.v)) as $expr1] }
+                └─StreamHashAgg { group_key: [s.k], aggs: [sum(s.v), count(s.v), count] }
+                  └─StreamLocalityProvider { locality_columns: [s.k] }
+                    └─StreamExchange { dist: HashShard(s.k) }
+                      └─StreamTableScan { table: s, columns: [s.k, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: the same with the rule off, the provider above the share stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_joins = false;
+    create table s (id int primary key, k int, v int);
+    create table r (id int primary key, k int, w int);
+    with c as (select k, sum(v) as total from s group by k)
+    select c.k, c.total, r.w from c join r on c.k = r.k
+    union all
+    select c.k, c.total, null::int from c where c.total > 10;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, total, w, s.k(hidden), r.id(hidden), $src(hidden)], stream_key: [s.k, r.id, $src], pk_columns: [s.k, r.id, $src], pk_conflict: NoCheck }
+    └─StreamUnion { all: true }
+      ├─StreamExchange { dist: HashShard(s.k, r.id, 0:Int32) }
+      │ └─StreamProject { exprs: [s.k, $expr1, r.w, s.k, r.id, 0:Int32] }
+      │   └─StreamHashJoin { type: Inner, predicate: s.k = r.k, output: [s.k, $expr1, r.w, r.k, r.id] }
+      │     ├─StreamExchange { dist: HashShard(s.k) }
+      │     │ └─StreamLocalityProvider { locality_columns: [s.k] }
+      │     │   └─StreamExchange [no_shuffle] { dist: UpstreamHashShard(s.k) }
+      │     │     └─StreamShare { id: 5 }
+      │     │       └─StreamProject { exprs: [s.k, Case((count(s.v) = 0:Int64), null:Int64, sum(s.v)) as $expr1] }
+      │     │         └─StreamHashAgg { group_key: [s.k], aggs: [sum(s.v), count(s.v), count] }
+      │     │           └─StreamLocalityProvider { locality_columns: [s.k] }
+      │     │             └─StreamExchange { dist: HashShard(s.k) }
+      │     │               └─StreamTableScan { table: s, columns: [s.k, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+      │     └─StreamExchange { dist: HashShard(r.k) }
+      │       └─StreamLocalityProvider { locality_columns: [r.k] }
+      │         └─StreamExchange { dist: HashShard(r.k) }
+      │           └─StreamTableScan { table: r, columns: [r.k, r.w, r.id], stream_scan_type: SnapshotBackfill, stream_key: [r.id], pk: [id], dist: UpstreamHashShard(r.id) }
+      └─StreamExchange { dist: HashShard(s.k, null:Int32, 1:Int32) }
+        └─StreamProject { exprs: [s.k, $expr1, null:Int32, s.k, null:Int32, 1:Int32] }
+          └─StreamFilter { predicate: ($expr1 > 10:Int32) }
+            └─StreamShare { id: 5 }
+              └─StreamProject { exprs: [s.k, Case((count(s.v) = 0:Int64), null:Int64, sum(s.v)) as $expr1] }
+                └─StreamHashAgg { group_key: [s.k], aggs: [sum(s.v), count(s.v), count] }
+                  └─StreamLocalityProvider { locality_columns: [s.k] }
+                    └─StreamExchange { dist: HashShard(s.k) }
+                      └─StreamTableScan { table: s, columns: [s.k, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: shared table scan whose locality needs an index, the provider above the share stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table s (id int primary key, k int, v int);
+    create index s_k on s (k) include (v);
+    with c as (select k, v from s where v > 0)
+    select k, count(*) from c group by k
+    union all
+    select v, count(*) from c group by v;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, count, $src(hidden)], stream_key: [k, $src], pk_columns: [k, $src], pk_conflict: NoCheck }
+    └─StreamUnion { all: true }
+      ├─StreamExchange { dist: HashShard(s.k, 0:Int32) }
+      │ └─StreamProject { exprs: [s.k, count, 0:Int32] }
+      │   └─StreamHashAgg { group_key: [s.k], aggs: [count] }
+      │     └─StreamLocalityProvider { locality_columns: [s.k] }
+      │       └─StreamExchange { dist: HashShard(s.k) }
+      │         └─StreamShare { id: 2 }
+      │           └─StreamFilter { predicate: (s.v > 0:Int32) }
+      │             └─StreamTableScan { table: s, columns: [s.k, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+      └─StreamExchange { dist: HashShard(s.v, 1:Int32) }
+        └─StreamProject { exprs: [s.v, count, 1:Int32] }
+          └─StreamHashAgg { group_key: [s.v], aggs: [count] }
+            └─StreamLocalityProvider { locality_columns: [s.v] }
+              └─StreamExchange { dist: HashShard(s.v) }
+                └─StreamShare { id: 2 }
+                  └─StreamFilter { predicate: (s.v > 0:Int32) }
+                    └─StreamTableScan { table: s, columns: [s.k, s.v, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }

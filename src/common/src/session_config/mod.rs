@@ -1231,7 +1231,9 @@ pub struct SessionConfig {
     /// key of a join below it, in the order of the key (an aggregation grouped by the join key, a
     /// join on the same key, ...), uses the locality that the join gets on its key from its
     /// inputs, instead of a locality provider that buffers the whole output of the join. Also
-    /// through a `UNION ALL` of such joins. Defaults to true.
+    /// through a `UNION ALL` of such joins, and through a shared sub-plan whose input has the
+    /// locality as it is (an aggregation or a join that gets it from its own inputs). Defaults
+    /// to true.
     #[parameter(default = true, flags = "SESSION_INIT")]
     locality_backfill_through_joins: bool,
 
@@ -1242,8 +1244,10 @@ pub struct SessionConfig {
     /// the order of the column (a hash). `order_preserving`: only the expressions of one column that the planner
     /// proves strictly monotone (casts to wider numbers, adding, subtracting or multiplying an
     /// integer by a constant, negation, a constant prefix of a string), whose rows arrive in their
-    /// own order. `none`: only plain column references, a locality provider goes above any other
-    /// projection. Defaults to `order_preserving`.
+    /// own order; when only a prefix of the columns keeps it, the prefix is asked from the input
+    /// (each value of all the columns lies within one run of the prefix). `none`: only plain
+    /// column references, a locality provider goes above any other projection. Defaults to
+    /// `order_preserving`.
     #[parameter(default = LocalityBackfillExpressions::OrderPreserving, flags = "SESSION_INIT")]
     locality_backfill_through_expressions: LocalityBackfillExpressions,
 
