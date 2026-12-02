@@ -19,6 +19,7 @@ use fixedbitset::FixedBitSet;
 use itertools::{EitherOrBoth, Itertools};
 use pretty_xmlish::{Pretty, XmlNode};
 use risingwave_common::types::DataType;
+use risingwave_common::util::iter_util::ZipEqFast;
 use risingwave_expr::bail;
 use risingwave_pb::expr::expr_node::PbType;
 use risingwave_pb::plan_common::{AsOfJoinDesc, JoinType, PbAsOfJoinInequalityType};
@@ -627,7 +628,7 @@ impl LogicalJoin {
             cols.len() >= eq_indexes.len()
                 && eq_indexes
                     .iter()
-                    .zip(&cols[..eq_indexes.len()])
+                    .zip_eq_fast(&cols[..eq_indexes.len()])
                     .all(|(&(l, r), col)| match *col {
                         Side::Left(c) => use_left && left_equal(c, l),
                         Side::Right(c) => use_right && right_equal(c, r),
