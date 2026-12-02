@@ -6,10 +6,11 @@
     create table jkn_b (id int primary key, k int, w int);
     create table jkn_c (id int primary key, k int not null, w int);
   expected_outputs: []
-- name: variable off by default
+- name: variable off
   before:
   - tables
   sql: |
+    set batch_join_keys_not_null = false;
     select * from jkn_a a join jkn_b b on a.k = b.k;
   expected_outputs:
   - batch_plan

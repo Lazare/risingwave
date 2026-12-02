@@ -42,8 +42,10 @@ Two workflows (see [ci-validation](evolutions/ci-validation.md)) check each bran
 
 `integration/v3.1.2-plan-reduction` is `integration/v3.1.2` plus a stack of prototype branches
 (`proto/*`), mostly optimizer rules, merged through intermediate branches (`proto/plan-reduction-int*`).
-Every rule of this line is behind a session variable that is **off by default**, except the
-[locality backfill rules](evolutions/locality-backfill-rules.md) (on by default since rc14). Images
+Every rule of this line is behind a session variable. The
+[locality backfill rules](evolutions/locality-backfill-rules.md) are on by default since rc14, and
+the rules that never change a result and only remove work are on by default since rc15 (see
+[Defaults since rc15](#defaults-since-rc15)); every other rule is **off by default**. Images
 of this line are built with the [multi-arch workflow](evolutions/ci-multiarch-image.md) and tagged
 `integration-v3.1.2-plan-reduction-rc<N>`; **rc8** (commit `ef92fca4cd`) is the current one. The
 main design note of the line is `docs/dev/src/design/streaming-plan-reduction.md` (it covers batch
@@ -66,6 +68,43 @@ The plan-reduction variables carry the `SESSION_INIT` flag: they can be set per 
 a default for every session (`ALTER SYSTEM SET`), or in the `[session_init]` section of
 `risingwave.toml` (values quoted; only seeds parameters not yet persisted). Streaming variables act
 when a streaming job is created: existing jobs keep their plan until they are recreated.
+
+### Defaults since rc15
+
+A rule is on by default when it is exact for every input (`NULL`s, duplicates, empty inputs,
+retractions, watermarks; no fallible expression evaluated on rows the original plan did not
+evaluate) and its plan is never worse than the original one: it only removes operators, state,
+scans, exchanges or rows, or replaces an operator by a cheaper one, without any choice made on
+estimates, widths or learned ratios (deterministic, infallible predicates derived or pushed below
+a join count as removing rows). The other rules trade one cost for another, rely on estimates, or
+evaluate expressions on more rows, and stay off.
+
+On by default since rc15:
+
+- streaming: `streaming_prune_empty_relation`, `streaming_simplify_on_unique_key`,
+  `streaming_preserve_mv_key`, `streaming_merge_lookups_under_dedup`,
+  `streaming_merge_union_scans`, `streaming_status_ladder_case`,
+  `streaming_simplify_null_join_keys`, `streaming_distributed_union`,
+  `streaming_null_safe_eq_to_eq`, `streaming_simplify_exists_subquery`,
+  `streaming_reduce_outer_joins`, `streaming_inline_values_join`,
+  `streaming_derive_or_restrictions`, `streaming_or_join_to_union` (a join it rewrites could not be
+  planned in streaming otherwise), `streaming_set_operation_to_count`,
+  `streaming_merge_set_operation_filters`, `streaming_reduce_group_keys`,
+  `streaming_prune_null_union_branches`, `streaming_fold_null_contradictions`,
+  `streaming_simplify_in_lists_and_coalesce`, `streaming_push_filters_below_group_topn`;
+- batch: `batch_simplify_column_facts`, `batch_simplify_on_unique_key`,
+  `batch_status_ladder_case`, `batch_rewrite_lag_duplicates`,
+  `batch_reduce_keys_after_conversions`, `batch_simplify_null_join_keys`,
+  `batch_null_safe_eq_to_eq`, `batch_simplify_exists_subquery`, `batch_reduce_outer_joins`,
+  `batch_inline_values_join`, `batch_derive_or_restrictions`,
+  `batch_merge_set_operation_filters`, `batch_reduce_group_keys`,
+  `batch_prune_null_union_branches`, `batch_join_keys_not_null`, `batch_date_range_predicates`,
+  `batch_fold_null_contradictions`, `batch_simplify_in_lists_and_coalesce`,
+  `batch_streaming_unordered_group_topn`, `batch_push_filters_below_group_topn`.
+
+A new default only reaches a **new cluster**: the meta node stores every session parameter at
+startup and the stored value wins over the built-in default, so a cluster that already ran an
+earlier image keeps `false` until `ALTER SYSTEM SET <variable> = true` (or `= DEFAULT`).
 
 ## Index
 
@@ -90,21 +129,21 @@ in any image), **in progress** (no published code).
 | [Default license](evolutions/license.md) | operations | `fork/license` | integrated | none |
 | [Multi-arch image workflow](evolutions/ci-multiarch-image.md) | tooling | `fork/ci-multiarch-image` | integrated | workflow inputs |
 | [Validation workflows and rebuild script](evolutions/ci-validation.md) | tooling | `fork/ci-validation` | integrated | `check/**`, `validate/**` |
-| [Column facts and empty relations](evolutions/column-facts-and-empty-relations.md) | optimizer rule | `proto/streaming-prune-empty-relation`, `proto/plan-reduction-batch-keys` | prototype in rc4 (batch rc5) | `streaming_prune_empty_relation`, `batch_simplify_column_facts` (false) |
-| [Unique-key simplifications](evolutions/unique-key-simplifications.md) | optimizer rule | same | prototype in rc4 (batch rc5) | `streaming_simplify_on_unique_key`, `batch_simplify_on_unique_key` (false) |
+| [Column facts and empty relations](evolutions/column-facts-and-empty-relations.md) | optimizer rule | `proto/streaming-prune-empty-relation`, `proto/plan-reduction-batch-keys` | prototype in rc4 (batch rc5) | `streaming_prune_empty_relation`, `batch_simplify_column_facts` (true since rc15) |
+| [Unique-key simplifications](evolutions/unique-key-simplifications.md) | optimizer rule | same | prototype in rc4 (batch rc5) | `streaming_simplify_on_unique_key`, `batch_simplify_on_unique_key` (true since rc15) |
 | [Repeated lookup merge](evolutions/repeated-lookup-merge.md) | optimizer rule | `proto/streaming-merge-repeated-lookups`, `proto/plan-reduction-flat-lookups`, `proto/plan-reduction-batch-keys` | prototype in rc4 (batch rc5) | `streaming_merge_repeated_lookups`, `batch_merge_repeated_lookups` (false) |
-| [Duplicates a consumer does not see](evolutions/lookups-under-dedup.md) | optimizer rule | `proto/plan-reduction-flat-lookups` | prototype in rc4 | `streaming_merge_lookups_under_dedup` (false) |
+| [Duplicates a consumer does not see](evolutions/lookups-under-dedup.md) | optimizer rule | `proto/plan-reduction-flat-lookups` | prototype in rc4 | `streaming_merge_lookups_under_dedup` (true since rc15) |
 | [Union join factoring](evolutions/union-join-factoring.md) | optimizer rule | `proto/streaming-merge-repeated-lookups`, `proto/plan-reduction-union-derived`, `proto/plan-reduction-batch-unnest` | prototype in rc4 (batch rc5) | `streaming_factor_union_join`, `batch_factor_union_join` (false) |
-| [Union scans](evolutions/union-scans.md) | optimizer rule | `proto/plan-reduction-union-scans`, `proto/plan-reduction-batch-unnest` | prototype in rc4 (batch rc5) | `streaming_merge_union_scans`, `streaming_share_union_scans`, `batch_merge_union_scans` (false) |
-| [Status ladder with one `CASE`](evolutions/status-ladder-case.md) | optimizer rule | `proto/plan-reduction-union-scans` | prototype in rc5 | `streaming_status_ladder_case`, `batch_status_ladder_case` (false) |
+| [Union scans](evolutions/union-scans.md) | optimizer rule | `proto/plan-reduction-union-scans`, `proto/plan-reduction-batch-unnest` | prototype in rc4 (batch rc5) | `streaming_merge_union_scans` (true since rc15), `streaming_share_union_scans`, `batch_merge_union_scans` (false) |
+| [Status ladder with one `CASE`](evolutions/status-ladder-case.md) | optimizer rule | `proto/plan-reduction-union-scans` | prototype in rc5 | `streaming_status_ladder_case`, `batch_status_ladder_case` (true since rc15) |
 | [Aggregating subquery unnesting](evolutions/aggregating-subquery-unnesting.md) | optimizer rule | `proto/streaming-simplify-subquery-unnesting`, `proto/plan-reduction-batch-unnest` | prototype in rc4 (batch rc5) | `streaming_simplify_subquery_unnesting`, `batch_simplify_subquery_unnesting` (false) |
 | [Lateral table functions, self-aggregate join](evolutions/lateral-table-functions.md) | optimizer rule | `proto/plan-reduction-lateral`, `proto/plan-reduction-batch-unnest`, `proto/plan-reduction-key-self-join` | prototype in rc4 (batch rc5); extended form on its branch | `streaming_unnest_lateral_functions`, `batch_unnest_lateral_functions`, `streaming_fold_key_self_join`, `batch_fold_key_self_join` (false) |
 | [Stacked aggregations](evolutions/stacked-aggregations.md) | optimizer rule | `proto/plan-reduction-shared-aggs` | prototype in rc4 | `streaming_merge_stacked_aggregations` (false) |
 | [Identical sub-plan sharing (streaming)](evolutions/identical-subplan-sharing.md) | optimizer rule | `proto/plan-reduction-shared-aggs` | prototype in rc4 | `streaming_share_identical_subplans` (false) |
-| [Null join keys](evolutions/null-join-keys.md) | optimizer rule | `proto/plan-reduction-nullkey` | prototype in rc7 | `streaming_simplify_null_join_keys`, `batch_simplify_null_join_keys` (false) |
+| [Null join keys](evolutions/null-join-keys.md) | optimizer rule | `proto/plan-reduction-nullkey` | prototype in rc7 | `streaming_simplify_null_join_keys`, `batch_simplify_null_join_keys` (true since rc15) |
 | [Narrow value aggregates](evolutions/narrow-value-aggregates.md) | optimizer rule | `proto/plan-reduction-narrow-value` | prototype in rc8 | `streaming_narrow_value_aggregates`, `batch_narrow_value_aggregates` (false) |
-| [`lag` duplicates](evolutions/lag-duplicates.md) | optimizer rule | `proto/plan-reduction-batch-lag` | prototype in rc5 | `batch_rewrite_lag_duplicates` (false) |
-| [Batch second pass, window top-n](evolutions/batch-second-pass-and-window-topn.md) | optimizer rule | `proto/plan-reduction-batch-pass2` | prototype in rc7 | `batch_reduce_keys_after_conversions`, `batch_over_window_to_topn` (false) |
+| [`lag` duplicates](evolutions/lag-duplicates.md) | optimizer rule | `proto/plan-reduction-batch-lag` | prototype in rc5 | `batch_rewrite_lag_duplicates` (true since rc15) |
+| [Batch second pass, window top-n](evolutions/batch-second-pass-and-window-topn.md) | optimizer rule | `proto/plan-reduction-batch-pass2` | prototype in rc7 | `batch_reduce_keys_after_conversions` (true since rc15), `batch_over_window_to_topn` (false) |
 | [Distributed union](evolutions/distributed-union.md) | optimizer rule | `proto/plan-reduction-batch-union-dist` | prototype in rc8 | `batch_distributed_union` (false) |
 | [Cost-based join ordering with widths](evolutions/cost-based-join-ordering.md) | optimizer rule | `proto/plan-reduction-batch-joinorder` | prototype in rc5 (widths rc8) | `batch_cost_based_join_ordering` (false) |
 | [Cardinality feedback and learning](evolutions/cardinality-feedback.md) | optimizer rule | `proto/batch-cardinality-feedback`, `proto/batch-cardinality-feedback-learning` | prototype in rc5 (learning rc8) | `batch_cardinality_feedback`, `batch_cardinality_feedback_learning` (false) |

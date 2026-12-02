@@ -19,9 +19,10 @@
   expected_outputs: []
 
 # The variables are off by default: semi and anti joins.
-- name: off by default - intersect
+- name: off - intersect
   before: [setup_off]
   sql: |
+    set streaming_set_operation_to_count = false;
     select a, b from t intersect select a, b from u;
   expected_outputs:
   - batch_plan

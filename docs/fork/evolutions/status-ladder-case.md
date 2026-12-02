@@ -5,7 +5,7 @@
 | Kind | optimizer rule (streaming and batch) |
 | Branch | `proto/plan-reduction-union-scans` |
 | Status | prototype in rc5; present in rc8 |
-| Variables | `streaming_status_ladder_case` (false), `batch_status_ladder_case` (false) |
+| Variables | `streaming_status_ladder_case` (true since rc15), `batch_status_ladder_case` (true since rc15) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), section "SL" |
 
 ## Summary
@@ -37,7 +37,7 @@ WHERE rn = 1;
 
 ## Configuration
 
-Both variables default false. The stage runs before the union scan merge, so the `CASE` wins when
+Both variables default true since rc15 (false before). The stage runs before the union scan merge, so the `CASE` wins when
 both apply.
 
 ## Correctness / safety argument

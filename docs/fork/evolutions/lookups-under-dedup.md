@@ -5,7 +5,7 @@
 | Kind | optimizer rule (streaming) |
 | Branch | `proto/plan-reduction-flat-lookups` |
 | Status | prototype in rc4; present in rc8 |
-| Variables | `streaming_merge_lookups_under_dedup` (false) |
+| Variables | `streaming_merge_lookups_under_dedup` (true since rc15) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), idea 3, "Duplicates that a consumer does not see" |
 
 ## Summary
@@ -45,7 +45,7 @@ SELECT e.id, st.status FROM e JOIN (
 
 ## Configuration
 
-`streaming_merge_lookups_under_dedup`, default false. The doc comment of the variable only mentions
+`streaming_merge_lookups_under_dedup`, default true since rc15 (false before). The doc comment of the variable only mentions
 the default branch; the stage also runs `UnusedJoinUnderDedupRule`.
 
 ## Correctness / safety argument

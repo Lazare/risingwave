@@ -34,9 +34,12 @@
     create table g (r int primary key, k int);
   expected_outputs: []
 
-- name: off by default - one branch per status
+- name: off - one branch per status
   before: [setup_off]
   sql: |
+    set streaming_merge_union_scans = false;
+    set streaming_status_ladder_case = false;
+    set batch_status_ladder_case = false;
     select k, st from (
       select k, st, row_number() over (partition by k order by p desc) as rn from (
         select k, 'open' as st, 1 as p from f
@@ -217,9 +220,12 @@
   - optimized_logical_plan_for_stream
 
 # Branches over aggregations of the same relation with the same group key.
-- name: off by default - one aggregation per GROUP BY branch
+- name: off - one aggregation per GROUP BY branch
   before: [setup_off]
   sql: |
+    set streaming_merge_union_scans = false;
+    set streaming_status_ladder_case = false;
+    set batch_status_ladder_case = false;
     select k, st from (
       select k, st, row_number() over (partition by k order by p desc) as rn from (
         select id as k, 'new' as st, 1 as p from e

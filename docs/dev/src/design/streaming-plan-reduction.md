@@ -13,7 +13,9 @@ A streaming job is planned once and its plan is frozen: a rewrite must hold for 
 including retractions, `NULL`s (three-valued logic) and watermarks. This is why everything below
 is opt-in through session variables that are off by default, and why the batch optimizer keeps its
 own rules. The batch rules are opt-in too, through `batch_` session variables that are off by
-default.
+default. Since rc15, the variables of the rules that are exact and only remove work are on by
+default (list and criterion in `docs/fork/README.md`, "Defaults since rc15"); the "default false"
+of the sections below describes the prototype.
 
 ## Status
 

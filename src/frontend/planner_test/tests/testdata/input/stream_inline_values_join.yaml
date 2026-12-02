@@ -13,9 +13,10 @@
   expected_outputs: []
 
 # The variable is off by default: the constant rows stay a join input.
-- name: off by default - semi join with constant rows is kept
+- name: off - semi join with constant rows is kept
   before: [setup_off]
   sql: |
+    set streaming_inline_values_join = false;
     select * from t where t.code in (select c from (values ('a'), ('b')) v(c));
   expected_outputs:
   - stream_plan

@@ -17,17 +17,19 @@
   expected_outputs: []
 
 # The variable is off by default: nothing is pruned.
-- name: off by default - contradictory filter is kept
+- name: off - contradictory filter is kept
   before:
   - setup_off
   sql: |
+    set streaming_prune_empty_relation = false;
     select * from t where v1 = 1 and v1 = 2;
   expected_outputs:
   - stream_plan
-- name: off by default - outer join with a contradictory side is kept
+- name: off - outer join with a contradictory side is kept
   before:
   - setup_off
   sql: |
+    set streaming_prune_empty_relation = false;
     select t.v1, s.w from t left join (select * from s where w is null and w = 1) s on t.v1 = s.k;
   expected_outputs:
   - stream_plan

@@ -38,7 +38,11 @@ buffers the whole output of the join. The fork adds two rules:
    that order. With `order_preserving` only expressions proven strictly monotone in one column keep
    it: casts of integers to wider integers or to `numeric`, of `date` to a timestamp, adding,
    subtracting or multiplying an integer by a non-zero constant, negation, a constant prefix of a
-   string. A provider goes above the others.
+   string. A provider goes above the others. The same test decides whether an index gives the
+   order (upstream picks an index on `ts` for an aggregation grouped by `ts::date`): a
+   monotone expression that is not strict, such as a cast of a timestamp to a date or
+   `date_trunc`, does not qualify, so such an aggregation scans the table instead, with the
+   default settings too (no provider placed).
 
 ## Configuration
 
@@ -49,9 +53,11 @@ buffers the whole output of the join. The fork adds two rules:
 
 Both carry `SESSION_INIT` (see [Enabling a session variable](../README.md#enabling-a-session-variable))
 and act when a streaming job is created; existing jobs keep their plans until they are recreated.
-**Both defaults change plans of new jobs with locality backfill on** (unlike most rules of this
-line, which are off by default): the join rule removes providers, the expression rule adds one
-above a non-monotone expression of a column that upstream let through. Set `true` /
+**Both defaults change plans of new jobs** (unlike most rules of this line, which are off by
+default): with locality backfill, the join rule removes providers and the expression rule adds one
+above an expression of a column that upstream let through and that is not strictly monotone; the
+expression rule also stops the choice of an index for such an expression, whether or not
+providers are placed. Set `true` /
 `single_column` back to get the upstream plans.
 
 ## Why: measurements
@@ -94,14 +100,20 @@ the operators and their states are the same.
 
 Planner `locality_backfill_joins.yaml` (join types, key orders, padded sides, multi-column keys,
 semi/anti, temporal and as-of joins, joins on joins, unions, rule off) and
-`locality_backfill_expressions.yaml` (each expression family with the three values); no other
-planner test changes its plans (`explain_dot_format.yaml` only changes in the ids it prints). End
-to end
+`locality_backfill_expressions.yaml` (each expression family with the three values). Upstream
+tests: `index_selection.yaml` "stream index selection with casted group key" no longer reads the
+index (the cast to a date is not strictly monotone, see above); `explain_dot_format.yaml` only
+changes in the ids it prints; no other planner test changes. End to end
 `e2e_test/backfill/locality_backfill/through_joins.slt`: 13 views whose providers above joins are
 removed, created during a rate-limited backfill with inserts, updates and deletes running, each
 compared with its batch query (release, run 46859781749).
 
 ## Limits and risks
+
+- `order_preserving` rejects monotone expressions that are not strict (`ts::date`,
+  `date_trunc('day', ts)`, `k / 1000`): with hash distribution the rows of one of their values
+  come from every vnode holding one of its source values, one run per vnode. Upstream accepts
+  them, and also uses an index on the column for them; this case was not measured apart.
 
 - Measured on a local file system only; with a remote object store the cost of random writes of
   the upstream plans is expected to be larger, not measured.

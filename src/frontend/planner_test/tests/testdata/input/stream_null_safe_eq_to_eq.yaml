@@ -14,9 +14,10 @@
   expected_outputs: []
 
 # The variable is off by default: nothing changes.
-- name: off by default - join on a not null column is kept
+- name: off - join on a not null column is kept
   before: [setup_off]
   sql: |
+    set streaming_null_safe_eq_to_eq = false;
     select a.id, b.y from a join b on a.x is not distinct from b.k;
   expected_outputs:
   - stream_plan

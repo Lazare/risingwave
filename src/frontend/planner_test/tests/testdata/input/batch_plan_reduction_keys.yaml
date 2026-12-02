@@ -52,27 +52,35 @@
   expected_outputs: []
 
 # The variables are off by default: nothing changes.
-- name: off by default - contradicting equalities are kept
+- name: off - contradicting equalities are kept
   before: [setup_off]
   sql: |
+    set batch_simplify_column_facts = false;
+    set batch_simplify_on_unique_key = false;
     select id, amt from f where amt = 1 and amt = 2;
   expected_outputs:
   - batch_plan
-- name: off by default - unused left join is kept
+- name: off - unused left join is kept
   before: [setup_off]
   sql: |
+    set batch_simplify_column_facts = false;
+    set batch_simplify_on_unique_key = false;
     select f.id, f.amt from f left join d on f.dim_id = d.id;
   expected_outputs:
   - batch_plan
-- name: off by default - aggregation on a key is kept
+- name: off - aggregation on a key is kept
   before: [setup_off]
   sql: |
+    set batch_simplify_column_facts = false;
+    set batch_simplify_on_unique_key = false;
     select id, sum(amt) as total from f group by id;
   expected_outputs:
   - batch_plan
-- name: off by default - the two lookups are kept
+- name: off - the two lookups are kept
   before: [setup_off]
   sql: |
+    set batch_simplify_column_facts = false;
+    set batch_simplify_on_unique_key = false;
     select f.id, a.name, b.grp from f left join d a on f.dim_id = a.id left join d b on f.dim_id = b.id;
   expected_outputs:
   - batch_plan

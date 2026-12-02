@@ -18,10 +18,12 @@
   expected_outputs: []
 
 # The variable is off by default: the aggregation is kept.
-- name: off by default - group by the partition key of row_number() = 1 is kept
+- name: off - group by the partition key of row_number() = 1 is kept
   before:
   - setup_off
   sql: |
+    set batch_simplify_column_facts = false;
+    set batch_simplify_on_unique_key = false;
     select k from (select k, v, row_number() over (partition by k order by v) as rn from t) s
     where rn = 1 group by k having count(*) > 1;
   expected_outputs:

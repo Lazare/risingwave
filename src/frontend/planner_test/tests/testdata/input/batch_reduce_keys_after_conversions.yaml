@@ -46,16 +46,18 @@
   expected_outputs: []
 
 # Off by default: the aggregation created by the lag rewrite stays.
-- name: off by default - uniqueness check of a key written with lag
+- name: off - uniqueness check of a key written with lag
   before: [setup_off]
   sql: |
+    set batch_reduce_keys_after_conversions = false;
     with o as (select id, lag(id) over (order by id) as prev from t)
     select id, count(*) + 1 as n from o where id = prev group by id;
   expected_outputs:
   - batch_plan
-- name: off by default - left join to a union without all on its only column
+- name: off - left join to a union without all on its only column
   before: [setup_off]
   sql: |
+    set batch_reduce_keys_after_conversions = false;
     select f.id, f.amt from f left join (select id from d union select dim_id from f) u on f.dim_id = u.id;
   expected_outputs:
   - batch_plan

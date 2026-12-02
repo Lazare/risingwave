@@ -5,7 +5,7 @@
 | Kind | optimizer rule (streaming and batch) |
 | Branch | `proto/plan-reduction-nullkey` |
 | Status | prototype in rc7; present in rc8 |
-| Variables | `streaming_simplify_null_join_keys` (false), `batch_simplify_null_join_keys` (false) |
+| Variables | `streaming_simplify_null_join_keys` (true since rc15), `batch_simplify_null_join_keys` (true since rc15) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), section "NK" |
 
 ## Summary
@@ -39,7 +39,7 @@ aggregations.
 
 ## Configuration
 
-Both variables default false. Stages: `STREAM_SIMPLIFY_NULL_JOIN_KEYS` right after the streaming
+Both variables default true since rc15 (false before). Stages: `STREAM_SIMPLIFY_NULL_JOIN_KEYS` right after the streaming
 empty-relation stage; `BATCH_SIMPLIFY_NULL_JOIN_KEYS` at the start of `reduce_batch_on_keys`.
 
 ## Correctness / safety argument
