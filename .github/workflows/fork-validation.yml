@@ -143,8 +143,14 @@ jobs:
 
       - name: Install risedev tools
         run: |
-          curl -L --proto '=https' --tlsv1.2 -sSf \
-            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
+          for i in 1 2 3 4 5; do
+            curl -L --proto '=https' --tlsv1.2 -sSf \
+              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+              | bash && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
           cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
 
       - name: Start Postgres, Kafka API and MySQL
@@ -159,10 +165,13 @@ jobs:
             -e MYSQL_DATABASE=sbdb mysql:8.0 --server-id=1 --log-bin=mysql-bin \
             --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON \
             --enforce-gtid-consistency=ON --innodb-buffer-pool-size=128M --performance-schema=OFF
+          # MySQL over TCP: during its first start the image runs a temporary server without
+          # networking, which answers on the socket and then stops; only the final server
+          # listens on TCP.
           for i in $(seq 1 60); do
             if psql -Atc "select 1" >/dev/null 2>&1 \
               && docker exec sb-kafka rpk cluster info >/dev/null 2>&1 \
-              && docker exec sb-mysql mysql -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
+              && docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
               echo "services ready after $i tries"
               break
             fi
@@ -170,7 +179,7 @@ jobs:
           done
           psql -Atc "show wal_level"
           docker exec sb-kafka rpk cluster info
-          docker exec sb-mysql mysql -uroot -psbroot sbdb -e "select version()"
+          docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select version()"
 
       - name: Configure risedev
         run: |
@@ -413,8 +422,14 @@ jobs:
 
       - name: Install risedev tools
         run: |
-          curl -L --proto '=https' --tlsv1.2 -sSf \
-            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
+          for i in 1 2 3 4 5; do
+            curl -L --proto '=https' --tlsv1.2 -sSf \
+              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+              | bash && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
           cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
 
       - name: Start Postgres, Kafka API and MySQL
@@ -429,10 +444,13 @@ jobs:
             -e MYSQL_DATABASE=sbdb mysql:8.0 --server-id=1 --log-bin=mysql-bin \
             --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON \
             --enforce-gtid-consistency=ON --innodb-buffer-pool-size=128M --performance-schema=OFF
+          # MySQL over TCP: during its first start the image runs a temporary server without
+          # networking, which answers on the socket and then stops; only the final server
+          # listens on TCP.
           for i in $(seq 1 60); do
             if psql -Atc "select 1" >/dev/null 2>&1 \
               && docker exec sb-kafka rpk cluster info >/dev/null 2>&1 \
-              && docker exec sb-mysql mysql -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
+              && docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
               echo "services ready after $i tries"
               break
             fi
@@ -440,7 +458,7 @@ jobs:
           done
           psql -Atc "show wal_level"
           docker exec sb-kafka rpk cluster info
-          docker exec sb-mysql mysql -uroot -psbroot sbdb -e "select version()"
+          docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select version()"
 
       - name: Configure risedev
         run: |
@@ -595,8 +613,14 @@ jobs:
 
       - name: Install cargo-nextest
         run: |
-          curl -L --proto '=https' --tlsv1.2 -sSf \
-            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
+          for i in 1 2 3 4 5; do
+            curl -L --proto '=https' --tlsv1.2 -sSf \
+              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+              | bash && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
           cargo binstall -y --locked cargo-nextest
 
       # The library tests of the crates that hold the engine: meta (barrier scheduler), stream,

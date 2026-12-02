@@ -231,6 +231,10 @@ pub struct AggGroup<S: StateStore, Strtg: Strategy> {
     /// Whether the emit policy is EOWC.
     emit_on_window_close: bool,
 
+    /// Set by [`Self::assume_empty_in_storage`] and taken by the first chunk applied to the
+    /// group: whether no state table of the aggregation holds a row of the group yet.
+    empty_in_storage: bool,
+
     _phantom: PhantomData<(S, Strtg)>,
 }
 
@@ -315,6 +319,7 @@ impl<S: StateStore, Strtg: Strategy> AggGroup<S, Strtg> {
             prev_outputs: None, // will be set below
             row_count_index,
             emit_on_window_close,
+            empty_in_storage: false,
             _phantom: PhantomData,
         };
 
@@ -365,6 +370,7 @@ impl<S: StateStore, Strtg: Strategy> AggGroup<S, Strtg> {
             prev_outputs: None,      // this will make sure the outputs change to be `Insert`
             row_count_index,
             emit_on_window_close,
+            empty_in_storage: false,
             _phantom: PhantomData,
         })
     }
@@ -384,6 +390,44 @@ impl<S: StateStore, Strtg: Strategy> AggGroup<S, Strtg> {
 
     pub(crate) fn is_uninitialized(&self) -> bool {
         self.prev_inter_states.is_none()
+    }
+
+    /// Declares that no state table of the aggregation holds a row of this group, which was just
+    /// created and found no row in the intermediate state table: its materialized input states
+    /// start synced with an empty table, and their output is built without reading it.
+    ///
+    /// A hash aggregation that emits on update writes the row of a group in the intermediate
+    /// state table as soon as the group has rows, at the flush that follows the chunk, and deletes
+    /// it when the row count of the group goes back to 0. The rows of a materialized input state
+    /// (and of a distinct deduplication table) are those of the group that its call sees: once
+    /// every row of the group is deleted, none is left there either. All these tables are flushed
+    /// together and committed in the same epoch, are cleaned by the same watermark on the first
+    /// column of the group key, and hold a group in the same vnode. A group is only created when
+    /// it is in memory neither as dirty nor in the cache, and a group leaves the dirty groups only
+    /// at a flush, after its intermediate states are written. So a group without a row in the
+    /// intermediate state table has no row in the other tables either, as long as the input is
+    /// consistent: the caller only declares it under strict consistency.
+    ///
+    /// Not for an aggregation that emits on window close, which removes the row of a group from
+    /// the intermediate state table when its window closes (and never builds the output of the
+    /// groups it creates here anyway).
+    pub fn assume_empty_in_storage(&mut self) {
+        assert!(
+            self.prev_inter_states.is_none() && !self.emit_on_window_close,
+            "only a new group of an aggregation that emits on update is empty in storage"
+        );
+        for state in &mut self.states {
+            state.init_empty_materialized_input();
+        }
+        self.empty_in_storage = true;
+    }
+
+    /// Whether no state table of the aggregation holds a row of the group yet, see
+    /// [`Self::assume_empty_in_storage`]: true only for the first call after it, which must come
+    /// before the first chunk is applied to the group (the deduplication of that chunk writes the
+    /// tables of distinct calls).
+    pub fn take_empty_in_storage(&mut self) -> bool {
+        std::mem::take(&mut self.empty_in_storage)
     }
 
     /// Whether the intermediate states of the group can be written now and decoded later without

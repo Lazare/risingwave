@@ -83,6 +83,11 @@ impl ExecutorBuilder for LocalityProviderBuilder {
                 .config
                 .developer
                 .locality_provider_upstream_buffer_max_bytes,
+            params.env.system_params_manager_ref().get_params(),
+            params
+                .config
+                .developer
+                .locality_provider_wait_barrier_multiple_times,
         );
 
         Ok((params.info, exec).into())

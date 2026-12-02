@@ -41,7 +41,6 @@ use crate::executor::{StreamExecutorResult, StreamKeyRef};
 /// For example, in `string_agg`, several useful columns are picked from input chunks and
 /// stored in the state table when applying chunks, and the aggregation result is calculated
 /// when need to get output.
-#[derive(EstimateSize)]
 pub struct MaterializedInputState {
     /// Argument column indices in input chunks.
     arg_col_indices: Vec<usize>,
@@ -62,8 +61,22 @@ pub struct MaterializedInputState {
     output_first_value: bool,
 
     /// Serializer for cache key.
-    #[estimate_size(ignore)]
     cache_key_serializer: OrderedRowSerde,
+}
+
+impl EstimateSize for MaterializedInputState {
+    fn estimated_heap_size(&self) -> usize {
+        // The four index vectors, the cache (the structure behind the box and what it holds)
+        // and the two vectors of the serializer. A state has these allocations whatever it
+        // holds: with one row or none in the cache they are most of it.
+        self.arg_col_indices.estimated_heap_size()
+            + self.state_table_arg_col_indices.estimated_heap_size()
+            + self.order_col_indices.estimated_heap_size()
+            + self.state_table_order_col_indices.estimated_heap_size()
+            + std::mem::size_of_val(&*self.cache)
+            + self.cache.estimated_heap_size()
+            + self.cache_key_serializer.estimated_heap_size()
+    }
 }
 
 impl MaterializedInputState {
@@ -177,6 +190,15 @@ impl MaterializedInputState {
             &self.order_col_indices,
         );
         Ok(())
+    }
+
+    /// Mark the cache as synced with a state table that holds no row of the group, so that the
+    /// output is built without reading the table. Only for a group that the state table cannot
+    /// hold yet, see [`AggGroup::assume_empty_in_storage`].
+    ///
+    /// [`AggGroup::assume_empty_in_storage`]: super::agg_group::AggGroup::assume_empty_in_storage
+    pub fn init_empty(&mut self) {
+        self.cache.init_empty();
     }
 
     /// Get the output of the state.

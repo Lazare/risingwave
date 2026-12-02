@@ -58,6 +58,11 @@ impl<K: Ord + EstimateSize, V: EstimateSize> StateCache for OrderedStateCache<K,
         self
     }
 
+    fn init_empty(&mut self) {
+        self.cache.clear();
+        self.synced = true;
+    }
+
     fn insert(&mut self, key: Self::Key, value: Self::Value) -> Option<Self::Value> {
         if self.synced {
             self.cache.insert(key, value)

@@ -6,7 +6,8 @@
 # store and fs object store) so that restarts recover state.
 #
 # Shared CDC tests run only if PGHOST is set (a Postgres with `wal_level = logical`, see the PG*
-# variables in e2e_test/streaming/selective_barrier/cdc/shared_cdc.slt).
+# variables in e2e_test/streaming/selective_barrier/cdc/shared_cdc.slt). With the feature on, they
+# end with CDC backfills on a compute node that lags (cdc_backfill_lag_test.py).
 #
 # Usage: scripts/selective_barriers/run_tests.sh [chaos rounds] [seed]
 set -euo pipefail
@@ -54,6 +55,14 @@ for profile in selbar selbar-on selbar-on-cf30; do
       | grep -E "\[OK\]" || { echo "FAILED: shared_cdc.slt"; exit 1; }
     python3 -I -u scripts/selective_barriers/cdc_chaos_test.py --profile "$profile" --port 4577 \
       --rounds "$ROUNDS" --seed "$SEED" | tail -1
+    no_panic
+  fi
+  if [[ -n "${PGHOST:-}" && "$profile" == selbar-on ]]; then
+    # The test sets the barrier interval and the checkpoint frequency itself.
+    echo "=== $profile: CDC backfills on a lagging compute node (seed $SEED)"
+    fresh_cluster "$profile"
+    python3 -I -u scripts/selective_barriers/cdc_backfill_lag_test.py --port 4577 --seed "$SEED" \
+      --duration 120 | tail -1
     no_panic
   fi
 done

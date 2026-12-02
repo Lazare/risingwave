@@ -13,7 +13,8 @@
 // limitations under the License.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use futures::future::{Either as FutureEither, select};
 use futures::{StreamExt, TryStreamExt, pin_mut};
@@ -22,7 +23,10 @@ use itertools::Itertools;
 use risingwave_common::array::{DataChunk, Op, StreamChunk};
 use risingwave_common::catalog::Schema;
 use risingwave_common::hash::{VirtualNode, VnodeBitmapExt};
+use risingwave_common::log::LogSuppressor;
 use risingwave_common::row::{OwnedRow, Row, RowExt};
+use risingwave_common::system_param::local_manager::SystemParamsReaderRef;
+use risingwave_common::system_param::reader::SystemParamsRead;
 use risingwave_common::types::{Datum, ToOwnedDatum};
 use risingwave_common::util::chunk_coalesce::DataChunkBuilder;
 use risingwave_common::util::sort_util::cmp_datum_iter;
@@ -30,6 +34,7 @@ use risingwave_common_estimate_size::EstimateSize;
 use risingwave_common_rate_limit::RateLimit;
 use risingwave_storage::StateStore;
 use risingwave_storage::store::PrefetchOptions;
+use tokio::time::Instant;
 
 use crate::common::table::state_table::{FlushedStateTableReader, StateTable};
 use crate::executor::backfill::utils::create_builder;
@@ -217,6 +222,35 @@ pub struct LocalityProviderExecutor<S: StateStore> {
     /// and the upstream: an upstream change of a row that the snapshot reaches between the two
     /// points is read from the snapshot instead of being forwarded after the old value of the row.
     upstream_buffer_max_bytes: usize,
+
+    /// The barrier interval is read from the system parameters, see below.
+    system_params: SystemParamsReaderRef,
+
+    /// The number of barrier intervals during which the backfill may emit snapshot rows without
+    /// having received a barrier (`stream_locality_provider_wait_barrier_multiple_times`, `0`,
+    /// the default: no bound). After that the snapshot waits, and only the upstream is read,
+    /// until the next barrier.
+    ///
+    /// The backfill emits snapshot rows whenever its upstream has no message, as fast as its
+    /// downstream takes them: what it emits in an epoch grows with the time its next barrier
+    /// takes to come. A barrier is late when anything upstream is slow, and in particular when
+    /// another actor of the downstream fragment is busy with its own barrier (a slow flush of an
+    /// aggregation): the upstream actors cannot send it the next barrier, so they cannot send it
+    /// to this actor either. An upstream that is blocked sends no data, but the snapshot of the
+    /// provider is below the exchange and keeps flowing, so that the epoch of this actor lasts
+    /// as long as the flush of the other one, its own flush then lasts longer still, and the
+    /// epochs of the two actors grow in turn until the snapshot is exhausted.
+    ///
+    /// With the bound an epoch carries at most what the provider emits in that number of barrier
+    /// intervals, at the speed of the node: a few times what the operators downstream receive
+    /// between two barriers that are on time. The rows not emitted stay in the state table of
+    /// the provider. Nothing changes while the barriers are on time. Sources do the same with
+    /// their connectors (`WAIT_BARRIER_MULTIPLE_TIMES`).
+    ///
+    /// The bound is off by default: the waits make the backfill itself longer, by a fourth to
+    /// almost twice as long when the object store is slow (5 to 20 ms per read), for epochs a few
+    /// times smaller. It is meant for a node whose epochs grow too long during such backfills.
+    wait_barrier_multiple_times: u32,
 }
 
 impl<S: StateStore> LocalityProviderExecutor<S> {
@@ -232,6 +266,8 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
         chunk_size: usize,
         fragment_id: FragmentId,
         upstream_buffer_max_bytes: usize,
+        system_params: SystemParamsReaderRef,
+        wait_barrier_multiple_times: u32,
     ) -> Self {
         Self {
             upstream,
@@ -245,6 +281,8 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
             chunk_size,
             fragment_id,
             upstream_buffer_max_bytes,
+            system_params,
+            wait_barrier_multiple_times,
         }
     }
 
@@ -631,6 +669,18 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                 let mut cur_barrier_upstream_processed_rows: u64 = 0;
                 let mut upstream_buffer_applications: usize = 0;
 
+                // How long the snapshot may be emitted in this epoch, see
+                // `wait_barrier_multiple_times`. The barrier interval is read once per epoch: it
+                // may be altered.
+                let epoch_start = Instant::now();
+                let max_snapshot_duration = (self.wait_barrier_multiple_times > 0).then(|| {
+                    Duration::from_millis(
+                        self.system_params.load().barrier_interval_ms() as u64
+                            * self.wait_barrier_multiple_times as u64,
+                    )
+                });
+                let mut snapshot_waits_for_barrier = false;
+
                 // Prefer upstream so a ready barrier can pause snapshot output promptly, while
                 // keeping the snapshot stream itself alive across barriers with no upstream data.
                 let barrier = loop {
@@ -674,14 +724,39 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                         ));
                     }
 
-                    let upstream_next = upstream.next();
-                    let mut snapshot_stream_ref = snapshot_stream.as_mut();
-                    let snapshot_next = snapshot_stream_ref.next();
-                    pin_mut!(upstream_next);
-                    pin_mut!(snapshot_next);
+                    if !snapshot_waits_for_barrier
+                        && max_snapshot_duration.is_some_and(|max| epoch_start.elapsed() > max)
+                    {
+                        snapshot_waits_for_barrier = true;
+                        static LOG_SUPPRESSOR: LazyLock<LogSuppressor> =
+                            LazyLock::new(|| LogSuppressor::per_minute(1));
+                        if let Ok(suppressed_count) = LOG_SUPPRESSOR.check() {
+                            tracing::info!(
+                                suppressed_count,
+                                actor_id = %self.actor_id,
+                                fragment_id = %self.fragment_id,
+                                snapshot_rows = cur_barrier_snapshot_processed_rows,
+                                "the backfill of a locality provider waits for a barrier"
+                            );
+                        }
+                    }
 
-                    match select(upstream_next, snapshot_next).await {
-                        FutureEither::Left((msg, _)) => match msg.transpose()? {
+                    let next = if snapshot_waits_for_barrier {
+                        FutureEither::Left(upstream.next().await)
+                    } else {
+                        let upstream_next = upstream.next();
+                        let mut snapshot_stream_ref = snapshot_stream.as_mut();
+                        let snapshot_next = snapshot_stream_ref.next();
+                        pin_mut!(upstream_next);
+                        pin_mut!(snapshot_next);
+                        match select(upstream_next, snapshot_next).await {
+                            FutureEither::Left((msg, _)) => FutureEither::Left(msg),
+                            FutureEither::Right((msg, _)) => FutureEither::Right(msg),
+                        }
+                    };
+
+                    match next {
+                        FutureEither::Left(msg) => match msg.transpose()? {
                             Some(Message::Barrier(barrier)) => {
                                 // Process the barrier after draining the snapshot builders.
                                 break barrier;
@@ -702,7 +777,7 @@ impl<S: StateStore> LocalityProviderExecutor<S> {
                                 .into());
                             }
                         },
-                        FutureEither::Right((msg, _)) => match msg.transpose()? {
+                        FutureEither::Right(msg) => match msg.transpose()? {
                             Some((vnode, row)) => {
                                 // Use builder to batch rows efficiently
                                 let builder = builders.get_mut(&vnode).unwrap();
@@ -934,6 +1009,7 @@ mod tests {
     use std::time::Duration;
 
     use risingwave_common::catalog::{ColumnDesc, ColumnId, Field, TableId};
+    use risingwave_common::system_param::local_manager::LocalSystemParamsManager;
     use risingwave_common::types::{DataType, ScalarImpl};
     use risingwave_common::util::epoch::{EpochExt, test_epoch};
     use risingwave_common::util::sort_util::OrderType;
@@ -996,6 +1072,14 @@ mod tests {
         store: S,
         upstream_buffer_max_bytes: usize,
     ) -> (MessageSender, BoxedMessageStream) {
+        build_executor_waiting_for_barrier(store, upstream_buffer_max_bytes, 0).await
+    }
+
+    async fn build_executor_waiting_for_barrier<S: StateStore>(
+        store: S,
+        upstream_buffer_max_bytes: usize,
+        wait_barrier_multiple_times: u32,
+    ) -> (MessageSender, BoxedMessageStream) {
         let state_table =
             StateTable::from_table_catalog(&state_table_pb(), store.clone(), None).await;
         let progress_table =
@@ -1013,6 +1097,8 @@ mod tests {
             CHUNK_SIZE,
             fragment_id(),
             upstream_buffer_max_bytes,
+            LocalSystemParamsManager::for_test().get_params(),
+            wait_barrier_multiple_times,
         )
         .boxed()
         .execute();
@@ -1196,6 +1282,140 @@ mod tests {
             backfill_with_long_epoch(1).await;
         assert_eq!(downstream, input);
         assert!(passed_rows_updated_before_barrier);
+    }
+
+    /// Without a barrier for more than the allowed number of barrier intervals, the snapshot
+    /// waits for the next barrier, while the upstream is still read; the barrier releases it.
+    #[tokio::test(start_paused = true)]
+    async fn test_snapshot_waits_for_late_barrier() {
+        const MULTIPLE: u32 = 2;
+        let barrier_interval_ms = LocalSystemParamsManager::for_test()
+            .get_params()
+            .load()
+            .barrier_interval_ms() as u64;
+        let (mut tx, mut executor) =
+            build_executor_waiting_for_barrier(MemoryStateStore::new(), usize::MAX, MULTIPLE).await;
+        let (mut input, initial_chunk) = initial_rows();
+        let mut downstream = Rows::new();
+
+        tx.push_barrier(test_epoch(1), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        tx.push_chunk(initial_chunk);
+        tx.send_barrier(start_backfill_barrier(Barrier::new_test_barrier(
+            test_epoch(2),
+        )));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        assert!(downstream.is_empty());
+
+        // The snapshot flows without barrier: three chunks of four rows.
+        for _ in 0..3 {
+            next_chunk(&mut executor, &mut downstream).await;
+        }
+        assert_eq!(downstream.len(), 3 * CHUNK_SIZE);
+
+        // No barrier for more than two barrier intervals: nothing more comes from the snapshot,
+        // though the upstream is read (its chunk is buffered until the barrier).
+        tokio::time::advance(Duration::from_millis(
+            MULTIPLE as u64 * barrier_interval_ms + 1,
+        ))
+        .await;
+        tx.push_chunk(upstream_change(&mut input, 0));
+        output_until_pending(&mut executor, &mut downstream).await;
+        assert_eq!(downstream.len(), 3 * CHUNK_SIZE);
+
+        // The barrier comes: the buffered upstream chunk is applied, and the snapshot flows again
+        // in the next epoch, to its end.
+        tx.push_barrier(test_epoch(3), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        next_chunk(&mut executor, &mut downstream).await;
+        assert!(downstream.len() > 3 * CHUNK_SIZE);
+        tx.push_barrier(test_epoch(4), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        output_until_pending(&mut executor, &mut downstream).await;
+        for epoch in [5, 6] {
+            tx.push_barrier(test_epoch(epoch), false);
+            output_until_barrier(&mut executor, &mut downstream).await;
+        }
+        assert_eq!(downstream, input);
+    }
+
+    /// With the bound, barriers that come on time change nothing: a barrier that is ready passes
+    /// before the rest of the snapshot, and the snapshot flows again right after it, also when
+    /// the epoch has lasted almost as long as the bound.
+    #[tokio::test(start_paused = true)]
+    async fn test_barrier_on_time_with_bound() {
+        const MULTIPLE: u32 = 2;
+        let barrier_interval_ms = LocalSystemParamsManager::for_test()
+            .get_params()
+            .load()
+            .barrier_interval_ms() as u64;
+        let (mut tx, mut executor) =
+            build_executor_waiting_for_barrier(MemoryStateStore::new(), usize::MAX, MULTIPLE).await;
+        let (input, initial_chunk) = initial_rows();
+        let mut downstream = Rows::new();
+
+        tx.push_barrier(test_epoch(1), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        tx.push_chunk(initial_chunk);
+        tx.send_barrier(start_backfill_barrier(Barrier::new_test_barrier(
+            test_epoch(2),
+        )));
+        output_until_barrier(&mut executor, &mut downstream).await;
+        assert!(downstream.is_empty());
+
+        // One snapshot chunk, then a barrier that is ready: it passes at once, with the rows the
+        // builders hold, long before the end of the snapshot.
+        next_chunk(&mut executor, &mut downstream).await;
+        tx.push_barrier(test_epoch(3), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        let after_barrier = downstream.len();
+        assert!(after_barrier < input.len());
+
+        // The snapshot flows again in the next epoch, also when it is close to the bound.
+        next_chunk(&mut executor, &mut downstream).await;
+        tokio::time::advance(Duration::from_millis(
+            MULTIPLE as u64 * barrier_interval_ms - 1,
+        ))
+        .await;
+        next_chunk(&mut executor, &mut downstream).await;
+        assert_eq!(downstream.len(), after_barrier + 2 * CHUNK_SIZE);
+
+        tx.push_barrier(test_epoch(4), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        output_until_pending(&mut executor, &mut downstream).await;
+        for epoch in [5, 6] {
+            tx.push_barrier(test_epoch(epoch), false);
+            output_until_barrier(&mut executor, &mut downstream).await;
+        }
+        assert_eq!(downstream, input);
+    }
+
+    /// Without the bound (`0`), the snapshot flows however long the barrier takes.
+    #[tokio::test(start_paused = true)]
+    async fn test_snapshot_without_bound() {
+        let (mut tx, mut executor) =
+            build_executor_waiting_for_barrier(MemoryStateStore::new(), usize::MAX, 0).await;
+        let (input, initial_chunk) = initial_rows();
+        let mut downstream = Rows::new();
+
+        tx.push_barrier(test_epoch(1), false);
+        output_until_barrier(&mut executor, &mut downstream).await;
+        tx.push_chunk(initial_chunk);
+        tx.send_barrier(start_backfill_barrier(Barrier::new_test_barrier(
+            test_epoch(2),
+        )));
+        output_until_barrier(&mut executor, &mut downstream).await;
+
+        next_chunk(&mut executor, &mut downstream).await;
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        // The whole snapshot comes without a barrier.
+        output_until_pending(&mut executor, &mut downstream).await;
+        assert_eq!(downstream, input);
+        for epoch in [3, 4] {
+            tx.push_barrier(test_epoch(epoch), false);
+            output_until_barrier(&mut executor, &mut downstream).await;
+        }
+        assert_eq!(downstream, input);
     }
 
     /// The writes of the upstream buffer applied before the barrier are discarded with the epoch

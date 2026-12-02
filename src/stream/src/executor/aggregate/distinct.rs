@@ -71,6 +71,7 @@ impl<S: StateStore> ColumnDeduplicater<S> {
         mut visibilities: Vec<&mut Bitmap>,
         dedup_table: &mut StateTable<S>,
         group_key: Option<&GroupKey>,
+        group_empty_in_storage: bool,
     ) -> StreamExecutorResult<()> {
         let n_calls = visibilities.len();
 
@@ -98,11 +99,14 @@ impl<S: StateStore> ColumnDeduplicater<S> {
             let mut counts = if self.cache.contains(&cache_key) {
                 self.cache.get_mut(&cache_key).unwrap()
             } else {
-                self.metrics.agg_distinct_cache_miss_count.inc();
-                // load from table into the cache
-                let counts = if let Some(counts_row) =
-                    dedup_table.get_row(&table_pk).await? as Option<OwnedRow>
-                {
+                // load from table into the cache, unless the table holds no row of the group
+                let counts_row: Option<OwnedRow> = if group_empty_in_storage {
+                    None
+                } else {
+                    self.metrics.agg_distinct_cache_miss_count.inc();
+                    dedup_table.get_row(&table_pk).await?
+                };
+                let counts = if let Some(counts_row) = counts_row {
                     counts_row
                         .iter()
                         .map(|v| v.map_or(0, ScalarRefImpl::into_int64))
@@ -265,6 +269,12 @@ impl<S: StateStore> DistinctDeduplicater<S> {
 
     /// Deduplicate the chunk for each agg call, by returning new visibilities
     /// that hide duplicate rows.
+    ///
+    /// `group_empty_in_storage`: the dedup tables hold no row of the group, so that the distinct
+    /// values missing from the cache are not read from them, see
+    /// [`AggGroup::take_empty_in_storage`].
+    ///
+    /// [`AggGroup::take_empty_in_storage`]: super::agg_group::AggGroup::take_empty_in_storage
     pub async fn dedup_chunk(
         &mut self,
         ops: &[Op],
@@ -272,6 +282,7 @@ impl<S: StateStore> DistinctDeduplicater<S> {
         mut visibilities: Vec<Bitmap>,
         dedup_tables: &mut HashMap<usize, StateTable<S>>,
         group_key: Option<&GroupKey>,
+        group_empty_in_storage: bool,
     ) -> StreamExecutorResult<Vec<Bitmap>> {
         for (distinct_col, (call_indices, deduplicater)) in &mut self.deduplicaters {
             let column = &columns[*distinct_col];
@@ -281,7 +292,14 @@ impl<S: StateStore> DistinctDeduplicater<S> {
             // SAFETY: all items in `agg_call_indices` are unique by nature, see `new`.
             let visibilities = unsafe { get_many_mut_from_slice(&mut visibilities, call_indices) };
             deduplicater
-                .dedup(ops, column, visibilities, dedup_table, group_key)
+                .dedup(
+                    ops,
+                    column,
+                    visibilities,
+                    dedup_table,
+                    group_key,
+                    group_empty_in_storage,
+                )
                 .await?;
         }
         Ok(visibilities)
@@ -410,7 +428,7 @@ mod tests {
 
         let visibilities = std::iter::repeat_n(visibility, agg_calls.len()).collect_vec();
         let visibilities = deduplicater
-            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None)
+            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None, false)
             .await
             .unwrap();
         assert_eq!(
@@ -449,7 +467,7 @@ mod tests {
 
         let visibilities = std::iter::repeat_n(visibility, agg_calls.len()).collect_vec();
         let visibilities = deduplicater
-            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None)
+            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None, false)
             .await
             .unwrap();
         assert_eq!(
@@ -498,7 +516,7 @@ mod tests {
 
         let visibilities = std::iter::repeat_n(visibility, agg_calls.len()).collect_vec();
         let visibilities = deduplicater
-            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None)
+            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None, false)
             .await
             .unwrap();
         assert_eq!(
@@ -581,7 +599,7 @@ mod tests {
 
         let visibilities = std::iter::repeat_n(visibility, agg_calls.len()).collect_vec();
         let visibilities = deduplicater
-            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None)
+            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None, false)
             .await
             .unwrap();
         assert_eq!(
@@ -623,7 +641,7 @@ mod tests {
 
         let visibilities = std::iter::repeat_n(visibility, agg_calls.len()).collect_vec();
         let visibilities = deduplicater
-            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None)
+            .dedup_chunk(&ops, &columns, visibilities, &mut dedup_tables, None, false)
             .await
             .unwrap();
         assert_eq!(visibilities[0].iter().collect_vec(), vec![false, true]);
@@ -694,6 +712,7 @@ mod tests {
                 visibilities,
                 &mut dedup_tables,
                 Some(&group_key),
+                false,
             )
             .await
             .unwrap();
@@ -733,6 +752,7 @@ mod tests {
                 visibilities,
                 &mut dedup_tables,
                 Some(&group_key),
+                false,
             )
             .await
             .unwrap();

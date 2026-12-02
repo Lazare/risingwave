@@ -1,0 +1,206 @@
+# Aggregations with materialized input states (min, max, string_agg, array_agg) and a distinct
+# aggregate over the output of a join, which retracts rows: most groups are new when their rows
+# arrive (the group key is a hash of the row id), and groups go and come back. The views must
+# equal their batch queries after every change.
+
+statement ok
+set rw_implicit_flush = true;
+
+statement ok
+create table t1 (id int primary key, k int, a1 int, a2 varchar);
+
+statement ok
+create table t2 (k int primary key, b1 int, b2 varchar);
+
+statement ok
+insert into t2 select g, g * 7 % 101, md5(g::varchar) from generate_series(0, 89) g;
+
+# Created before the rows arrive: every group is new.
+statement ok
+create materialized view mv_hash as
+select md5((t1.id / 2)::varchar) as g, count(*) as n, max(t1.a1) as m1, min(t2.b1) as m2,
+  max(t2.b2) as m3, string_agg(t1.a2, ',' order by t1.id) as s,
+  array_agg(t1.a1 order by t1.id) as arr, count(distinct t1.a1 % 5) as cd
+from t1 left join t2 on t1.k = t2.k
+group by md5((t1.id / 2)::varchar);
+
+statement ok
+insert into t1 select g, g % 120, g * 13 % 1000, md5((g * 3)::varchar) from generate_series(1, 2000) g;
+
+# Created over existing rows (a backfill), with larger groups.
+statement ok
+create materialized view mv_small as
+select t1.k % 7 as g, count(*) as n, max(t1.a1) as m1, min(t2.b1) as m2,
+  string_agg(t1.a2, ',' order by t1.id) as s, count(distinct t2.b1) as cd
+from t1 join t2 on t1.k = t2.k
+group by t1.k % 7;
+
+statement ok
+create materialized view mv_backfill as
+select md5(t1.id::varchar) as g, count(*) as n, max(t1.a1) as m1, max(t2.b1) as m2,
+  min(t2.b2) as m3, array_agg(t1.a2 order by t1.id) as arr
+from t1 left join t2 on t1.k = t2.k
+group by md5(t1.id::varchar);
+
+statement ok
+create view diff as
+select 'hash' as v, count(*) as c from (
+  (select * from mv_hash except
+    select md5((t1.id / 2)::varchar) as g, count(*) as n, max(t1.a1) as m1, min(t2.b1) as m2,
+      max(t2.b2) as m3, string_agg(t1.a2, ',' order by t1.id) as s,
+      array_agg(t1.a1 order by t1.id) as arr, count(distinct t1.a1 % 5) as cd
+    from t1 left join t2 on t1.k = t2.k group by md5((t1.id / 2)::varchar))
+  union all
+  (select md5((t1.id / 2)::varchar) as g, count(*) as n, max(t1.a1) as m1, min(t2.b1) as m2,
+      max(t2.b2) as m3, string_agg(t1.a2, ',' order by t1.id) as s,
+      array_agg(t1.a1 order by t1.id) as arr, count(distinct t1.a1 % 5) as cd
+    from t1 left join t2 on t1.k = t2.k group by md5((t1.id / 2)::varchar)
+   except select * from mv_hash)
+) d
+union all
+select 'small', count(*) from (
+  (select * from mv_small except
+    select t1.k % 7 as g, count(*) as n, max(t1.a1) as m1, min(t2.b1) as m2,
+      string_agg(t1.a2, ',' order by t1.id) as s, count(distinct t2.b1) as cd
+    from t1 join t2 on t1.k = t2.k group by t1.k % 7)
+  union all
+  (select t1.k % 7 as g, count(*) as n, max(t1.a1) as m1, min(t2.b1) as m2,
+      string_agg(t1.a2, ',' order by t1.id) as s, count(distinct t2.b1) as cd
+    from t1 join t2 on t1.k = t2.k group by t1.k % 7
+   except select * from mv_small)
+) d
+union all
+select 'backfill', count(*) from (
+  (select * from mv_backfill except
+    select md5(t1.id::varchar) as g, count(*) as n, max(t1.a1) as m1, max(t2.b1) as m2,
+      min(t2.b2) as m3, array_agg(t1.a2 order by t1.id) as arr
+    from t1 left join t2 on t1.k = t2.k group by md5(t1.id::varchar))
+  union all
+  (select md5(t1.id::varchar) as g, count(*) as n, max(t1.a1) as m1, max(t2.b1) as m2,
+      min(t2.b2) as m3, array_agg(t1.a2 order by t1.id) as arr
+    from t1 left join t2 on t1.k = t2.k group by md5(t1.id::varchar)
+   except select * from mv_backfill)
+) d;
+
+query TI rowsort
+select * from diff;
+----
+backfill 0
+hash 0
+small 0
+
+query I
+select count(*) from mv_hash;
+----
+1001
+
+# The join retracts and inserts rows of many groups: the right side changes, appears and goes.
+statement ok
+update t2 set b1 = b1 + 1000, b2 = 'x' || b2 where k % 3 = 0;
+
+statement ok
+insert into t2 select g, g * 11 % 103, md5((g + 1)::varchar) from generate_series(90, 119) g;
+
+statement ok
+delete from t2 where k % 10 = 1;
+
+query TI rowsort
+select * from diff;
+----
+backfill 0
+hash 0
+small 0
+
+# Groups go: every row of some groups is deleted, and every row of others moves.
+statement ok
+delete from t1 where id % 4 in (0, 1);
+
+statement ok
+insert into t1 select id + 10000, k, a1, a2 from t1 where id % 4 = 2 and id < 1000;
+
+statement ok
+delete from t1 where id % 4 = 2 and id < 1000;
+
+query TI rowsort
+select * from diff;
+----
+backfill 0
+hash 0
+small 0
+
+# Groups come back, with other values: in a later epoch, and right after the deletion of their
+# rows (most likely in the same epoch).
+statement ok
+insert into t1 select g, g % 130, g * 17 % 1000, md5((g * 5)::varchar) from generate_series(1, 2000) g where g % 4 = 0;
+
+statement ok
+set rw_implicit_flush = false;
+
+statement ok
+delete from t1 where id % 4 = 0 and id < 600;
+
+statement ok
+insert into t1 select g, g % 7, g * 19 % 1000, md5((g * 7)::varchar) from generate_series(1, 600) g where g % 4 = 0;
+
+statement ok
+flush;
+
+statement ok
+set rw_implicit_flush = true;
+
+statement ok
+update t1 set a1 = a1 + 1, a2 = a2 || 'u' where id % 8 = 3;
+
+statement ok
+update t2 set b1 = b1 - 500 where k % 5 = 2;
+
+query TI rowsort
+select * from diff;
+----
+backfill 0
+hash 0
+small 0
+
+# Every row goes, then some come back.
+statement ok
+delete from t1;
+
+query TI rowsort
+select * from diff;
+----
+backfill 0
+hash 0
+small 0
+
+query I
+select count(*) from mv_hash;
+----
+0
+
+statement ok
+insert into t1 select g, g % 120, g * 23 % 1000, md5((g * 9)::varchar) from generate_series(1, 500) g;
+
+query TI rowsort
+select * from diff;
+----
+backfill 0
+hash 0
+small 0
+
+statement ok
+drop view diff;
+
+statement ok
+drop materialized view mv_backfill;
+
+statement ok
+drop materialized view mv_small;
+
+statement ok
+drop materialized view mv_hash;
+
+statement ok
+drop table t1;
+
+statement ok
+drop table t2;

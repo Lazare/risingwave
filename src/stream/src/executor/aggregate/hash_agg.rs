@@ -55,6 +55,10 @@ impl<S: StateStore> EstimateSize for BoxedAggGroup<S> {
 
 type AggGroupCache<K, S> = ManagedLruCache<K, Option<BoxedAggGroup<S>>, PrecomputedBuildHasher>;
 
+/// The number of groups after which a flush evicts the group cache, see `flush_data`. Small in
+/// the tests of this crate, so that they evict in the middle of a flush.
+const FLUSH_EVICT_INTERVAL: usize = if cfg!(test) { 2 } else { 1024 };
+
 /// Decides how a hash aggregation flushes its dirty groups before the barrier: the heap size of
 /// the dirty groups from which it does (`usize::MAX`: never), and whether such a flush must leave
 /// dirty the groups whose intermediate states cannot be encoded exactly at that moment.
@@ -184,6 +188,11 @@ struct ExecutorInner<K: HashKey, S: StateStore> {
 
     /// Should emit on window close according to watermark?
     emit_on_window_close: bool,
+
+    /// Whether a group created without a row in the intermediate state table is taken as empty
+    /// in every state table, without reading them, see [`AggGroup::assume_empty_in_storage`]:
+    /// when the aggregation emits on update and the input is strictly consistent.
+    assume_new_groups_empty: bool,
 }
 
 impl<K: HashKey, S: StateStore> ExecutorInner<K, S> {
@@ -300,8 +309,18 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 max_dirty_groups_heap_size,
                 keep_inexact_groups_dirty,
                 emit_on_window_close: args.extra.emit_on_window_close,
+                // Also depends on the configuration of the actor, see `execute_inner`.
+                assume_new_groups_empty: !args.extra.emit_on_window_close,
             },
         })
+    }
+
+    /// Reads the state tables for every new group, like the aggregations built before
+    /// `assume_new_groups_empty` existed. For the tests that compare both.
+    #[cfg(test)]
+    pub(super) fn read_new_groups_for_test(mut self) -> Self {
+        self.inner.assume_new_groups_empty = false;
+        self
     }
 
     /// Flushes like the aggregations built before `keep_inexact_groups_dirty` existed: every
@@ -383,7 +402,7 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                         Some(async {
                             // Create `AggGroup` for the current group if not exists. This will
                             // restore agg states from the intermediate state table.
-                            let (agg_group, stats) = AggGroup::create(
+                            let (mut agg_group, stats) = AggGroup::create(
                                 this.version,
                                 Some(GroupKey::new(
                                     key.deserialize(group_key_types)?,
@@ -400,6 +419,11 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                                 &this.input_schema,
                             )
                             .await?;
+                            if this.assume_new_groups_empty && agg_group.is_uninitialized() {
+                                // Not in the intermediate state table: no state table holds a
+                                // row of the group, its materialized inputs are not read.
+                                agg_group.assume_empty_in_storage();
+                            }
                             Ok::<_, StreamExecutorError>((key.clone(), Box::new(agg_group), stats))
                         })
                     }
@@ -458,6 +482,8 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
         // Apply chunk to each of the state (per agg_call), for each group.
         for (key, visibility) in group_visibilities {
             let agg_group: &mut BoxedAggGroup<_> = &mut vars.dirty_groups.get_mut(&key).unwrap();
+            // Only for the first chunk of a new group: the deduplication writes its dedup tables.
+            let empty_in_storage = agg_group.take_empty_in_storage();
 
             let visibilities = call_visibilities
                 .iter()
@@ -471,6 +497,7 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                     visibilities,
                     &mut this.distinct_dedup_tables,
                     agg_group.group_key(),
+                    empty_in_storage,
                 )
                 .await?;
             for ((call, storage), visibility) in (this.agg_calls.iter())
@@ -568,8 +595,14 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
         } else {
             // emit on update
             // TODO(wrj,rc): we may need to parallelize it and set a reasonable concurrency limit.
-            for mut agg_group in vars.dirty_groups.values_mut() {
-                let agg_group = agg_group.as_mut();
+            //
+            // Each group goes back to the cache as soon as its output is built, and the cache is
+            // evicted on the way: building the output of a materialized input state reads rows
+            // of the group into the cache of the state, so a group is several times larger after
+            // than before, and the flush would otherwise hold every group it has gone through
+            // until its end, out of reach of the memory manager.
+            let mut released_groups: usize = 0;
+            for (key, mut agg_group) in vars.dirty_groups.drain() {
                 let (change, stats) = agg_group
                     .build_outputs_change(&this.storages, &this.agg_funcs)
                     .await?;
@@ -580,10 +613,16 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
                 {
                     yield chunk;
                 }
+
+                vars.agg_group_cache.put(key, Some(agg_group));
+                released_groups += 1;
+                if released_groups.is_multiple_of(FLUSH_EVICT_INTERVAL) {
+                    vars.agg_group_cache.evict();
+                }
             }
         }
 
-        // move dirty groups back to cache
+        // move the dirty groups that are left (emit on window close) back to cache
         for (key, agg_group) in vars.dirty_groups.drain() {
             vars.agg_group_cache.put(key, Some(agg_group));
         }
@@ -732,6 +771,10 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
         } = self;
 
         let actor_id = this.actor_ctx.id;
+        // An inconsistent input may leave rows in the state tables of a group whose row count
+        // went to 0: only a strictly consistent one lets the new groups go unread.
+        this.assume_new_groups_empty &=
+            crate::consistency::enable_strict_consistency() && !crate::consistency::insane();
 
         let window_col_idx_in_group_key = this.intermediate_state_table.pk_indices()[0];
         let window_col_idx = this.group_key_indices[window_col_idx_in_group_key];
@@ -882,5 +925,7 @@ impl<K: HashKey, S: StateStore> HashAggExecutor<K, S> {
     }
 }
 
+#[cfg(test)]
+mod new_group_tests;
 #[cfg(test)]
 mod tests;

@@ -37,6 +37,10 @@ pub trait StateCache: EstimateSize {
     /// Begin syncing the cache with the state table.
     fn begin_syncing(&mut self) -> Self::Filler<'_>;
 
+    /// Mark the cache as synced with a state table that holds no entry, without reading it. The
+    /// caller must know that the table holds no entry for this cache.
+    fn init_empty(&mut self);
+
     /// Insert an entry into the cache. Should not break cache validity.
     fn insert(&mut self, key: Self::Key, value: Self::Value) -> Option<Self::Value>;
 

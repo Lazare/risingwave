@@ -201,7 +201,8 @@ the group is measured: a flush fills the cache of every dirty group before it re
 them. In the scenario with these nine calls, the aggregation state reached 933 MiB in a heap
 profile (two actors, each flushing at 64 MiB estimated; the figure includes the groups just
 released to the cache), and 912 MiB with four `max`. The flush would have to release the groups
-as it goes.
+as it goes. Both are fixed in rc14: see
+[hash-agg-flush-materialized-input-memory.md](hash-agg-flush-materialized-input-memory.md).
 
 ### Tests of the third change
 
