@@ -62,6 +62,7 @@ checkpoint_frequency = $CKPT_FREQ
 EOF
 
 sudo tc qdisc del dev lo root 2> /dev/null || true
+for _ in $(seq 1 60); do (exec 3<>/dev/tcp/127.0.0.1/4566) 2> /dev/null || break; sleep 2; done
 sudo rm -rf "$DATA"
 sudo mkdir -p "$DATA/state_store"
 sudo chown -R "$(id -u):$(id -g)" "$DATA"
@@ -103,6 +104,13 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 "${RW[@]}" -c "select 1" > /dev/null || { echo "node did not start"; tail -40 "$OUT/node.log"; exit 2; }
+# A failure below stops the node and the object store of this run.
+trap 'kill "$NODE" ${OBJ_PID:+"$OBJ_PID"} 2> /dev/null; wait "$NODE" 2> /dev/null' EXIT
+# The frontend answers before the compute node has registered: wait until a table can be created.
+for _ in $(seq 1 60); do
+  "${RW[@]}" -c "create table ready_probe (x int); drop table ready_probe;" > /dev/null 2>&1 && break
+  sleep 2
+done
 
 (
   peak=0
