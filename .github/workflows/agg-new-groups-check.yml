@@ -1,0 +1,327 @@
+# Temporary workflow of the scratch branch `proto/agg-skip-minput-ci`: the new groups of a hash
+# aggregation do not read their materialized input and deduplication tables. Synthetic data only.
+#
+# - `unit`: the unit and integration tests of the stream crate.
+# - `clippy`: formatting and lints of the stream crate.
+# - `build`: release binaries of the base commit and of this branch.
+# - `e2e`: the SLT tests of the aggregations, with the binary of this branch.
+# - `measure-*`: `ci/scripts/agg_new_groups_bench.sh`, base and new binaries interleaved on one
+#   runner.
+#
+# Commit message flags: [no-unit] [no-clippy] [no-build] [no-e2e] [no-measure] [skip-<group>].
+# With [no-build], the binaries of the run named in `ci/scripts/agg_new_groups_bin_run.txt` are used.
+name: Agg New Groups Check
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - 'proto/agg-skip-minput-ci'
+
+env:
+  # The commit the work branch starts from (`work/rc14-assembly`).
+  BASE_SHA: d6d5cd443f7dbb48134a0a5ea8ef161d7773c04d
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+
+jobs:
+  unit:
+    name: Unit tests (stream)
+    if: ${{ !contains(github.event.head_commit.message, '[no-unit]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip libssl-dev libsasl2-dev python3.12 python3.12-dev \
+              libblas-dev liblapack-dev libomp-dev && exit 0
+            sleep 60
+          done
+          exit 1
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Install cargo-nextest
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-nextest
+      - name: Stream crate tests
+        run: |
+          cargo nextest run --locked --no-fail-fast -p risingwave_stream
+      - name: The new tests, listed
+        if: ${{ !cancelled() }}
+        run: |
+          cargo nextest list --locked -p risingwave_stream --lib 2> /dev/null \
+            | grep -E 'new_group_tests|state_cache::top_n' || true
+
+  clippy:
+    name: Clippy on the stream crate
+    if: ${{ !contains(github.event.head_commit.message, '[no-clippy]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip libssl-dev libsasl2-dev python3.12 python3.12-dev \
+              libblas-dev liblapack-dev libomp-dev && exit 0
+            sleep 60
+          done
+          exit 1
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup component add clippy rustfmt
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p risingwave_stream --all-targets -- -D warnings
+
+  build:
+    name: build ${{ matrix.name }}
+    if: ${{ !contains(github.event.head_commit.message, '[no-build]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: base, ref: 'd6d5cd443f7dbb48134a0a5ea8ef161d7773c04d' }
+          - { name: new, ref: '' }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref || github.sha }}
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+      - name: Install build dependencies
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update && sudo apt-get -y install --no-install-recommends \
+              build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+              curl git unzip zstd libssl-dev libsasl2-dev python3.12 python3.12-dev \
+              libblas-dev liblapack-dev libomp-dev && exit 0
+            sleep 60
+          done
+          exit 1
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+      - name: Build the all-in-one binary
+        run: |
+          cargo build --locked --release -p risingwave_cmd_all
+          zstd -T0 -3 target/release/risingwave -o risingwave.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: risingwave.zst
+          retention-days: 7
+
+  e2e:
+    name: Aggregation SLT (release)
+    needs: build
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-e2e]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/agg_new_groups_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-new
+          path: bin
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd && break
+            sleep 60
+          done
+          zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked sqllogictest-bin@0.29.1
+      - name: Start a single node
+        run: |
+          mkdir -p "$RUNNER_TEMP/e2e"
+          nohup ./bin/risingwave single_node > "$RUNNER_TEMP/e2e/node.log" 2>&1 &
+          for _ in $(seq 1 120); do
+            if (exec 3<>/dev/tcp/127.0.0.1/4566) 2>/dev/null; then echo ready; exit 0; fi
+            sleep 2
+          done
+          tail -50 "$RUNNER_TEMP/e2e/node.log"
+          exit 1
+      - name: SLT
+        run: |
+          set -o pipefail
+          export PATH="$PWD/e2e_test/commands:$PATH"
+          rc=0
+          for f in e2e_test/streaming/aggregate/*.slt \
+                   e2e_test/streaming/extreme_null.slt \
+                   e2e_test/streaming/minmax_flush_eviction.slt \
+                   e2e_test/streaming/last_seen_value_reordering.slt; do
+            [ -f "$f" ] || continue
+            echo "== $f"
+            sqllogictest -p 4566 -d dev "./$f" 2>&1 | tee -a "$RUNNER_TEMP/e2e/slt.log" || { rc=1; echo "FAILED $f" | tee -a "$RUNNER_TEMP/e2e/failed.txt"; }
+          done
+          exit $rc
+      - name: Panics in the node log
+        if: ${{ always() }}
+        run: grep -a -i 'panicked' "$RUNNER_TEMP/e2e/node.log" | head -20 || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: e2e
+          path: ${{ runner.temp }}/e2e
+
+  measure:
+    name: measure ${{ matrix.group }}
+    needs: build
+    if: ${{ !cancelled() && !contains(github.event.head_commit.message, '[no-measure]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: fs, reps: '1 2 3', env: 'STORE=fs' }
+          - { group: minio, reps: '1 2', env: 'STORE=minio OBJ_DELAY_MS=2' }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pick the run of the binaries
+        id: bins
+        run: echo "run_id=$(tr -d '[:space:]' < ci/scripts/agg_new_groups_bin_run.txt 2> /dev/null)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-base
+          path: bin-base
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-new
+          path: bin-new
+          run-id: ${{ steps.bins.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Prepare
+        run: |
+          for attempt in 1 2 3 4 5; do
+            sudo apt-get update && sudo apt-get -y install --no-install-recommends postgresql-client zstd && break
+            sleep 60
+          done
+          for v in base new; do
+            zstd -d bin-$v/risingwave.zst -o bin-$v/risingwave && chmod +x bin-$v/risingwave
+          done
+          nproc; free -h; df -h / /mnt
+      - name: Run the scenarios
+        if: ${{ !contains(github.event.head_commit.message, format('[skip-{0}]', matrix.group)) }}
+        run: |
+          mkdir -p out
+          for rep in ${{ matrix.reps }}; do
+            for variant in base new; do
+              env ${{ matrix.env }} timeout --signal=TERM --kill-after=60 60m \
+                bash ci/scripts/agg_new_groups_bench.sh bin-$variant/risingwave out "$variant" "$rep" \
+                || echo "RESULT variant=$variant rep=$rep failed" | tee -a out/failed.txt
+              pkill -f 'risingwave single_node' || true
+              pkill -f 'minio-server' || true
+            done
+          done
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          { echo "## measure ${{ matrix.group }}"; echo '```'; cat out/*/result.txt out/failed.txt 2> /dev/null || true; echo '```'
+            for p in out/new-1/plan.txt out/new-1/agg_tables.txt; do echo "### $p"; echo '```'; cut -c1-160 "$p" || true; echo '```'; done; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: measure-${{ matrix.group }}
+          path: out/
+          retention-days: 7
