@@ -28,7 +28,8 @@
 //! function declared injective is recognized from its catalog.
 
 use fixedbitset::FixedBitSet;
-use risingwave_common::types::{DataType, Datum, ScalarImpl};
+use risingwave_common::types::{DataType, Datum, ScalarImpl, ToOwnedDatum};
+use risingwave_common::util::iter_util::ZipEqFast;
 
 use super::{Expr, ExprImpl, ExprType, FunctionCall, Literal};
 
@@ -135,18 +136,64 @@ pub fn injective_determined_columns(expr: &ExprImpl, input_len: usize) -> Option
     Some(columns)
 }
 
-/// When `expr` is a call of an injective function, the position and the value of each argument
-/// that is a constant (`NULL` included), with the id of the function: two calls of the same
-/// function whose constants differ at one position never give the same value.
-pub fn injective_constant_args(expr: &ExprImpl) -> Option<(i64, Vec<(usize, Datum)>)> {
+/// What is known of the value of an argument: a constant, or an array with a known number of
+/// elements, some of which are constants.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArgShape {
+    Constant(Datum),
+    Array(Vec<Option<Datum>>),
+}
+
+impl ArgShape {
+    fn of(expr: &ExprImpl) -> Option<Self> {
+        if let Some(Ok(value)) = expr.try_fold_const() {
+            return Some(match &value {
+                Some(ScalarImpl::List(list)) => {
+                    Self::Array(list.iter().map(|v| Some(v.to_owned_datum())).collect())
+                }
+                _ => Self::Constant(value),
+            });
+        }
+        match expr {
+            ExprImpl::FunctionCall(call) if call.func_type() == ExprType::Array => {
+                Some(Self::Array(
+                    call.inputs()
+                        .iter()
+                        .map(|input| input.try_fold_const().and_then(|v| v.ok()))
+                        .collect(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether no value of this shape is a value of the other one.
+    pub fn is_disjoint(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Constant(a), Self::Constant(b)) => a != b,
+            (Self::Array(a), Self::Array(b)) => {
+                a.len() != b.len()
+                    || a.iter()
+                        .zip_eq_fast(b)
+                        .any(|(x, y)| matches!((x, y), (Some(x), Some(y)) if x != y))
+            }
+            _ => false,
+        }
+    }
+}
+
+/// When `expr` is a call of an injective function, the id of the function and the shape of each
+/// argument whose value is partly known (see [`ArgShape`]), by position: two calls of the same
+/// function whose arguments at one position have disjoint shapes never give the same value.
+pub fn injective_arg_shapes(expr: &ExprImpl) -> Option<(i64, Vec<(usize, ArgShape)>)> {
     let call = as_injective_call(expr)?;
-    let constants = call
+    let shapes = call
         .args
         .iter()
         .enumerate()
-        .filter_map(|(position, arg)| Some((position, arg.try_fold_const()?.ok()?)))
+        .filter_map(|(position, arg)| Some((position, ArgShape::of(arg)?)))
         .collect();
-    Some((call.function_id, constants))
+    Some((call.function_id, shapes))
 }
 
 #[cfg(test)]
@@ -191,12 +238,26 @@ mod tests {
                 .count_ones(..),
             0
         );
-        let (id, constants) = injective_constant_args(&outer).unwrap();
+        let (id, shapes) = injective_arg_shapes(&outer).unwrap();
         assert_eq!(id, 8);
-        assert!(constants.is_empty());
+        assert!(shapes.is_empty());
         let with_constant = new_injective_marker(col(0), 9, vec![col(1), lit("k1")]);
-        let (id, constants) = injective_constant_args(&with_constant).unwrap();
+        let (id, shapes) = injective_arg_shapes(&with_constant).unwrap();
         assert_eq!(id, 9);
-        assert_eq!(constants, vec![(1, Some(ScalarImpl::Utf8("k1".into())))]);
+        assert_eq!(
+            shapes,
+            vec![(1, ArgShape::Constant(Some(ScalarImpl::Utf8("k1".into()))))]
+        );
+        // Arrays of different lengths, or with different constants at one element, are disjoint.
+        let array = |inputs: Vec<ExprImpl>| -> ExprImpl {
+            FunctionCall::new(ExprType::Array, inputs).unwrap().into()
+        };
+        let one = ArgShape::of(&array(vec![lit("a")])).unwrap();
+        let two = ArgShape::of(&array(vec![lit("b"), col(1)])).unwrap();
+        let two_same = ArgShape::of(&array(vec![lit("b"), col(2)])).unwrap();
+        let two_other = ArgShape::of(&array(vec![lit("c"), col(2)])).unwrap();
+        assert!(one.is_disjoint(&two));
+        assert!(!two.is_disjoint(&two_same));
+        assert!(two.is_disjoint(&two_other));
     }
 }

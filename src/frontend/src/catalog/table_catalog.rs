@@ -1097,6 +1097,7 @@ mod tests {
                 watermark_columns: FixedBitSet::with_capacity(3),
                 dist_key_in_pk: vec![0],
                 cardinality: Cardinality::unknown(),
+                proven_unique_keys: vec![],
                 created_at_epoch: None,
                 initialized_at_epoch: None,
                 stream_job_status: StreamJobStatus::Created,

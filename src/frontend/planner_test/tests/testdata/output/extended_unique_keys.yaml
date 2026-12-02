@@ -148,6 +148,50 @@
                     │   └─StreamTableScan { table: a, columns: [a.id, a.amount, a.c1, a.c2], stream_scan_type: SnapshotBackfill, stream_key: [a.id], pk: [id], dist: UpstreamHashShard(a.id) }
                     └─StreamExchange { dist: HashShard(s1.a_id) }
                       └─StreamTableScan { table: s1, columns: [s1.a_id, s1.x], stream_scan_type: SnapshotBackfill, stream_key: [s1.a_id], pk: [a_id], dist: UpstreamHashShard(s1.a_id) }
+- name: union distinguished by arrays of different lengths
+  before:
+  - setup
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  batch_plan: |-
+    BatchUnion { all: true }
+    ├─BatchExchange { order: [], dist: Single }
+    │ └─BatchProject { exprs: [InternalInjective(Substr(Md5(ConcatOp(ConcatOp(ConcatOp('ns':Varchar, ArrayToString(ArrayCat(Array(a.id), ARRAY[k1]:List(Varchar)), ',':Varchar)), ',':Varchar), '0':Varchar)), 1:Int32, 20:Int32), 7:Int64, 'ns':Varchar, a.id, ARRAY[k1]:List(Varchar), 0:Int64) as $expr1, a.amount] }
+    │   └─BatchFilter { predicate: IsNotNull(a.c1) }
+    │     └─BatchScan { table: a, columns: [a.id, a.amount, a.c1], distribution: UpstreamHashShard(a.id) }
+    └─BatchExchange { order: [], dist: Single }
+      └─BatchProject { exprs: [InternalInjective(Substr(Md5(ConcatOp(ConcatOp(ConcatOp('ns':Varchar, ArrayToString(ArrayCat(Array(a.id), $expr2), ',':Varchar)), ',':Varchar), '0':Varchar)), 1:Int32, 20:Int32), 7:Int64, 'ns':Varchar, a.id, $expr2, 0:Int64) as $expr3, a.amount] }
+        └─BatchProject { exprs: [a.id, a.amount, a.c2, Array('k2':Varchar, a.c2::Varchar) as $expr2] }
+          └─BatchFilter { predicate: IsNotNull(a.c2) }
+            └─BatchScan { table: a, columns: [a.id, a.amount, a.c2], distribution: UpstreamHashShard(a.id) }
+- name: union not distinguished - arrays that may be equal
+  before:
+  - setup
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1', c1::varchar]) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k1', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchHashAgg { group_key: [$expr2], aggs: [max(a.amount)] }
+      └─BatchExchange { order: [], dist: HashShard($expr2) }
+        └─BatchUnion { all: true }
+          ├─BatchExchange { order: [], dist: Single }
+          │ └─BatchProject { exprs: [InternalInjective(Substr(Md5(ConcatOp(ConcatOp(ConcatOp('ns':Varchar, ArrayToString(ArrayCat(Array(a.id), $expr1), ',':Varchar)), ',':Varchar), '0':Varchar)), 1:Int32, 20:Int32), 7:Int64, 'ns':Varchar, a.id, $expr1, 0:Int64) as $expr2, a.amount] }
+          │   └─BatchProject { exprs: [a.id, a.amount, a.c1, Array('k1':Varchar, a.c1::Varchar) as $expr1] }
+          │     └─BatchFilter { predicate: IsNotNull(a.c1) }
+          │       └─BatchScan { table: a, columns: [a.id, a.amount, a.c1], distribution: UpstreamHashShard(a.id) }
+          └─BatchExchange { order: [], dist: Single }
+            └─BatchProject { exprs: [InternalInjective(Substr(Md5(ConcatOp(ConcatOp(ConcatOp('ns':Varchar, ArrayToString(ArrayCat(Array(a.id), $expr3), ',':Varchar)), ',':Varchar), '0':Varchar)), 1:Int32, 20:Int32), 7:Int64, 'ns':Varchar, a.id, $expr3, 0:Int64) as $expr4, a.amount] }
+              └─BatchProject { exprs: [a.id, a.amount, a.c2, Array('k1':Varchar, a.c2::Varchar) as $expr3] }
+                └─BatchFilter { predicate: IsNotNull(a.c2) }
+                  └─BatchScan { table: a, columns: [a.id, a.amount, a.c2], distribution: UpstreamHashShard(a.id) }
 - name: union distinguished by a constant column
   before:
   - setup

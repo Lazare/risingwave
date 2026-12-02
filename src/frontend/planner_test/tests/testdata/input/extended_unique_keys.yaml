@@ -67,6 +67,26 @@
   expected_outputs:
   - batch_plan
   - stream_plan
+- name: union distinguished by arrays of different lengths
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+- name: union not distinguished - arrays that may be equal
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1', c1::varchar]) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k1', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
 - name: union distinguished by a constant column
   before: [setup]
   sql: |

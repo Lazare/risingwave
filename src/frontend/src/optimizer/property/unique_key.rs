@@ -24,7 +24,7 @@
 use itertools::Itertools;
 use risingwave_common::types::Datum;
 
-use crate::expr::injective_constant_args;
+use crate::expr::{ArgShape, injective_arg_shapes};
 use crate::optimizer::plan_node::LogicalPlanRef as PlanRef;
 use crate::optimizer::plan_node::generic::GenericPlanRef;
 use crate::optimizer::property::FunctionalDependencySet;
@@ -43,6 +43,9 @@ pub fn extended_keys_enabled(
     let config = plan_ctx.session_ctx().config();
     config.streaming_extended_unique_keys() || config.batch_extended_unique_keys()
 }
+
+/// The id of an injective function and the shapes of the arguments of a call of it, by position.
+type InjectiveArgShapes = (i64, Vec<(usize, ArgShape)>);
 
 /// The constant value of column `column` in every row of `branch`: a constant expression of a
 /// projection, or a `column = literal` conjunct of a filter.
@@ -64,8 +67,9 @@ fn branch_constant(branch: &PlanRef, column: usize) -> Option<Datum> {
 
 /// The output columns of a `UNION ALL` of `inputs` whose equal values imply the same branch: in
 /// every branch a non-`NULL` constant, pairwise distinct across the branches; or in every branch
-/// a call of the same injective function with, at some argument position, a constant that is
-/// pairwise distinct across the branches.
+/// a call of the same injective function with, at some argument position, values that are
+/// pairwise disjoint across the branches (different constants, arrays of different lengths or
+/// with different constants at one element, see `expr::ArgShape`).
 pub fn union_discriminators(inputs: &[PlanRef]) -> Vec<usize> {
     if inputs.len() < 2 {
         return vec![];
@@ -85,11 +89,11 @@ pub fn union_discriminators(inputs: &[PlanRef]) -> Vec<usize> {
                 return true;
             }
             // Calls of one injective function.
-            let calls: Option<Vec<(i64, Vec<(usize, Datum)>)>> = inputs
+            let calls: Option<Vec<InjectiveArgShapes>> = inputs
                 .iter()
                 .map(|input| {
                     let project = input.as_logical_project()?;
-                    injective_constant_args(&project.exprs()[column])
+                    injective_arg_shapes(&project.exprs()[column])
                 })
                 .collect();
             let Some(calls) = calls else {
@@ -99,15 +103,20 @@ pub fn union_discriminators(inputs: &[PlanRef]) -> Vec<usize> {
                 return false;
             }
             calls[0].1.iter().any(|(position, _)| {
-                let values: Option<Vec<Datum>> = calls
+                let shapes: Option<Vec<&ArgShape>> = calls
                     .iter()
                     .map(|(_, args)| {
                         args.iter()
                             .find(|(p, _)| p == position)
-                            .map(|(_, value)| value.clone())
+                            .map(|(_, shape)| shape)
                     })
                     .collect();
-                values.is_some_and(|values| pairwise_distinct(&values))
+                shapes.is_some_and(|shapes| {
+                    shapes
+                        .iter()
+                        .tuple_combinations()
+                        .all(|(a, b)| a.is_disjoint(b))
+                })
             })
         })
         .collect()

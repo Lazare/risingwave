@@ -25,7 +25,9 @@ when its group key holds a unique key that the planner can see. It could not see
    injective casts) and every column computed from them.
 2. **Unions of branches that a column tells apart.** A `UNION ALL` has no key upstream. A column
    that holds a different constant in each branch, or a call of the same injective function with
-   a different constant argument in each branch, says which branch a row comes from: a key of
+   arguments at one position that cannot be equal across the branches (different constants,
+   arrays of different lengths or with different constant elements), says which branch a row
+   comes from: a key of
    every branch, with that column, is a key of the union, and so are the functional dependencies
    of every branch.
 3. **Left outer joins on a unique side.** When the right side is unique on the join columns, the
@@ -71,6 +73,27 @@ function given `NULL`s) is not injective in this sense.
 On the motivating shape (eight `max` over a union of two branches grouped by an injective
 identifier), the aggregation and its eight materialized-input state tables disappear when the
 aggregation is not the top operator of the view, or when `streaming_preserve_mv_key` is off.
+
+On a replay of a real workload of about 450 jobs (planner only, with the reference configuration),
+one aggregation in about 730 disappears: the top aggregations of the views are kept by
+`streaming_preserve_mv_key`, and other shapes are out of reach of these derivations:
+
+- a `UNION ALL` of two branches of the same scan that `streaming_merge_union_scans` turns into an
+  `Expand` before the key rules: no key through `Expand`, nor through a `CASE` that picks one of
+  two injective calls by the flag of the `Expand`;
+- a key of a view read downstream that a dependency would carry but no unique key (a column
+  computed by an injective call of the key columns of the view, with a `CASE` that only
+  distinguishes some values of one of them): only unique keys are recorded in the catalog.
+
+The proven keys of the views are recorded, and used downstream (a view now known unique on a
+column that its wide primary key did not show).
+
+## `EMIT ON WINDOW CLOSE` and watermarks
+
+`AggOnKeyEliminateRule` has no watermark guard (unlike `AggGroupKeyReduceRule`, which must keep a
+watermark column in a group key for the cleaning of its state): the projection that replaces the
+aggregation keeps no state, and an `EMIT ON WINDOW CLOSE` job gets the sort that the requirement
+enforces above it (planner test `emit on window close`).
 
 ## Tests
 
