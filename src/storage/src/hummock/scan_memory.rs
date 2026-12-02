@@ -493,10 +493,7 @@ mod tests {
             Some(query.clone()),
             LabelGuardedIntGauge::test_int_gauge::<4>(),
         );
-        let other = MemoryContext::new(
-            Some(query.clone()),
-            LabelGuardedIntGauge::test_int_gauge::<4>(),
-        );
+        let other = MemoryContext::new(Some(query), LabelGuardedIntGauge::test_int_gauge::<4>());
         let default = ScanReadMemory::new(scan_ctx.clone(), ScanReadSettings::default());
         let within = ScanReadMemory::new(
             scan_ctx,

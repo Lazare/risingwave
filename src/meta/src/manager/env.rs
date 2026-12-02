@@ -513,12 +513,14 @@ impl MetaSrvEnv {
             )
             .await?,
         );
+        // Boxed: this future holds a whole `SessionConfig`, which would otherwise make every
+        // future that awaits `MetaSrvEnv::new` too large (`clippy::large_futures`).
         let session_param_controller = Arc::new(
-            SessionParamsController::new(
+            Box::pin(SessionParamsController::new(
                 meta_store_impl.clone(),
                 notification_manager.clone(),
                 session_init,
-            )
+            ))
             .await?,
         );
         Ok(Self {

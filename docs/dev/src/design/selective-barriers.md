@@ -175,8 +175,17 @@ Enabled with `[meta.developer] enable_selective_barrier = true` (off by default)
 - A CDC table is created as soon as its job starts, while its backfill goes on reading the
   snapshot of the upstream table. The backfill executor reads the snapshot only in an epoch
   opened by a barrier that releases its fragment, and rings at every barrier until the snapshot
-  is read entirely, so the table and its descendants stay awake during the backfill. The
-  parallelized backfill (`backfill.parallelism`) does the same for its splits.
+  is read entirely, so the table and its descendants stay awake during the backfill as long as
+  the rings reach meta in time. A ring is sent when the actor handles a barrier: on a node that
+  lags by more than a barrier interval, meta has already planned the next barriers without
+  releasing the fragment, which then sleeps and wakes up later at a barrier that skips epochs.
+  At such a barrier the executor emits nothing and leaves its state as it is
+  (`StateTable::commit_skips_epochs`): the buffered changes of the upstream table, the end of
+  the snapshot seen when the snapshot restarts, and a state only set in memory (first barrier
+  of a backfill) wait for a barrier that follows the previous one. The parallelized backfill
+  (`backfill.parallelism`) does the same for its splits; the rows it buffers for the split
+  being read are dropped instead of flushed when its splits are reset or its actor stops at
+  such a barrier, since the snapshot of an unfinished split is read again.
 - A fragment may sleep only if all its operators are input driven: they emit data, emit
   watermarks and write state only as a consequence of the messages received from their input
   during the current epoch. `is_input_driven` (`barrier/checkpoint/selective.rs`) classifies

@@ -427,6 +427,16 @@ impl<S: StateStore> ParallelizedCdcBackfillExecutor<S> {
                         Either::Left(msg) => {
                             match msg? {
                                 Message::Barrier(barrier) => {
+                                    // Selective barriers: this barrier wakes the fragment up
+                                    // after it slept, so the operators downstream skip the
+                                    // epochs in between, which they only accept if they
+                                    // received nothing since the previous barrier. The rows
+                                    // buffered for the split being read cannot be emitted
+                                    // before such a barrier. Where they are flushed below (the
+                                    // actor stops or its splits are reset), they are dropped
+                                    // instead: the split is not finished, so its snapshot is
+                                    // read again from the start, after these changes.
+                                    let wakes_up = state_impl.commit_skips_epochs(barrier.epoch);
                                     state_impl.commit_state(barrier.epoch).await?;
                                     if let Some(mutation) = barrier.mutation.as_deref() {
                                         use crate::executor::Mutation;
@@ -459,6 +469,9 @@ impl<S: StateStore> ParallelizedCdcBackfillExecutor<S> {
                                                     upstream_table_name,
                                                     "CdcBackfill has been dropped due to config change"
                                                 );
+                                                if wakes_up {
+                                                    upstream_chunk_buffer.clear();
+                                                }
                                                 for chunk in upstream_chunk_buffer.drain(..) {
                                                     yield Message::Chunk(chunk);
                                                 }
@@ -471,6 +484,9 @@ impl<S: StateStore> ParallelizedCdcBackfillExecutor<S> {
                                     }
                                     if is_reset_barrier(&barrier, self.actor_ctx.id) {
                                         next_reset_barrier = Some(barrier);
+                                        if wakes_up {
+                                            upstream_chunk_buffer.clear();
+                                        }
                                         for chunk in upstream_chunk_buffer.drain(..) {
                                             yield Message::Chunk(chunk);
                                         }

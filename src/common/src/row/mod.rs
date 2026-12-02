@@ -530,23 +530,23 @@ mod identical_tests {
         let one_0: Decimal = "1.0".parse().unwrap();
         let one_00: Decimal = "1.00".parse().unwrap();
         assert!(Row::eq(&row(one_0.into()), &row(one_00.into())));
-        assert!(!identical(&row(one_0.into()), &row(one_00.into())));
-        assert!(identical(&row(one_0.into()), &row(one_0.into())));
+        assert!(!identical(row(one_0.into()), row(one_00.into())));
+        assert!(identical(row(one_0.into()), row(one_0.into())));
 
         let zero = ScalarImpl::from(0.0f64);
         let neg_zero = ScalarImpl::from(-0.0f64);
-        assert!(!identical(&row(zero.clone()), &row(neg_zero)));
-        assert!(identical(&row(zero.clone()), &row(zero)));
+        assert!(!identical(row(zero.clone()), row(neg_zero)));
+        assert!(identical(row(zero.clone()), row(zero)));
 
         let day = ScalarImpl::Interval(Interval::from_month_day_usec(0, 1, 0));
         let hours =
             ScalarImpl::Interval(Interval::from_month_day_usec(0, 0, 24 * 3600 * 1_000_000));
-        assert!(!identical(&row(day.clone()), &row(hours)));
-        assert!(identical(&row(day.clone()), &row(day)));
+        assert!(!identical(row(day.clone()), row(hours)));
+        assert!(identical(row(day.clone()), row(day)));
 
         assert!(!identical(
-            &OwnedRow::new(vec![None]),
-            &OwnedRow::new(vec![Some(ScalarImpl::Int32(1))])
+            OwnedRow::new(vec![None]),
+            OwnedRow::new(vec![Some(ScalarImpl::Int32(1))])
         ));
     }
 }
