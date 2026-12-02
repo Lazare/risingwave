@@ -31,29 +31,10 @@ jobs:
       matrix:
         # `branch`: the tree of this commit; `tag`: the upstream tag; otherwise a branch of origin.
         tree:
-          - integration/v3.1.2
-          - fork/fix-snapshot-backfill
-          - fork/fix-batch-hash-agg-spill
-          - fork/fix-streaming-sum-null
-          - fork/fix-locality-provider-buffer
-          - fork/fix-batch-outer-join-null-rows
-          - fork/fix-last-seen-value-null
-          - fork/fix-webhook-unready-worker
-          - fork/fix-system-params-lock-deadlock
-          - fork/upstream-sink-fixes
-          - fork/upstream-backports
-          - fork/optimizer
+          - branch
+          - integration/v3.1.2-plan-reduction
           - fork/selective-barriers
-          - fork/pg-cdc-native-engine
-          - fork/postgres-sink-group
-          - fork/sink-append-only-force-compaction
-          - fork/upstream-udf-purity
-          - fork/batch-resource-governance
-          - fork/resource-journal-and-nofile-limit
-          - fork/barrier-stall-warning
-          - fork/block-cache-exact-buffers
-          - fork/memory-manager-exhausted-warning
-          - fork/license
+          - work/clippy-fix-system-params-lock-deadlock
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '3'
@@ -155,3 +136,66 @@ jobs:
           print(f"CLIPPY TOTAL {len(rows)}")
           sys.exit(1 if rows else 0)
           EOF
+
+  unit-tests:
+    name: unit tests of the touched crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip \
+            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Install cargo-nextest
+        run: |
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          cargo binstall -y --locked cargo-nextest
+
+      - name: Library tests
+        run: |
+          cargo nextest run --locked --no-fail-fast --lib \
+            -p risingwave_common -p risingwave_storage -p risingwave_meta
