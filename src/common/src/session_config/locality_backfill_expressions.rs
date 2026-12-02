@@ -19,12 +19,13 @@ use std::str::FromStr;
 
 #[derive(Copy, Default, Debug, Clone, PartialEq, Eq)]
 pub enum LocalityBackfillExpressions {
-    /// Any deterministic expression of one column keeps the locality of that column.
-    #[default]
+    /// Any deterministic expression of one column keeps the locality of that column (the
+    /// upstream behaviour).
     SingleColumn,
 
     /// Only the expressions of one column that the planner proves strictly monotone (injective
     /// and keeping the order of the column, or reversing it).
+    #[default]
     OrderPreserving,
 
     /// Only plain column references.

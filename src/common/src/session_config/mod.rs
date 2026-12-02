@@ -1236,15 +1236,15 @@ pub struct SessionConfig {
     locality_backfill_through_joins: bool,
 
     /// With locality backfill, which computed columns of a projection keep the locality of the
-    /// columns they are computed from. `single_column`: any deterministic expression of one
-    /// column, even one that maps distant values of the column to the same value (`k % 100`),
-    /// whose rows then come from many runs of the input, or one that scatters the order of the
-    /// column (a hash). `order_preserving`: only the expressions of one column that the planner
+    /// columns they are computed from. `single_column` (the upstream behaviour): any deterministic
+    /// expression of one column, even one that maps distant values of the column to the same
+    /// value (`k % 100`), whose rows then come from many runs of the input, or one that scatters
+    /// the order of the column (a hash). `order_preserving`: only the expressions of one column that the planner
     /// proves strictly monotone (casts to wider numbers, adding, subtracting or multiplying an
     /// integer by a constant, negation, a constant prefix of a string), whose rows arrive in their
     /// own order. `none`: only plain column references, a locality provider goes above any other
-    /// projection. Defaults to `single_column`.
-    #[parameter(default = LocalityBackfillExpressions::SingleColumn, flags = "SESSION_INIT")]
+    /// projection. Defaults to `order_preserving`.
+    #[parameter(default = LocalityBackfillExpressions::OrderPreserving, flags = "SESSION_INIT")]
     locality_backfill_through_expressions: LocalityBackfillExpressions,
 
     /// Duration in seconds before notifying the user that a long-running DDL operation (e.g., DROP TABLE, CANCEL JOBS)
