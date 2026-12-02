@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod iceberg_query_storage_mode;
+mod locality_backfill_expressions;
 mod locality_backfill_mode;
 mod non_zero64;
 mod opt;
@@ -28,6 +29,7 @@ use anyhow::Context;
 use chrono_tz::Tz;
 pub use iceberg_query_storage_mode::IcebergQueryStorageMode;
 use itertools::Itertools;
+pub use locality_backfill_expressions::LocalityBackfillExpressions;
 pub use locality_backfill_mode::LocalityBackfillMode;
 pub use opt::OptionConfig;
 pub use query_mode::QueryMode;
@@ -1232,6 +1234,17 @@ pub struct SessionConfig {
     /// Defaults to true.
     #[parameter(default = true, flags = "SESSION_INIT")]
     locality_backfill_through_joins: bool,
+
+    /// With locality backfill, which computed columns of a projection keep the locality of the
+    /// columns they are computed from. `single_column`: any deterministic expression of one
+    /// column, even one that maps distant values of the column to the same value (`k % 100`),
+    /// whose rows then come from many runs of the input. `injective`: only the expressions of
+    /// one column that the planner proves injective (casts to wider types, adding, subtracting
+    /// or multiplying by a constant, negation, concatenation with a constant). `none`: only plain
+    /// column references, a locality provider goes above any other projection. Defaults to
+    /// `single_column`.
+    #[parameter(default = LocalityBackfillExpressions::SingleColumn, flags = "SESSION_INIT")]
+    locality_backfill_through_expressions: LocalityBackfillExpressions,
 
     /// Duration in seconds before notifying the user that a long-running DDL operation (e.g., DROP TABLE, CANCEL JOBS)
     /// is still running. Set to 0 to disable notifications. Defaults to 30 seconds.

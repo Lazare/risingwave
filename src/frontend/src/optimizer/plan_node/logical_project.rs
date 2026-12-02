@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashSet};
 use fixedbitset::FixedBitSet;
 use itertools::Itertools;
 use pretty_xmlish::XmlNode;
+use risingwave_common::session_config::LocalityBackfillExpressions;
 
 use super::utils::{Distill, childless_record};
 use super::{
@@ -440,6 +441,11 @@ impl ToStream for LogicalProject {
             return None;
         }
 
+        let expressions = self
+            .ctx()
+            .session_ctx()
+            .config()
+            .locality_backfill_through_expressions();
         let input_columns = columns
             .iter()
             .map(|&col| {
@@ -449,8 +455,16 @@ impl ToStream for LogicalProject {
                 }
 
                 // If not a direct InputRef, check if it's a pure function with single InputRef
+                // (`locality_backfill_through_expressions`).
                 let expr = &self.exprs()[col];
-                if expr.is_pure() {
+                let keeps_locality = match expressions {
+                    LocalityBackfillExpressions::SingleColumn => expr.is_pure(),
+                    LocalityBackfillExpressions::Injective => {
+                        expr.is_pure() && is_injective_in_one_column(expr)
+                    }
+                    LocalityBackfillExpressions::None => false,
+                };
+                if keeps_locality {
                     let input_refs = expr.collect_input_refs(self.input().schema().len());
                     // Check if expression references exactly one input column
                     if input_refs.count_ones(..) == 1 {
@@ -464,6 +478,105 @@ impl ToStream for LogicalProject {
 
         let new_input = self.input().try_better_locality(&input_columns)?;
         Some(self.clone_with_input(new_input).into())
+    }
+}
+
+/// `locality_backfill_through_expressions = injective`: whether `expr`, an expression of one
+/// column, gives different values for different values of that column, so that the rows of one
+/// value of `expr` are the rows of one value of the column and keep its locality. Proven for a
+/// column reference, a cast of an integer to a wider integer, to `numeric` or to `varchar`, of a
+/// `date` to a timestamp, adding or subtracting a constant to an integer, multiplying one by a
+/// non-zero constant, negating one, and concatenating a constant to a string. Not for `numeric`
+/// and float arithmetic (rounding), hashes, `%`, `/`, `extract`, `abs`, `lower`, user
+/// functions...
+fn is_injective_in_one_column(expr: &ExprImpl) -> bool {
+    use risingwave_common::types::{DataType, Int256, ScalarImpl};
+
+    use crate::expr::ExprType;
+
+    // Integers only: they fail on overflow instead of rounding (`numeric` rounds beyond its
+    // precision, floats round).
+    fn exact_number(data_type: &DataType) -> bool {
+        matches!(
+            data_type,
+            DataType::Int16 | DataType::Int32 | DataType::Int64 | DataType::Int256
+        )
+    }
+    fn non_zero_integer(constant: &ScalarImpl) -> bool {
+        match constant {
+            ScalarImpl::Int16(v) => *v != 0,
+            ScalarImpl::Int32(v) => *v != 0,
+            ScalarImpl::Int64(v) => *v != 0,
+            ScalarImpl::Int256(v) => *v != Int256::default(),
+            _ => false,
+        }
+    }
+    fn integer_width(data_type: &DataType) -> Option<u8> {
+        match data_type {
+            DataType::Int16 => Some(1),
+            DataType::Int32 => Some(2),
+            DataType::Int64 | DataType::Serial => Some(3),
+            DataType::Int256 => Some(4),
+            _ => None,
+        }
+    }
+    fn non_null_constant(expr: &ExprImpl) -> Option<&ScalarImpl> {
+        expr.as_literal()
+            .and_then(|literal| literal.get_data().as_ref())
+    }
+
+    match expr {
+        ExprImpl::InputRef(_) => true,
+        ExprImpl::FunctionCall(call) => {
+            let inputs = call.inputs();
+            let return_type = call.return_type();
+            match call.func_type() {
+                ExprType::Cast => {
+                    let [input] = inputs else {
+                        return false;
+                    };
+                    let from = input.return_type();
+                    let widening = match (integer_width(&from), &return_type) {
+                        (Some(_), DataType::Decimal | DataType::Varchar) => true,
+                        (Some(from_width), to) => {
+                            integer_width(to).is_some_and(|to_width| to_width > from_width)
+                        }
+                        (None, DataType::Timestamp | DataType::Timestamptz) => {
+                            from == DataType::Date
+                        }
+                        _ => false,
+                    };
+                    widening && is_injective_in_one_column(input)
+                }
+                ExprType::Neg => {
+                    let [input] = inputs else {
+                        return false;
+                    };
+                    exact_number(&return_type) && is_injective_in_one_column(input)
+                }
+                ExprType::Add | ExprType::Subtract | ExprType::Multiply | ExprType::ConcatOp => {
+                    let [lhs, rhs] = inputs else {
+                        return false;
+                    };
+                    let (column, constant) = match (non_null_constant(lhs), non_null_constant(rhs))
+                    {
+                        (None, Some(constant)) => (lhs, constant),
+                        (Some(constant), None) => (rhs, constant),
+                        _ => return false,
+                    };
+                    let type_ok = match call.func_type() {
+                        ExprType::ConcatOp => return_type == DataType::Varchar,
+                        ExprType::Multiply => {
+                            exact_number(&return_type) && non_zero_integer(constant)
+                        }
+                        _ => exact_number(&return_type),
+                    };
+                    type_ok && is_injective_in_one_column(column)
+                }
+                _ => false,
+            }
+        }
+        _ => false,
     }
 }
 
