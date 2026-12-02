@@ -456,6 +456,8 @@ jobs:
           echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
           docker pull "$IMAGE"
           nproc; free -h; df -h /; lscpu | grep -E 'Model name|^CPU\(s\)'
+      # Local file system as object store: on the emulator of Azure Blob Storage the release
+      # binary got write timeouts, recoveries and 100 GB of data in 40 minutes (run 46828490166).
       # The variants of the sequence run in turn on this runner (the speed of runners differs).
       # A materialized view with one `internal_last_seen_value` and eight `min` and `max` calls
       # grouped by the key of the wide table, on its join with a small table, created with
@@ -463,7 +465,7 @@ jobs:
       # of the cluster; small changes of the wide table meanwhile.
       - name: Run the sequence
         run: |
-          env LAUNCH=standalone SIDE_MEM_MB=1200 STORE=azurite ROWS_A=1000 FANOUT=4 BURST_ROWS=0 BY_ROWS=0 \
+          env LAUNCH=standalone SIDE_MEM_MB=1200 STORE=fs ROWS_A=1000 FANOUT=4 BURST_ROWS=0 BY_ROWS=0 \
             SNAPSHOT_BACKFILL=true JOBSET=v3 NO_BLOCKER=1 W_TRAFFIC=1 SYSTEM_IN_CONFIG=1 W_LOAD_FLUSH=1 \
             BARRIER_MS=2000 CKPT_FREQ=15 DUMP_EVERY_S=300 MAX_DUMPS=4 MEM_LIMIT_MB=8000 COMPUTE_MEM_MB=7200 \
             W_ROWS=1000000 MAX_MINUTES=45 RUN_TIMEOUT_MIN=55 ${{ matrix.env_line }} SEQ='${{ matrix.seq }}' \

@@ -42,5 +42,5 @@ for v in $SEQ; do
   tail -c 20000000 "$OUT/$name/node.log" > "$OUT/$name/node-tail.log" 2> /dev/null
   rm -f "$OUT/$name/node.log"
   python3 "$HERE/locality_summary.py" "$name" "$OUT/$name" | tee -a "$OUT/figures.txt"
-  df -h / | tail -1
+  echo "disk: $(df -h / | tail -1) data: $(sudo du -sh /mnt/lru-stall-data /mnt/lru-stall-azurite 2> /dev/null | tr '\n' ' ')"
 done
