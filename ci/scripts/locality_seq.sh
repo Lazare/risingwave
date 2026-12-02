@@ -30,6 +30,10 @@ for v in $SEQ; do
   extra=""
   # The bound of the provider is on by default.
   [[ $v == *-off ]] && extra=$(printf '[streaming.developer]\nlocality_provider_wait_barrier_multiple_times = 0')
+  # BLOCK_CACHE_MB: block and meta caches of the storage of the node, in MiB each.
+  if [ -n "${BLOCK_CACHE_MB:-}" ]; then
+    extra=$(printf '%s\n\n[storage]\nblock_cache_capacity_mb = %s\nmeta_cache_capacity_mb = %s' "$extra" "$BLOCK_CACHE_MB" "$BLOCK_CACHE_MB")
+  fi
   echo "== $name $(date -u +%H:%M:%S) locality=$loc parallelism=$par"
   env LOCALITY=$loc JOB_PARALLELISM=$par EXTRA_CONFIG="$extra" \
     timeout --signal=TERM --kill-after=120 "${RUN_TIMEOUT_MIN}m" \

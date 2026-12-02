@@ -419,10 +419,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: rel-coupled-a, seq: 'lp2-off lp2-on lp2-off lp2-on', env_line: '' }
-          - { name: rel-coupled-b, seq: 'lp2-on lp2-off lp2-on lp2-off', env_line: '' }
-          - { name: rel-uncoupled, seq: 'lp1-off lp1-on lp1-off lp1-on', env_line: '' }
-          - { name: rel-nolp, seq: 'nolp2 lp2-on nolp2 lp2-off', env_line: '' }
+          # Attempts to make the barrier flush the bottleneck, as in the field: an object store
+          # with latency and small caches, more rows, a small memory budget.
+          - { name: rel-minio-d5, seq: 'lp2-off lp2-on', env_line: 'STORE=minio NET_DELAY_MS=5 BLOCK_CACHE_MB=64 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
+          - { name: rel-minio-d20, seq: 'lp2-off lp2-on', env_line: 'STORE=minio NET_DELAY_MS=20 BLOCK_CACHE_MB=64 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
+          - { name: rel-fs-2500k, seq: 'lp2-off lp2-on', env_line: 'W_ROWS=2500000 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
+          - { name: rel-fs-lowmem, seq: 'lp2-off lp2-on', env_line: 'MEM_LIMIT_MB=3000 COMPUTE_MEM_MB=2600 BLOCK_CACHE_MB=32 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
     steps:
       - uses: actions/checkout@v5
         with:

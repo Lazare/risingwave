@@ -147,6 +147,22 @@ if [ "$STORE" = minio ]; then
   done
   [ $up = 1 ] || { echo "the object store did not start"; tail -20 "$OUT/objstore.log" 2> /dev/null; exit 2; }
   STORE_URL="hummock+minio://hummockadmin:hummockadmin@127.0.0.1:9301/hummock001"
+  # NET_DELAY_MS > 0: every packet sent to the object store is delayed by that time (netem on the
+  # loopback interface, only for the port of the object store), like a remote object store.
+  sudo tc qdisc del dev lo root > /dev/null 2>&1 || true
+  if [ "${NET_DELAY_MS:-0}" -gt 0 ]; then
+    sudo modprobe sch_netem 2> /dev/null || true
+    if sudo tc qdisc add dev lo root handle 1: prio \
+      && sudo tc qdisc add dev lo parent 1:3 handle 30: netem delay "${NET_DELAY_MS}ms" \
+      && sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 match ip dport 9301 0xffff flowid 1:3; then
+      echo "object store: ${NET_DELAY_MS} ms delay on its port" | tee -a "$OUT/setup.log"
+    else
+      echo "object store: cannot add the delay" | tee -a "$OUT/setup.log"
+      exit 2
+    fi
+    ping_ms=$( { time curl -s -o /dev/null -m 5 http://127.0.0.1:9301/minio/health/live; } 2>&1 | awk '/real/ {print $2}')
+    echo "object store: health check took $ping_ms" | tee -a "$OUT/setup.log"
+  fi
 fi
 if [ "$STORE" = azurite ]; then
   # An emulator of Azure Blob Storage, with an account key generated for this run.
@@ -210,6 +226,7 @@ cleanup() {
   docker logs rw > "$OUT/node.log" 2>&1 || true
   docker rm -f rw > /dev/null 2>&1 || true
   docker rm -f objstore > /dev/null 2>&1 || true
+  sudo tc qdisc del dev lo root > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
