@@ -118,6 +118,7 @@ user intervalstyle
 user locality_backfill_mode
 user locality_backfill_through_expressions
 user locality_backfill_through_joins
+user locality_backfill_through_monotone_expressions
 user lock_timeout
 user max_split_range_gap
 user query_epoch

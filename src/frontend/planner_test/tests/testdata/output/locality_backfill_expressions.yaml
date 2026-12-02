@@ -288,7 +288,7 @@
                 └─StreamLocalityProvider { locality_columns: [b.k] }
                   └─StreamExchange { dist: HashShard(b.k) }
                     └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: integer division, monotone but not strictly
+- name: integer division by a positive constant, monotone but not strictly
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -299,16 +299,15 @@
   stream_plan: |-
     StreamMaterialize { columns: [g, count], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
-      └─StreamLocalityProvider { locality_columns: [$expr1] }
-        └─StreamExchange { dist: HashShard($expr1) }
-          └─StreamProject { exprs: [(a.k / 10:Int32) as $expr1, a.k, b.id] }
-            └─StreamHashJoin { type: Inner, predicate: a.k = b.k, output: all }
-              ├─StreamExchange { dist: HashShard(a.k) }
-              │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
-              └─StreamExchange { dist: HashShard(b.k) }
-                └─StreamLocalityProvider { locality_columns: [b.k] }
-                  └─StreamExchange { dist: HashShard(b.k) }
-                    └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [(a.k / 10:Int32) as $expr1, a.k, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.k = b.k, output: all }
+            ├─StreamExchange { dist: HashShard(a.k) }
+            │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+            └─StreamExchange { dist: HashShard(b.k) }
+              └─StreamLocalityProvider { locality_columns: [b.k] }
+                └─StreamExchange { dist: HashShard(b.k) }
+                  └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
 - name: 'prefix: join key then an expression of two columns, order_preserving'
   sql: |
     set enable_locality_backfill = true;
@@ -470,11 +469,95 @@
           └─StreamExchange { dist: HashShard(t_k.k, t_k.t.id, 1:Int32) }
             └─StreamProject { exprs: [t_k.k, (t_k.x * t_k.t.id) as $expr2, t_k.k, t_k.t.id, 1:Int32] }
               └─StreamTableScan { table: t_k, columns: [t_k.t.id, t_k.k, t_k.x], stream_scan_type: SnapshotBackfill, stream_key: [t_k.k, t_k.t.id], pk: [k, t.id], dist: UpstreamHashShard(t_k.k) }
-- name: date_trunc, monotone but not strictly
+- name: date_trunc of a timestamp, monotone but not strictly
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
     set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts);
+  stream_plan: |-
+    StreamMaterialize { columns: [d, count], stream_key: [d], pk_columns: [d], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [DateTrunc('day':Varchar, a.ts) as $expr1, a.ts, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: all }
+            ├─StreamExchange { dist: HashShard(a.ts) }
+            │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+            └─StreamExchange { dist: HashShard(b.ts) }
+              └─StreamLocalityProvider { locality_columns: [b.ts] }
+                └─StreamExchange { dist: HashShard(b.ts) }
+                  └─StreamTableScan { table: b, columns: [b.ts, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: left, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select left(a.s, 3) as p, count(*) from a join b on a.s = b.s group by left(a.s, 3);
+  stream_plan: |-
+    StreamMaterialize { columns: [p, count], stream_key: [p], pk_columns: [p], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [Left(a.s, 3:Int32) as $expr1, a.s, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.s = b.s, output: all }
+            ├─StreamExchange { dist: HashShard(a.s) }
+            │ └─StreamTableScan { table: a, columns: [a.s], stream_scan_type: SnapshotBackfill, stream_key: [a.s], pk: [s], dist: UpstreamHashShard(a.s) }
+            └─StreamExchange { dist: HashShard(b.s) }
+              └─StreamLocalityProvider { locality_columns: [b.s] }
+                └─StreamExchange { dist: HashShard(b.s) }
+                  └─StreamTableScan { table: b, columns: [b.s, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: integer division by a positive constant, monotone expressions off
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k / 10 as g, count(*) from a join b on a.k = b.k group by a.k / 10;
+  stream_plan: |-
+    StreamMaterialize { columns: [g, count], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [(a.k / 10:Int32) as $expr1, a.k, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.k = b.k, output: all }
+              ├─StreamExchange { dist: HashShard(a.k) }
+              │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+              └─StreamExchange { dist: HashShard(b.k) }
+                └─StreamLocalityProvider { locality_columns: [b.k] }
+                  └─StreamExchange { dist: HashShard(b.k) }
+                    └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: integer division of a constant by a column, not monotone
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select 1000 / a.k as g, count(*) from a join b on a.k = b.k group by 1000 / a.k;
+  stream_plan: |-
+    StreamMaterialize { columns: [g, count], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [(1000:Int32 / a.k) as $expr1, a.k, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.k = b.k, output: all }
+              ├─StreamExchange { dist: HashShard(a.k) }
+              │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+              └─StreamExchange { dist: HashShard(b.k) }
+                └─StreamLocalityProvider { locality_columns: [b.k] }
+                  └─StreamExchange { dist: HashShard(b.k) }
+                    └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: date_trunc of a timestamp, monotone expressions off
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
     create table a (ts timestamp primary key, x int);
     create table b (id int primary key, ts timestamp, v int);
     select date_trunc('day', a.ts) as d, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts);
@@ -491,11 +574,93 @@
                 └─StreamLocalityProvider { locality_columns: [b.ts] }
                   └─StreamExchange { dist: HashShard(b.ts) }
                     └─StreamTableScan { table: b, columns: [b.ts, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: left, monotone but not strictly
+- name: timestamp to date, monotone but not strictly
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
     set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select a.ts::date as d, count(*) from a join b on a.ts = b.ts group by a.ts::date;
+  stream_plan: |-
+    StreamMaterialize { columns: [d, count], stream_key: [d], pk_columns: [d], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [a.ts::Date as $expr1, a.ts, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: all }
+            ├─StreamExchange { dist: HashShard(a.ts) }
+            │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+            └─StreamExchange { dist: HashShard(b.ts) }
+              └─StreamLocalityProvider { locality_columns: [b.ts] }
+                └─StreamExchange { dist: HashShard(b.ts) }
+                  └─StreamTableScan { table: b, columns: [b.ts, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: timestamptz to date in the session time zone, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamptz primary key, x int);
+    create table b (id int primary key, ts timestamptz, v int);
+    select a.ts::date as d, count(*) from a join b on a.ts = b.ts group by a.ts::date;
+  stream_plan: |-
+    StreamMaterialize { columns: [d, count], stream_key: [d], pk_columns: [d], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [AtTimeZone(a.ts, 'UTC':Varchar)::Date as $expr1, a.ts, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: all }
+            ├─StreamExchange { dist: HashShard(a.ts) }
+            │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+            └─StreamExchange { dist: HashShard(b.ts) }
+              └─StreamLocalityProvider { locality_columns: [b.ts] }
+                └─StreamExchange { dist: HashShard(b.ts) }
+                  └─StreamTableScan { table: b, columns: [b.ts, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: date_trunc of a timestamptz in the session time zone, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamptz primary key, x int);
+    create table b (id int primary key, ts timestamptz, v int);
+    select date_trunc('hour', a.ts) as h, count(*) from a join b on a.ts = b.ts group by date_trunc('hour', a.ts);
+  stream_plan: |-
+    StreamMaterialize { columns: [h, count], stream_key: [h], pk_columns: [h], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [DateTrunc('hour':Varchar, a.ts, 'UTC':Varchar) as $expr1, a.ts, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: all }
+            ├─StreamExchange { dist: HashShard(a.ts) }
+            │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+            └─StreamExchange { dist: HashShard(b.ts) }
+              └─StreamLocalityProvider { locality_columns: [b.ts] }
+                └─StreamExchange { dist: HashShard(b.ts) }
+                  └─StreamTableScan { table: b, columns: [b.ts, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: timestamptz to its local time, not monotone
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamptz primary key, x int);
+    create table b (id int primary key, ts timestamptz, v int);
+    select a.ts::time as t, count(*) from a join b on a.ts = b.ts group by a.ts::time;
+  stream_plan: |-
+    StreamMaterialize { columns: [t, count], stream_key: [t], pk_columns: [t], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [AtTimeZone(a.ts, 'UTC':Varchar)::Time as $expr1, a.ts, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: all }
+              ├─StreamExchange { dist: HashShard(a.ts) }
+              │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+              └─StreamExchange { dist: HashShard(b.ts) }
+                └─StreamLocalityProvider { locality_columns: [b.ts] }
+                  └─StreamExchange { dist: HashShard(b.ts) }
+                    └─StreamTableScan { table: b, columns: [b.ts, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: left, monotone expressions off
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
     create table a (s varchar primary key, x int);
     create table b (id int primary key, s varchar, v int);
     select left(a.s, 3) as p, count(*) from a join b on a.s = b.s group by left(a.s, 3);
@@ -512,3 +677,239 @@
                 └─StreamLocalityProvider { locality_columns: [b.s] }
                   └─StreamExchange { dist: HashShard(b.s) }
                     └─StreamTableScan { table: b, columns: [b.s, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: left with a negative length, not monotone
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select left(a.s, -1) as p, count(*) from a join b on a.s = b.s group by left(a.s, -1);
+  stream_plan: |-
+    StreamMaterialize { columns: [p, count], stream_key: [p], pk_columns: [p], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [Left(a.s, -1:Int32) as $expr1, a.s, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.s = b.s, output: all }
+              ├─StreamExchange { dist: HashShard(a.s) }
+              │ └─StreamTableScan { table: a, columns: [a.s], stream_scan_type: SnapshotBackfill, stream_key: [a.s], pk: [s], dist: UpstreamHashShard(a.s) }
+              └─StreamExchange { dist: HashShard(b.s) }
+                └─StreamLocalityProvider { locality_columns: [b.s] }
+                  └─StreamExchange { dist: HashShard(b.s) }
+                    └─StreamTableScan { table: b, columns: [b.s, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: substring from the first character, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select substring(a.s from 1 for 4) as p, count(*) from a join b on a.s = b.s group by substring(a.s from 1 for 4);
+  stream_plan: |-
+    StreamMaterialize { columns: [p, count], stream_key: [p], pk_columns: [p], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [Substr(a.s, 1:Int32, 4:Int32) as $expr1, a.s, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.s = b.s, output: all }
+            ├─StreamExchange { dist: HashShard(a.s) }
+            │ └─StreamTableScan { table: a, columns: [a.s], stream_scan_type: SnapshotBackfill, stream_key: [a.s], pk: [s], dist: UpstreamHashShard(a.s) }
+            └─StreamExchange { dist: HashShard(b.s) }
+              └─StreamLocalityProvider { locality_columns: [b.s] }
+                └─StreamExchange { dist: HashShard(b.s) }
+                  └─StreamTableScan { table: b, columns: [b.s, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: substr from the second character, not monotone
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select substr(a.s, 2, 4) as p, count(*) from a join b on a.s = b.s group by substr(a.s, 2, 4);
+  stream_plan: |-
+    StreamMaterialize { columns: [p, count], stream_key: [p], pk_columns: [p], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [Substr(a.s, 2:Int32, 4:Int32) as $expr1, a.s, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.s = b.s, output: all }
+              ├─StreamExchange { dist: HashShard(a.s) }
+              │ └─StreamTableScan { table: a, columns: [a.s], stream_scan_type: SnapshotBackfill, stream_key: [a.s], pk: [s], dist: UpstreamHashShard(a.s) }
+              └─StreamExchange { dist: HashShard(b.s) }
+                └─StreamLocalityProvider { locality_columns: [b.s] }
+                  └─StreamExchange { dist: HashShard(b.s) }
+                    └─StreamTableScan { table: b, columns: [b.s, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: floor of a numeric, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (n numeric primary key, x int);
+    create table b (id int primary key, n numeric, v int);
+    select floor(a.n) as f, count(*) from a join b on a.n = b.n group by floor(a.n);
+  stream_plan: |-
+    StreamMaterialize { columns: [f, count], stream_key: [f], pk_columns: [f], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [Floor(a.n) as $expr1, a.n, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.n = b.n, output: all }
+            ├─StreamExchange { dist: HashShard(a.n) }
+            │ └─StreamTableScan { table: a, columns: [a.n], stream_scan_type: SnapshotBackfill, stream_key: [a.n], pk: [n], dist: UpstreamHashShard(a.n) }
+            └─StreamExchange { dist: HashShard(b.n) }
+              └─StreamLocalityProvider { locality_columns: [b.n] }
+                └─StreamExchange { dist: HashShard(b.n) }
+                  └─StreamTableScan { table: b, columns: [b.n, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: numeric arithmetic with constants, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (n numeric primary key, x int);
+    create table b (id int primary key, n numeric, v int);
+    select (a.n + 1.5) * 2 as f, count(*) from a join b on a.n = b.n group by (a.n + 1.5) * 2;
+  stream_plan: |-
+    StreamMaterialize { columns: [f, count], stream_key: [f], pk_columns: [f], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [((a.n + 1.5:Decimal) * 2:Decimal) as $expr1, a.n, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.n = b.n, output: all }
+            ├─StreamExchange { dist: HashShard(a.n) }
+            │ └─StreamTableScan { table: a, columns: [a.n], stream_scan_type: SnapshotBackfill, stream_key: [a.n], pk: [n], dist: UpstreamHashShard(a.n) }
+            └─StreamExchange { dist: HashShard(b.n) }
+              └─StreamLocalityProvider { locality_columns: [b.n] }
+                └─StreamExchange { dist: HashShard(b.n) }
+                  └─StreamTableScan { table: b, columns: [b.n, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: numeric subtracted from a constant, not monotone (NaN)
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (n numeric primary key, x int);
+    create table b (id int primary key, n numeric, v int);
+    select 10 - a.n as f, count(*) from a join b on a.n = b.n group by 10 - a.n;
+  stream_plan: |-
+    StreamMaterialize { columns: [f, count], stream_key: [f], pk_columns: [f], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [(10:Decimal - a.n) as $expr1, a.n, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.n = b.n, output: all }
+              ├─StreamExchange { dist: HashShard(a.n) }
+              │ └─StreamTableScan { table: a, columns: [a.n], stream_scan_type: SnapshotBackfill, stream_key: [a.n], pk: [n], dist: UpstreamHashShard(a.n) }
+              └─StreamExchange { dist: HashShard(b.n) }
+                └─StreamLocalityProvider { locality_columns: [b.n] }
+                  └─StreamExchange { dist: HashShard(b.n) }
+                    └─StreamTableScan { table: b, columns: [b.n, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: float divided by a positive constant then ceil, monotone but not strictly
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (f double precision primary key, x int);
+    create table b (id int primary key, f double precision, v int);
+    select ceil(a.f / 4) as c, count(*) from a join b on a.f = b.f group by ceil(a.f / 4);
+  stream_plan: |-
+    StreamMaterialize { columns: [c, count], stream_key: [c], pk_columns: [c], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [Ceil((a.f / 4:Float64)) as $expr1, a.f, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.f = b.f, output: all }
+            ├─StreamExchange { dist: HashShard(a.f) }
+            │ └─StreamTableScan { table: a, columns: [a.f], stream_scan_type: SnapshotBackfill, stream_key: [a.f], pk: [f], dist: UpstreamHashShard(a.f) }
+            └─StreamExchange { dist: HashShard(b.f) }
+              └─StreamLocalityProvider { locality_columns: [b.f] }
+                └─StreamExchange { dist: HashShard(b.f) }
+                  └─StreamTableScan { table: b, columns: [b.f, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: float multiplied by a negative constant, not monotone (NaN)
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (f double precision primary key, x int);
+    create table b (id int primary key, f double precision, v int);
+    select a.f * -2 as c, count(*) from a join b on a.f = b.f group by a.f * -2;
+  stream_plan: |-
+    StreamMaterialize { columns: [c, count], stream_key: [c], pk_columns: [c], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [(a.f * -2:Float64) as $expr1, a.f, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.f = b.f, output: all }
+              ├─StreamExchange { dist: HashShard(a.f) }
+              │ └─StreamTableScan { table: a, columns: [a.f], stream_scan_type: SnapshotBackfill, stream_key: [a.f], pk: [f], dist: UpstreamHashShard(a.f) }
+              └─StreamExchange { dist: HashShard(b.f) }
+                └─StreamLocalityProvider { locality_columns: [b.f] }
+                  └─StreamExchange { dist: HashShard(b.f) }
+                    └─StreamTableScan { table: b, columns: [b.f, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: 'prefix: a monotone expression of the join key then a hash'
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, md5(b.v::varchar) as h, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts), md5(b.v::varchar);
+  stream_plan: |-
+    StreamMaterialize { columns: [d, h, count], stream_key: [d, h], pk_columns: [d, h], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1, $expr2], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1, $expr2) }
+        └─StreamProject { exprs: [DateTrunc('day':Varchar, a.ts) as $expr1, Md5(b.v::Varchar) as $expr2, a.ts, b.id] }
+          └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: [a.ts, b.v, b.ts, b.id] }
+            ├─StreamExchange { dist: HashShard(a.ts) }
+            │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+            └─StreamExchange { dist: HashShard(b.ts) }
+              └─StreamLocalityProvider { locality_columns: [b.ts] }
+                └─StreamExchange { dist: HashShard(b.ts) }
+                  └─StreamTableScan { table: b, columns: [b.ts, b.v, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: 'prefix: a monotone expression of the join key then a hash, monotone expressions off'
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, md5(b.v::varchar) as h, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts), md5(b.v::varchar);
+  stream_plan: |-
+    StreamMaterialize { columns: [d, h, count], stream_key: [d, h], pk_columns: [d, h], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1, $expr2], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1, $expr2] }
+        └─StreamExchange { dist: HashShard($expr1, $expr2) }
+          └─StreamProject { exprs: [DateTrunc('day':Varchar, a.ts) as $expr1, Md5(b.v::Varchar) as $expr2, a.ts, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.ts = b.ts, output: [a.ts, b.v, b.ts, b.id] }
+              ├─StreamExchange { dist: HashShard(a.ts) }
+              │ └─StreamTableScan { table: a, columns: [a.ts], stream_scan_type: SnapshotBackfill, stream_key: [a.ts], pk: [ts], dist: UpstreamHashShard(a.ts) }
+              └─StreamExchange { dist: HashShard(b.ts) }
+                └─StreamLocalityProvider { locality_columns: [b.ts] }
+                  └─StreamExchange { dist: HashShard(b.ts) }
+                    └─StreamTableScan { table: b, columns: [b.ts, b.v, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: index on a timestamp, grouped by its date
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table t (id int primary key, ts timestamp, x int);
+    create index t_ts on t (ts) include (x);
+    select ts::date as d, count(*) from t group by ts::date;
+  stream_plan: |-
+    StreamMaterialize { columns: [d, count], stream_key: [d], pk_columns: [d], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamExchange { dist: HashShard($expr1) }
+        └─StreamProject { exprs: [t_ts.ts::Date as $expr1, t_ts.ts, t_ts.t.id] }
+          └─StreamTableScan { table: t_ts, columns: [t_ts.ts, t_ts.t.id], stream_scan_type: SnapshotBackfill, stream_key: [t_ts.ts, t_ts.t.id], pk: [ts, t.id], dist: UpstreamHashShard(t_ts.ts) }
+- name: index on a timestamp, grouped by its date, monotone expressions off
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table t (id int primary key, ts timestamp, x int);
+    create index t_ts on t (ts) include (x);
+    select ts::date as d, count(*) from t group by ts::date;
+  stream_plan: |-
+    StreamMaterialize { columns: [d, count], stream_key: [d], pk_columns: [d], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [t.ts::Date as $expr1, t.id] }
+            └─StreamTableScan { table: t, columns: [t.ts, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }

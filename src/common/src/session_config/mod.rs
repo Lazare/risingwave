@@ -1242,14 +1242,28 @@ pub struct SessionConfig {
     /// expression of one column, even one that maps distant values of the column to the same
     /// value (`k % 100`), whose rows then come from many runs of the input, or one that scatters
     /// the order of the column (a hash). `order_preserving`: only the expressions of one column that the planner
-    /// proves strictly monotone (casts to wider numbers, adding, subtracting or multiplying an
-    /// integer by a constant, negation, a constant prefix of a string), whose rows arrive in their
-    /// own order; when only a prefix of the columns keeps it, the prefix is asked from the input
-    /// (each value of all the columns lies within one run of the prefix). `none`: only plain
-    /// column references, a locality provider goes above any other projection. Defaults to
+    /// proves monotone (casts to wider numbers, adding, subtracting or multiplying an integer by a
+    /// constant, negation, a constant prefix of a string; and, unless
+    /// `locality_backfill_through_monotone_expressions` is false, the ones that are monotone but
+    /// not strictly: a leading part of a string, `date_trunc`, a timestamp to a date, rounding,
+    /// an integer divided by a positive constant...), whose rows arrive in their own order; when
+    /// only a prefix of the columns keeps it, the prefix is asked from the input. `none`: only
+    /// plain column references, a locality provider goes above any other projection. Defaults to
     /// `order_preserving`.
     #[parameter(default = LocalityBackfillExpressions::OrderPreserving, flags = "SESSION_INIT")]
     locality_backfill_through_expressions: LocalityBackfillExpressions,
+
+    /// With locality backfill and `locality_backfill_through_expressions = order_preserving`, a
+    /// computed column that is monotone but not strictly monotone in the column it is computed from
+    /// also keeps the locality of that column: `left(s, n)`, `substr(s, 1, n)`, `date_trunc`, a
+    /// `timestamp` or a `timestamptz` cast to a `date`, `floor`, `ceil`, `round`, `trunc`, an
+    /// integer divided by a positive constant, `numeric` and float arithmetic with a constant
+    /// (rounded). One value of such a column covers many values of the column it is computed from,
+    /// spread over many vnodes, so behind a locality provider the operator may receive the rows of
+    /// one value in several runs (up to one per vnode). False: only strictly monotone expressions
+    /// keep the locality, the other ones get a locality provider. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
+    locality_backfill_through_monotone_expressions: bool,
 
     /// Duration in seconds before notifying the user that a long-running DDL operation (e.g., DROP TABLE, CANCEL JOBS)
     /// is still running. Set to 0 to disable notifications. Defaults to 30 seconds.

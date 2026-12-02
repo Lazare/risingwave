@@ -166,3 +166,21 @@ select count(*) from (
 ) d;
 ----
 0
+
+query I
+select count(*) from (
+  (select * from m_monotone_div except (select a.k / 10 as g, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k / 10))
+  union all
+  ((select a.k / 10 as g, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k / 10) except select * from m_monotone_div)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_monotone_floor except (select floor(a.k / 3.0) as g, b.v % 3 as r, count(*) as n from a join b on a.k = b.k group by floor(a.k / 3.0), b.v % 3))
+  union all
+  ((select floor(a.k / 3.0) as g, b.v % 3 as r, count(*) as n from a join b on a.k = b.k group by floor(a.k / 3.0), b.v % 3) except select * from m_monotone_floor)
+) d;
+----
+0

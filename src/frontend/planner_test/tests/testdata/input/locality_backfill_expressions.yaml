@@ -140,7 +140,7 @@
     select a.k::varchar || '-x' as g, count(*) from a join b on a.k = b.k group by a.k::varchar || '-x';
   expected_outputs:
     - stream_plan
-- name: "integer division, monotone but not strictly"
+- name: "integer division by a positive constant, monotone but not strictly"
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -236,7 +236,7 @@
     ) u group by k, s;
   expected_outputs:
     - stream_plan
-- name: "date_trunc, monotone but not strictly"
+- name: "date_trunc of a timestamp, monotone but not strictly"
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -254,5 +254,210 @@
     create table a (s varchar primary key, x int);
     create table b (id int primary key, s varchar, v int);
     select left(a.s, 3) as p, count(*) from a join b on a.s = b.s group by left(a.s, 3);
+  expected_outputs:
+    - stream_plan
+- name: "integer division by a positive constant, monotone expressions off"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k / 10 as g, count(*) from a join b on a.k = b.k group by a.k / 10;
+  expected_outputs:
+    - stream_plan
+- name: "integer division of a constant by a column, not monotone"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select 1000 / a.k as g, count(*) from a join b on a.k = b.k group by 1000 / a.k;
+  expected_outputs:
+    - stream_plan
+- name: "date_trunc of a timestamp, monotone expressions off"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts);
+  expected_outputs:
+    - stream_plan
+- name: "timestamp to date, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select a.ts::date as d, count(*) from a join b on a.ts = b.ts group by a.ts::date;
+  expected_outputs:
+    - stream_plan
+- name: "timestamptz to date in the session time zone, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamptz primary key, x int);
+    create table b (id int primary key, ts timestamptz, v int);
+    select a.ts::date as d, count(*) from a join b on a.ts = b.ts group by a.ts::date;
+  expected_outputs:
+    - stream_plan
+- name: "date_trunc of a timestamptz in the session time zone, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamptz primary key, x int);
+    create table b (id int primary key, ts timestamptz, v int);
+    select date_trunc('hour', a.ts) as h, count(*) from a join b on a.ts = b.ts group by date_trunc('hour', a.ts);
+  expected_outputs:
+    - stream_plan
+- name: "timestamptz to its local time, not monotone"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamptz primary key, x int);
+    create table b (id int primary key, ts timestamptz, v int);
+    select a.ts::time as t, count(*) from a join b on a.ts = b.ts group by a.ts::time;
+  expected_outputs:
+    - stream_plan
+- name: "left, monotone expressions off"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select left(a.s, 3) as p, count(*) from a join b on a.s = b.s group by left(a.s, 3);
+  expected_outputs:
+    - stream_plan
+- name: "left with a negative length, not monotone"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select left(a.s, -1) as p, count(*) from a join b on a.s = b.s group by left(a.s, -1);
+  expected_outputs:
+    - stream_plan
+- name: "substring from the first character, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select substring(a.s from 1 for 4) as p, count(*) from a join b on a.s = b.s group by substring(a.s from 1 for 4);
+  expected_outputs:
+    - stream_plan
+- name: "substr from the second character, not monotone"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (s varchar primary key, x int);
+    create table b (id int primary key, s varchar, v int);
+    select substr(a.s, 2, 4) as p, count(*) from a join b on a.s = b.s group by substr(a.s, 2, 4);
+  expected_outputs:
+    - stream_plan
+- name: "floor of a numeric, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (n numeric primary key, x int);
+    create table b (id int primary key, n numeric, v int);
+    select floor(a.n) as f, count(*) from a join b on a.n = b.n group by floor(a.n);
+  expected_outputs:
+    - stream_plan
+- name: "numeric arithmetic with constants, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (n numeric primary key, x int);
+    create table b (id int primary key, n numeric, v int);
+    select (a.n + 1.5) * 2 as f, count(*) from a join b on a.n = b.n group by (a.n + 1.5) * 2;
+  expected_outputs:
+    - stream_plan
+- name: "numeric subtracted from a constant, not monotone (NaN)"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (n numeric primary key, x int);
+    create table b (id int primary key, n numeric, v int);
+    select 10 - a.n as f, count(*) from a join b on a.n = b.n group by 10 - a.n;
+  expected_outputs:
+    - stream_plan
+- name: "float divided by a positive constant then ceil, monotone but not strictly"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (f double precision primary key, x int);
+    create table b (id int primary key, f double precision, v int);
+    select ceil(a.f / 4) as c, count(*) from a join b on a.f = b.f group by ceil(a.f / 4);
+  expected_outputs:
+    - stream_plan
+- name: "float multiplied by a negative constant, not monotone (NaN)"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (f double precision primary key, x int);
+    create table b (id int primary key, f double precision, v int);
+    select a.f * -2 as c, count(*) from a join b on a.f = b.f group by a.f * -2;
+  expected_outputs:
+    - stream_plan
+- name: "prefix: a monotone expression of the join key then a hash"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, md5(b.v::varchar) as h, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts), md5(b.v::varchar);
+  expected_outputs:
+    - stream_plan
+- name: "prefix: a monotone expression of the join key then a hash, monotone expressions off"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table a (ts timestamp primary key, x int);
+    create table b (id int primary key, ts timestamp, v int);
+    select date_trunc('day', a.ts) as d, md5(b.v::varchar) as h, count(*) from a join b on a.ts = b.ts group by date_trunc('day', a.ts), md5(b.v::varchar);
+  expected_outputs:
+    - stream_plan
+- name: "index on a timestamp, grouped by its date"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    create table t (id int primary key, ts timestamp, x int);
+    create index t_ts on t (ts) include (x);
+    select ts::date as d, count(*) from t group by ts::date;
+  expected_outputs:
+    - stream_plan
+- name: "index on a timestamp, grouped by its date, monotone expressions off"
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_expressions = order_preserving;
+    set locality_backfill_through_monotone_expressions = false;
+    create table t (id int primary key, ts timestamp, x int);
+    create index t_ts on t (ts) include (x);
+    select ts::date as d, count(*) from t group by ts::date;
   expected_outputs:
     - stream_plan
