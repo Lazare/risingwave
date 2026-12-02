@@ -496,9 +496,7 @@ impl ToStream for LogicalProject {
         // consumer, whose state is keyed by `columns`, then writes it run after run, in the order
         // of the prefix. The other modes keep the upstream rule (every column must map).
         let prefix_is_enough = expressions == LocalityBackfillExpressions::OrderPreserving;
-        if input_columns.is_empty()
-            || (input_columns.len() < columns.len() && !prefix_is_enough)
-        {
+        if input_columns.is_empty() || (input_columns.len() < columns.len() && !prefix_is_enough) {
             return None;
         }
 
