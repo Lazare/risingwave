@@ -56,11 +56,22 @@ ts() { date -u +%H:%M:%S; }
 now() { date +%s.%N; }
 elapsed() { awk -v a="$1" -v b="$(now)" 'BEGIN {printf "%.1f", b - a}'; }
 
-MEM_OPT=()
-[ "$TOTAL_MEM_MB" -gt 0 ] && MEM_OPT=(--total-memory-bytes $((TOTAL_MEM_MB * 1048576)))
-RUST_LOG="info,epoch_probe=info" "$BIN" single_node --config-path "$OUT/rw.toml" \
-  --store-directory "$DATA" --prometheus-listener-addr 127.0.0.1:1250 \
-  "${MEM_OPT[@]}" > "$OUT/node.log" 2>&1 &
+# COMPUTE_MEM_MB > 0: the four components started with `standalone`, the compute node with this
+# memory (single_node shares a given total among its components and fails below a few GB).
+COMPUTE_MEM_MB=${COMPUTE_MEM_MB:-0}
+if [ "$COMPUTE_MEM_MB" -gt 0 ]; then
+  CFG="$OUT/rw.toml"
+  mkdir -p "$DATA/state_store"
+  NODE_CMD=(standalone
+    "--meta-opts=--listen-addr 127.0.0.1:5690 --advertise-addr 127.0.0.1:5690 --dashboard-host 127.0.0.1:5691 --prometheus-host 127.0.0.1:1250 --backend sqlite --sql-endpoint $DATA/meta.db --state-store hummock+fs://$DATA/state_store --data-directory hummock_001 --config-path $CFG"
+    "--compute-opts=--config-path $CFG --listen-addr 127.0.0.1:5688 --advertise-addr 127.0.0.1:5688 --prometheus-listener-addr 127.0.0.1:1250 --parallelism 4 --total-memory-bytes $((COMPUTE_MEM_MB * 1048576)) --role both --meta-address http://127.0.0.1:5690"
+    "--frontend-opts=--config-path $CFG --listen-addr 0.0.0.0:4566 --advertise-addr 127.0.0.1:4566 --prometheus-listener-addr 127.0.0.1:1250 --health-check-listener-addr 127.0.0.1:6786 --meta-addr http://127.0.0.1:5690 --frontend-total-memory-bytes=$((1200 * 1048576))"
+    "--compactor-opts=--config-path $CFG --listen-addr 127.0.0.1:6660 --advertise-addr 127.0.0.1:6660 --prometheus-listener-addr 127.0.0.1:1250 --meta-address http://127.0.0.1:5690 --compactor-total-memory-bytes=$((1200 * 1048576))")
+else
+  NODE_CMD=(single_node --config-path "$OUT/rw.toml" --store-directory "$DATA" --prometheus-listener-addr 127.0.0.1:1250)
+  [ "$TOTAL_MEM_MB" -gt 0 ] && NODE_CMD+=(--total-memory-bytes $((TOTAL_MEM_MB * 1048576)))
+fi
+RUST_LOG="info,epoch_probe=info" "$BIN" "${NODE_CMD[@]}" > "$OUT/node.log" 2>&1 &
 NODE=$!
 for _ in $(seq 1 120); do
   "${RW[@]}" -c "select 1" > /dev/null 2>&1 && break

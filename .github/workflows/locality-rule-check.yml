@@ -10,7 +10,7 @@
 # - `measure-*`: `ci/scripts/locality_rule_bench.sh`, every variant and repetition on one runner.
 #
 # Commit message flags: [no-planner] [no-clippy] [no-release] [no-e2e] [no-measure] [no-expr]
-# [no-join-measure].
+# [no-join-measure] [skip-<measure group>].
 # With [no-release], the binary of the run named in `ci/scripts/locality_rule_bin_run.txt` is used.
 name: Locality Rule Check
 
@@ -289,6 +289,9 @@ jobs:
           - { group: join, shapes: 'join union', variants: 'old new off', reps: '1 2 3' }
           - { group: w, shapes: 'w', variants: 'old new off', reps: '1 2 3' }
           - { group: expr, shapes: 'expr_a expr_b expr_c expr_d', variants: 'new none off', reps: '1 2', env: 'MOD_M=20000' }
+          - { group: exprmem, shapes: 'expr_c expr_a', variants: 'new none off', reps: '1 2', env: 'N_A=1000000 FANOUT=4 MOD_M=250000 COMPUTE_MEM_MB=1536' }
+          - { group: joinbig, shapes: 'join union', variants: 'old new off', reps: '1 2', env: 'N_A=1000000 FANOUT=8' }
+          - { group: wbig, shapes: 'w', variants: 'old new off', reps: '1 2', env: 'W_ROWS=2000000' }
     steps:
       - uses: actions/checkout@v5
       - name: Pick the run of the binary
@@ -309,7 +312,7 @@ jobs:
           zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
           nproc; free -h; df -h / /mnt
       - name: Run the scenarios
-        if: ${{ (matrix.group != 'expr' || !contains(github.event.head_commit.message, '[no-expr]')) && (matrix.group == 'expr' || !contains(github.event.head_commit.message, '[no-join-measure]')) }}
+        if: ${{ !contains(github.event.head_commit.message, format('[skip-{0}]', matrix.group)) && (matrix.group != 'expr' || !contains(github.event.head_commit.message, '[no-expr]')) && (matrix.group == 'expr' || !contains(github.event.head_commit.message, '[no-join-measure]')) }}
         run: |
           mkdir -p out
           for rep in ${{ matrix.reps }}; do
@@ -325,8 +328,8 @@ jobs:
       - name: Summary
         if: ${{ always() }}
         run: |
-          { echo "## measure ${{ matrix.group }}"; echo '```'; cat out/*/result.txt out/failed.txt 2> /dev/null; echo '```'
-            for p in out/*-1/plan.txt; do echo "### $p"; echo '```'; cut -c1-160 "$p"; echo '```'; done; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## measure ${{ matrix.group }}"; echo '```'; cat out/*/result.txt out/failed.txt 2> /dev/null || true; echo '```'
+            for p in out/*-1/plan.txt; do echo "### $p"; echo '```'; cut -c1-160 "$p" || true; echo '```'; done; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}
         with:
