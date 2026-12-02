@@ -131,8 +131,14 @@ jobs:
 
       - name: Install cargo-nextest
         run: |
-          curl -L --proto '=https' --tlsv1.2 -sSf \
-            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+          # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
+          for i in 1 2 3 4 5; do
+            curl -L --proto '=https' --tlsv1.2 -sSf \
+              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+              | bash && break
+            [ "$i" = 5 ] && exit 1
+            sleep $((i * 15))
+          done
           cargo binstall -y --locked cargo-nextest
 
       # `--locked`: a branch that needs a dependency must carry its own lines of `Cargo.lock`.
