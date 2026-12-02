@@ -293,6 +293,8 @@ jobs:
           - { group: d5-union, shapes: 'union', seq: 'noprov prov prov noprov', env: 'STORE=minio OBJ_DELAY_MS=5 N_A=300000' }
           - { group: d20-join, shapes: 'join', seq: 'prov noprov noprov prov', env: 'STORE=minio OBJ_DELAY_MS=20 N_A=500000' }
           - { group: d20-union, shapes: 'union', seq: 'noprov prov prov noprov', env: 'STORE=minio OBJ_DELAY_MS=20 N_A=300000' }
+          - { group: d5-uscan, shapes: 'uscan', seq: 'prov noprov noprov prov', env: 'STORE=minio OBJ_DELAY_MS=5 N_A=500000 FANOUT=2' }
+          - { group: d20-uscan, shapes: 'uscan', seq: 'noprov prov prov noprov', env: 'STORE=minio OBJ_DELAY_MS=20 N_A=500000 FANOUT=2' }
           - { group: fs, shapes: 'join union', seq: 'prov noprov off', env: 'STORE=fs OBJ_DELAY_MS=0 N_A=300000' }
     steps:
       - uses: actions/checkout@v5

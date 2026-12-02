@@ -9,6 +9,7 @@
 # `internal_last_seen_value` (a column of `a` determined by its primary key) and a `count`, over
 #   join:  a join b on a.id = b.a_id               (FANOUT rows of b per row of a, scattered)
 #   union: (a join b) union all (a join c)
+#   uscan: no join, `b union all c` grouped by md5(b.a_id) with last_value, first_value, max
 # while small changes of the tables run in the background. Prints one `RESULT` line: duration of
 # the creation, largest epoch of an aggregation actor (rows, its duration and the duration of its
 # barrier flush, from the `epoch_probe` lines), latency of the barriers of the job (max, p90,
@@ -124,7 +125,7 @@ total=$((N_A * FANOUT))
 for lo in $(seq 1 400000 "$total"); do
   hi=$((lo + 399999)); [ $hi -gt "$total" ] && hi=$total
   "${RW[@]}" -c "insert into b select g, (g::bigint * 7919 % $N_A)::int + 1, g % 10007, g % 10009, g % 10037, g % 10039, md5(g::varchar), md5((g + 3)::varchar), md5((g + 5)::varchar), md5((g + 7)::varchar) from generate_series($lo, $hi) g;" || exit 2
-  if [ "$SHAPE" = union ]; then
+  if [ "$SHAPE" = union ] || [ "$SHAPE" = uscan ]; then
     "${RW[@]}" -c "insert into c select g, (g::bigint * 104729 % $N_A)::int + 1, g % 997, g % 991, g % 983, g % 977, md5((g + 11)::varchar), md5((g + 13)::varchar), md5((g + 17)::varchar), md5((g + 19)::varchar) from generate_series($lo, $hi) g;" || exit 2
   fi
 done
@@ -142,6 +143,7 @@ AGGS="max(v1) as m1, max(v2) as m2, max(v3) as m3, max(v4) as m4, max(s1) as m5,
 case $SHAPE in
   join) Q="select h, grp, $AGGS from (select a.h, a.grp, b.v1, b.v2, b.v3, b.v4, b.s1, b.s2, b.s3, b.s4 from a join b on a.id = b.a_id) x group by h, grp" ;;
   union) Q="select h, grp, $AGGS from (select a.h, a.grp, b.v1, b.v2, b.v3, b.v4, b.s1, b.s2, b.s3, b.s4 from a join b on a.id = b.a_id union all select a.h, a.grp, c.v1, c.v2, c.v3, c.v4, c.s1, c.s2, c.s3, c.s4 from a join c on a.id = c.a_id) x group by h, grp" ;;
+  uscan) Q="select md5(a_id::varchar) as h, last_value(s1 order by id, s1) as l1, first_value(s2 order by id, s2) as f1, max(v1) as m1, count(*) as n from (select id, a_id, v1, s1, s2 from b union all select id, a_id, v1, s1, s2 from c) u group by md5(a_id::varchar)" ;;
   *) echo "unknown shape $SHAPE"; exit 2 ;;
 esac
 
