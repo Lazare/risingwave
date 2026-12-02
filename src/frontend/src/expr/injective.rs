@@ -215,9 +215,12 @@ mod tests {
             vec![
                 lit("ns"),
                 col(1),
-                FunctionCall::new(ExprType::Array, vec![col(2)])
-                    .unwrap()
-                    .into(),
+                FunctionCall::new_unchecked(
+                    ExprType::Array,
+                    vec![col(2)],
+                    DataType::Varchar.list(),
+                )
+                .into(),
             ],
         );
         let outer = new_injective_marker(inner.clone(), 8, vec![inner, col(3)]);
@@ -250,7 +253,7 @@ mod tests {
         );
         // Arrays of different lengths, or with different constants at one element, are disjoint.
         let array = |inputs: Vec<ExprImpl>| -> ExprImpl {
-            FunctionCall::new(ExprType::Array, inputs).unwrap().into()
+            FunctionCall::new_unchecked(ExprType::Array, inputs, DataType::Varchar.list()).into()
         };
         let one = ArgShape::of(&array(vec![lit("a")])).unwrap();
         let two = ArgShape::of(&array(vec![lit("b"), col(1)])).unwrap();
