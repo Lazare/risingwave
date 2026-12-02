@@ -9,7 +9,8 @@
 # - `e2e`: the SLT tests of locality backfill, the new views compared with their batch queries.
 # - `measure-*`: `ci/scripts/locality_rule_bench.sh`, every variant and repetition on one runner.
 #
-# Commit message flags: [no-planner] [no-clippy] [no-release] [no-e2e] [no-measure] [no-expr].
+# Commit message flags: [no-planner] [no-clippy] [no-release] [no-e2e] [no-measure] [no-expr]
+# [no-join-measure].
 # With [no-release], the binary of the run named in `ci/scripts/locality_rule_bin_run.txt` is used.
 name: Locality Rule Check
 
@@ -285,7 +286,7 @@ jobs:
         include:
           - { group: join, shapes: 'join union', variants: 'old new off', reps: '1 2 3' }
           - { group: w, shapes: 'w', variants: 'old new off', reps: '1 2 3' }
-          - { group: expr, shapes: 'expr_a expr_b expr_c expr_d', variants: 'new none off', reps: '1 2' }
+          - { group: expr, shapes: 'expr_a expr_b expr_c expr_d', variants: 'new none off', reps: '1 2', env: 'MOD_M=20000 TOTAL_MEM_MB=3072' }
     steps:
       - uses: actions/checkout@v5
       - name: Pick the run of the binary
@@ -306,13 +307,13 @@ jobs:
           zstd -d bin/risingwave.zst -o bin/risingwave && chmod +x bin/risingwave
           nproc; free -h; df -h / /mnt
       - name: Run the scenarios
-        if: ${{ matrix.group != 'expr' || !contains(github.event.head_commit.message, '[no-expr]') }}
+        if: ${{ (matrix.group != 'expr' || !contains(github.event.head_commit.message, '[no-expr]')) && (matrix.group == 'expr' || !contains(github.event.head_commit.message, '[no-join-measure]')) }}
         run: |
           mkdir -p out
           for rep in ${{ matrix.reps }}; do
             for shape in ${{ matrix.shapes }}; do
               for variant in ${{ matrix.variants }}; do
-                timeout --signal=TERM --kill-after=60 40m \
+                env ${{ matrix.env || 'DML=1' }} timeout --signal=TERM --kill-after=60 40m \
                   bash ci/scripts/locality_rule_bench.sh bin/risingwave out "$shape" "$variant" "$rep" \
                   || echo "RESULT shape=$shape variant=$variant rep=$rep failed" | tee -a out/failed.txt
                 pkill -f 'bin/risingwave single_node' || true

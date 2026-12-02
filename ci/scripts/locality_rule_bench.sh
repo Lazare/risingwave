@@ -16,7 +16,7 @@
 # (md5(k::varchar)), expr_c (k % MOD_M), expr_d (k + v, v not local).
 # Variants: old (locality providers above the joins), new (`locality_backfill_through_joins`),
 # off (no locality backfill), none (`locality_backfill_through_expressions = none`),
-# provable (`locality_backfill_through_expressions = provable`).
+# injective (`locality_backfill_through_expressions = injective`).
 set -uo pipefail
 
 BIN=$(realpath "$1")
@@ -123,10 +123,10 @@ esac
 SESSION="set streaming_parallelism = $PAR; set streaming_use_snapshot_backfill = $SNAPSHOT_BACKFILL;"
 case $VARIANT in
   old) SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = always; set locality_backfill_through_joins = false;" ;;
-  new) SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = always; set locality_backfill_through_joins = true;" ;;
+  new) SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = always; set locality_backfill_through_joins = true; set locality_backfill_through_expressions = single_column;" ;;
   off) SESSION="$SESSION set enable_locality_backfill = false;" ;;
   none) SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = always; set locality_backfill_through_joins = true; set locality_backfill_through_expressions = none;" ;;
-  provable) SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = always; set locality_backfill_through_joins = true; set locality_backfill_through_expressions = provable;" ;;
+  injective) SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = always; set locality_backfill_through_joins = true; set locality_backfill_through_expressions = injective;" ;;
   *) echo "unknown variant $VARIANT"; exit 2 ;;
 esac
 
