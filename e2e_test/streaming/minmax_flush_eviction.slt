@@ -1,0 +1,170 @@
+# Scratch branch: `min` and `max` on an input that is not append-only (materialized input
+# states) against the batch query of their definition, after rounds of changes that each touch
+# more than a thousand groups in one epoch. Run on nodes that evict the group cache of hash
+# aggregations aggressively, so that groups are released and evicted in the middle of a flush.
+# Synthetic data only.
+
+statement ok
+set streaming_parallelism = 2;
+
+statement ok
+create table mmx_t (id int primary key, k int, v int, s varchar);
+
+statement ok
+insert into mmx_t select g, g % 3000, (g * 7919) % 100003, md5(g::varchar) from generate_series(1, 48000) g;
+
+statement ok
+flush;
+
+statement ok
+create materialized view mmx_mv as select k, min(v) as mi, max(v) as ma, min(s) as smi, max(s) as sma, count(*) as c from mmx_t group by k;
+
+statement ok
+create materialized view mmx_mv2 as select k % 97 as k2, min(v) as mi, max(s) as sma, count(*) as c from mmx_t group by k % 97;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+update mmx_t set v = (v * 31 + 17) % 100003 where id % 3 = 0;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+delete from mmx_t where id % 5 = 1;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+update mmx_t set s = md5((id * 3)::varchar) where id % 2 = 0;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+delete from mmx_t where k % 10 = 3;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+insert into mmx_t select g, g % 3000, (g * 104729) % 100003, md5((g + 7)::varchar) from generate_series(1, 48000) g where g % 5 = 1 or (g % 3000) % 10 = 3;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+update mmx_t set v = 100003 - v, s = reverse(s) where k % 7 = 2 or id % 11 = 0;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+delete from mmx_t where v < 20000;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+insert into mmx_t select g, g % 3000, g % 50, md5(g::varchar) from generate_series(48001, 60000) g;
+
+statement ok
+flush;
+
+query I
+select count(*) from ((select * from mmx_mv except select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k) union all (select k, min(v), max(v), min(s), max(s), count(*) from mmx_t group by k except select * from mmx_mv)) d;
+----
+0
+
+query I
+select count(*) from ((select * from mmx_mv2 except select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97) union all (select k % 97, min(v), max(s), count(*) from mmx_t group by k % 97 except select * from mmx_mv2)) d;
+----
+0
+
+statement ok
+drop materialized view mmx_mv2;
+
+statement ok
+drop materialized view mmx_mv;
+
+statement ok
+drop table mmx_t;

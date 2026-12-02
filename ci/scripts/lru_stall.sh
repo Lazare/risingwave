@@ -194,7 +194,8 @@ else
   STORE_ENV=()
   [ "$STORE" != fs ] && STORE_ENV=(-e "RW_STATE_STORE=$STORE_URL" -e RW_DATA_DIRECTORY=hummock_001)
 fi
-docker run -d --name rw --network host "${MEM_FLAGS[@]}" \
+# The log of the node is capped (rotated files), so that a flood of log lines cannot fill the disk.
+docker run -d --name rw --network host "${MEM_FLAGS[@]}" --log-opt max-size=1g --log-opt max-file=3 \
   -v "$OUT:/out" -v "$DATA:/data" "${BIN_MOUNT[@]}" "${STORE_ENV[@]}" "${OBJ_ENV[@]}" \
   -e MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
   -e _RJEM_MALLOC_CONF="prof:true,lg_prof_sample:19,prof_prefix:/out/heap/jeprof" \
@@ -211,6 +212,22 @@ cleanup() {
   docker rm -f objstore > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
+
+# Disk guard, from the start: below MIN_FREE_GB free on the root file system, record what takes
+# the space and stop the node, so that the runner keeps working and the logs are kept.
+disk_guard() {
+  while true; do
+    free_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+    if [ "${free_gb:-100}" -lt "${MIN_FREE_GB:-8}" ]; then
+      echo "$(date -u +%H:%M:%S) disk guard: ${free_gb} GB free, stopping the node" >> "$OUT/timeline.log"
+      sudo du -sh /mnt/* /var/lib/docker/containers "$OUT"/* 2> /dev/null | sort -h | tail -15 > "$OUT/disk_guard.txt"
+      docker stop -t 30 rw > /dev/null 2>&1
+      return
+    fi
+    sleep 10
+  done
+}
+disk_guard &
 
 RW=(psql -h localhost -p 4566 -d dev -U root -v ON_ERROR_STOP=1 -X -q -t -A)
 ok=0
@@ -300,7 +317,9 @@ if [ "$W_ROWS" -gt 0 ]; then
   "${RW[@]}" -c "create table w (id int primary key, grp int, amp int, p1 varchar, p2 varchar, p3 varchar); create table d2 (grp int, k int, primary key (grp, k)); insert into d2 select g, k from generate_series(0, 999) g, generate_series(1, 2) k;" || exit 2
   for lo in $(seq 1 $SLICE "$W_ROWS"); do
     hi=$((lo + SLICE - 1)); [ $hi -gt "$W_ROWS" ] && hi=$W_ROWS
-    "${RW[@]}" -c "insert into w select g, g % 1000, 1, repeat(md5(g::varchar), 8), repeat(md5((g + 1)::varchar), 8), repeat(md5((g + 2)::varchar), 8) from generate_series($lo, $hi) g;" || exit 2
+    timeout 900 "${RW[@]}" -c "insert into w select g, g % 1000, 1, repeat(md5(g::varchar), 8), repeat(md5((g + 1)::varchar), 8), repeat(md5((g + 2)::varchar), 8) from generate_series($lo, $hi) g;" || exit 2
+    # W_LOAD_FLUSH=1: each slice is committed before the next one.
+    [ "${W_LOAD_FLUSH:-0}" = 1 ] && { timeout 600 "${RW[@]}" -c "flush;" || exit 2; }
     echo "$(date -u +%H:%M:%S) w rows up to $hi" >> "$OUT/setup.log"
   done
   if [ "${NO_BLOCKER:-0}" = 1 ]; then
@@ -452,7 +471,7 @@ select id, grp, max(p1) as a1, max(p2) as a2, max(p3) as a3, max(amp) as a4, min
 SQL[v2]="create materialized view v2 as
 select id, max(grp) as grp, max(p1) as p1, max(p2) as p2, max(p3) as p3, count(*) as c from (select w.id, w.grp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id"
 
-SESSION="set streaming_parallelism = 2; set streaming_use_snapshot_backfill = $SNAPSHOT_BACKFILL;"
+SESSION="set streaming_parallelism = ${JOB_PARALLELISM:-2}; set streaming_use_snapshot_backfill = $SNAPSHOT_BACKFILL;"
 # LOCALITY=always: a locality provider in front of the aggregations of the jobs, whose backfill
 # then delivers the rows in the order of the group key.
 [ "${LOCALITY:-}" = always ] && SESSION="$SESSION set enable_locality_backfill = true; set locality_backfill_mode = 'always';"

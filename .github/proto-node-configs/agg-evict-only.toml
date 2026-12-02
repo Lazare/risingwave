@@ -1,0 +1,9 @@
+# Node configuration of the differential test `minmax-evict`: the memory manager evicts every
+# cache entry older than its last tick (ticks every 10 ms) as if the node were short of memory,
+# and hash aggregations flush their dirty groups at the barrier only (the default threshold), so
+# that a barrier flush goes through many groups and evicts the group cache on the way.
+[streaming.developer]
+memory_controller_threshold_aggressive = 0.003
+memory_controller_threshold_graceful = 0.002
+memory_controller_threshold_stable = 0.001
+memory_controller_update_interval_ms = 10

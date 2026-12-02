@@ -30,6 +30,13 @@ pub struct OrderedRowSerde {
 }
 
 impl OrderedRowSerde {
+    /// The heap size of the two vectors of the serializer (the types are counted without what
+    /// a nested type holds).
+    pub fn estimated_heap_size(&self) -> usize {
+        self.schema.capacity() * std::mem::size_of::<DataType>()
+            + self.order_types.capacity() * std::mem::size_of::<OrderType>()
+    }
+
     pub fn new(schema: Vec<DataType>, order_types: Vec<OrderType>) -> Self {
         assert_eq!(schema.len(), order_types.len());
         Self {

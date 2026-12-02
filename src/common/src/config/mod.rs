@@ -425,6 +425,10 @@ pub mod default {
             64 << 20
         }
 
+        pub fn stream_locality_provider_wait_barrier_multiple_times() -> u32 {
+            5
+        }
+
         pub fn enable_explain_analyze_stats() -> bool {
             true
         }
