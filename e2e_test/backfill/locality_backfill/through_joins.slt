@@ -48,6 +48,11 @@ statement ok
 create materialized view m_inner_superset as
 select a.k, a.x, count(*) as n, max(b.v) as m from a join b on a.k = b.k group by a.k, a.x;
 
+# Grouped by a key of `b`, which determines the join key.
+statement ok
+create materialized view m_inner_right_key as
+select b.id, count(*) as n, max(a.x) as m from a join b on a.k = b.k group by b.id;
+
 statement ok
 create materialized view m_left as
 select a.k, count(b.v) as n, sum(b.v) as s from a left join b on a.k = b.k group by a.k;
@@ -156,6 +161,9 @@ drop materialized view m_inner;
 
 statement ok
 drop materialized view m_inner_superset;
+
+statement ok
+drop materialized view m_inner_right_key;
 
 statement ok
 drop materialized view m_left;

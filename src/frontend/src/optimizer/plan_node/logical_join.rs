@@ -566,8 +566,10 @@ impl LogicalJoin {
     /// emitted together if `columns` determine the whole join key ("cover" it): columns outside
     /// the key only refine the groups inside a run of one key value, while a strict part of a
     /// multi-column key has its rows spread over every vnode. The order of `columns` does not
-    /// matter. A key column of either side covers its position on the matched rows, both sides
-    /// being equal there. A row whose side is padded with `NULL`s is grouped by the columns of its
+    /// matter. A key column is covered by columns of its side that determine it (functional
+    /// dependencies of that input: the column itself, a unique key of the input, a column made
+    /// equal to it by a join below). A key column of either side covers its position on the
+    /// matched rows, both sides being equal there. A row whose side is padded with `NULL`s is grouped by the columns of its
     /// other side alone: they must cover the key, or be absent from `columns` (all the padded
     /// rows then fall into one group).
     fn provides_join_key_locality(&self, columns: &[usize]) -> bool {
@@ -592,11 +594,24 @@ impl LogicalJoin {
                 return false;
             }
         }
-        let left_covers = eq_indexes.iter().all(|(l, _)| left_cols.contains(l));
-        let right_covers = eq_indexes.iter().all(|(_, r)| right_cols.contains(r));
-        let either_covers = eq_indexes
-            .iter()
-            .all(|(l, r)| left_cols.contains(l) || right_cols.contains(r));
+        // A key column is given by the columns of its side when they determine it (the column
+        // itself, a key of that side, a column equal to it by a join below...).
+        let determines = |side: &PlanRef, cols: &[usize]| {
+            let len = side.schema().len();
+            let fd = side.functional_dependency().clone();
+            let mut determinant = FixedBitSet::with_capacity(len);
+            cols.iter().for_each(|&c| determinant.insert(c));
+            move |key_col: usize| {
+                let mut dependant = FixedBitSet::with_capacity(len);
+                dependant.insert(key_col);
+                fd.is_determined_by(&determinant, &dependant)
+            }
+        };
+        let by_left = determines(&self.left(), &left_cols);
+        let by_right = determines(&self.right(), &right_cols);
+        let left_covers = eq_indexes.iter().all(|&(l, _)| by_left(l));
+        let right_covers = eq_indexes.iter().all(|&(_, r)| by_right(r));
+        let either_covers = eq_indexes.iter().all(|&(l, r)| by_left(l) || by_right(r));
         match self.join_type() {
             JoinType::Inner | JoinType::AsofInner => either_covers,
             JoinType::LeftOuter | JoinType::AsofLeftOuter => {

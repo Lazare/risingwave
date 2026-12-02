@@ -20,6 +20,15 @@ select count(*) from (
 
 query I
 select count(*) from (
+  (select * from m_inner_right_key except (select b.id, count(*) as n, max(a.x) as m from a join b on a.k = b.k group by b.id))
+  union all
+  ((select b.id, count(*) as n, max(a.x) as m from a join b on a.k = b.k group by b.id) except select * from m_inner_right_key)
+) d;
+----
+0
+
+query I
+select count(*) from (
   (select * from m_left except (select a.k, count(b.v) as n, sum(b.v) as s from a left join b on a.k = b.k group by a.k))
   union all
   ((select a.k, count(b.v) as n, sum(b.v) as s from a left join b on a.k = b.k group by a.k) except select * from m_left)
