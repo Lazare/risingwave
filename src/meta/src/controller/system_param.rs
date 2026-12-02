@@ -337,7 +337,7 @@ mod tests {
     /// A reader of the system params may hold a connection of the meta store while it waits
     /// for them, as `commit_epoch` does inside its transaction. `set_param` must not make such
     /// a reader wait while it waits itself for a connection: when the meta store has a single
-    /// connection (SQLite), neither of them would ever proceed.
+    /// connection (`SQLite`), neither of them would ever proceed.
     #[tokio::test]
     async fn test_set_param_does_not_block_readers_while_waiting_for_meta_store() {
         let env = MetaSrvEnv::for_test().await;
