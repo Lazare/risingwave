@@ -37,13 +37,22 @@
     select w.id, w.grp, max(w.p), count(*) from w join d on w.grp = d.grp group by w.id, w.grp;
   expected_outputs:
     - stream_plan
-- name: inner join, group by a column that is not the join key, the provider stays
+- name: inner join, group by the key of the left side, which determines the join key
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
     create table w (id int primary key, grp int, p int);
     create table d (grp int, k int, primary key (grp, k));
     select w.id, count(*) from w join d on w.grp = d.grp group by w.id;
+  expected_outputs:
+    - stream_plan
+- name: inner join, group by a column that does not determine the join key, the provider stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table w (id int primary key, grp int, p int);
+    create table d (grp int, k int, primary key (grp, k));
+    select w.p, count(*) from w join d on w.grp = d.grp group by w.p;
   expected_outputs:
     - stream_plan
 - name: inner join, group by a key of the right side, which determines its join key
