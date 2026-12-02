@@ -291,6 +291,7 @@ jobs:
           - { group: expr, shapes: 'expr_a expr_b expr_c expr_d', variants: 'new none off', reps: '1 2', env: 'MOD_M=20000' }
           - { group: exprmem, shapes: 'expr_c expr_a', variants: 'new none off', reps: '1 2', env: 'N_A=1000000 FANOUT=4 MOD_M=250000 COMPUTE_MEM_MB=1536' }
           - { group: joinbig, shapes: 'join union', variants: 'old new off', reps: '1 2', env: 'N_A=1000000 FANOUT=8' }
+          - { group: sup, shapes: 'sup', variants: 'old new off', reps: '1 2 3' }
           - { group: wbig, shapes: 'w', variants: 'old new off', reps: '1 2', env: 'W_ROWS=2000000' }
     steps:
       - uses: actions/checkout@v5

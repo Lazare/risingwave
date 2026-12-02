@@ -12,7 +12,8 @@
 # Usage: locality_rule_bench.sh <binary> <output dir> <shape> <variant> <repetition>
 # Shapes: join (aggregation on the key of a 1-N join), union (aggregation on the key over a union
 # of two such joins), w (aggregation grouped by the key of a wide table and the join key, over
-# its join with a small table: superset of the join key), expr_a (k * 2), expr_b
+# its join with a small table, the join key determined by the group key), sup (aggregation on
+# the join key and another column: superset of the join key), expr_a (k * 2), expr_b
 # (md5(k::varchar)), expr_c (k % MOD_M), expr_d (k + v, v not local).
 # Variants: old (locality providers above the joins), new (`locality_backfill_through_joins`),
 # off (no locality backfill), none (`locality_backfill_through_expressions = none`),
@@ -127,6 +128,7 @@ case $SHAPE in
   join) Q="select a.k, $AGGS from a join b on a.k = b.k group by a.k" ;;
   union) Q="select k, count(*) as n, sum(v) as sv, max(s) as ms, min(s) as mins from (select a.k, b.v, b.s from a join b on a.k = b.k union all select a.k, c.v, c.s from a join c on a.k = c.k) u group by k" ;;
   w) Q="select id, grp, max(p1) as a1, max(p2) as a2, max(p3) as a3, max(amp) as a4, min(p1) as i1, min(p2) as i2, min(p3) as i3, min(amp) as i4, count(*) as c from (select w.id, w.grp, w.amp, w.p1, w.p2, w.p3 from w join d2 on w.grp = d2.grp) x group by id, grp" ;;
+  sup) Q="select a.k, b.v % 4 as m, $AGGS from a join b on a.k = b.k group by a.k, b.v % 4" ;;
   expr_a) Q="select a.k * 2 as g, $AGGS from a join b on a.k = b.k group by a.k * 2" ;;
   expr_b) Q="select md5(a.k::varchar) as g, $AGGS from a join b on a.k = b.k group by md5(a.k::varchar)" ;;
   expr_c) Q="select a.k % $MOD_M as g, $AGGS from a join b on a.k = b.k group by a.k % $MOD_M" ;;
