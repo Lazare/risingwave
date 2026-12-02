@@ -288,7 +288,7 @@ jobs:
         include:
           - { group: join, shapes: 'join union', variants: 'old new off', reps: '1 2 3' }
           - { group: w, shapes: 'w', variants: 'old new off', reps: '1 2 3' }
-          - { group: expr, shapes: 'expr_a expr_b expr_c expr_d', variants: 'new none off', reps: '1 2', env: 'MOD_M=20000 TOTAL_MEM_MB=3072' }
+          - { group: expr, shapes: 'expr_a expr_b expr_c expr_d', variants: 'new none off', reps: '1 2', env: 'MOD_M=20000' }
     steps:
       - uses: actions/checkout@v5
       - name: Pick the run of the binary

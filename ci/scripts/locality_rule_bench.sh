@@ -31,7 +31,8 @@ W_ROWS=${W_ROWS:-300000}
 PAR=${PAR:-2}
 BARRIER_MS=${BARRIER_MS:-1000}
 CKPT_FREQ=${CKPT_FREQ:-10}
-TOTAL_MEM_MB=${TOTAL_MEM_MB:-6144}
+# Memory of the node (0: detected). A small value fails the compactor share check of single_node.
+TOTAL_MEM_MB=${TOTAL_MEM_MB:-0}
 DML=${DML:-1}
 SNAPSHOT_BACKFILL=${SNAPSHOT_BACKFILL:-true}
 DATA=${DATA:-/mnt/locality-rule-data}
@@ -55,9 +56,11 @@ ts() { date -u +%H:%M:%S; }
 now() { date +%s.%N; }
 elapsed() { awk -v a="$1" -v b="$(now)" 'BEGIN {printf "%.1f", b - a}'; }
 
+MEM_OPT=()
+[ "$TOTAL_MEM_MB" -gt 0 ] && MEM_OPT=(--total-memory-bytes $((TOTAL_MEM_MB * 1048576)))
 RUST_LOG="info,epoch_probe=info" "$BIN" single_node --config-path "$OUT/rw.toml" \
   --store-directory "$DATA" --prometheus-listener-addr 127.0.0.1:1250 \
-  --total-memory-bytes $((TOTAL_MEM_MB * 1048576)) > "$OUT/node.log" 2>&1 &
+  "${MEM_OPT[@]}" > "$OUT/node.log" 2>&1 &
 NODE=$!
 for _ in $(seq 1 120); do
   "${RW[@]}" -c "select 1" > /dev/null 2>&1 && break
