@@ -419,12 +419,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Attempts to make the barrier flush the bottleneck, as in the field: an object store
-          # with latency and small caches, more rows, a small memory budget.
-          - { name: rel-minio-d5, seq: 'lp2-off lp2-on', env_line: 'STORE=minio NET_DELAY_MS=5 BLOCK_CACHE_MB=64 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
-          - { name: rel-minio-d20, seq: 'lp2-off lp2-on', env_line: 'STORE=minio NET_DELAY_MS=20 BLOCK_CACHE_MB=64 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
-          - { name: rel-fs-2500k, seq: 'lp2-off lp2-on', env_line: 'W_ROWS=2500000 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
-          - { name: rel-fs-lowmem, seq: 'lp2-off lp2-on', env_line: 'MEM_LIMIT_MB=3000 COMPUTE_MEM_MB=2600 BLOCK_CACHE_MB=32 MAX_MINUTES=70 RUN_TIMEOUT_MIN=80' }
+          # The barrier flush is the bottleneck with an object store that has latency (MinIO,
+          # 5 ms on its port) and small caches (run 46852328559): repetitions on one runner.
+          - { name: rel-d5-a, seq: 'lp2-off lp2-on lp2-off lp2-on', env_line: 'STORE=minio NET_DELAY_MS=5 BLOCK_CACHE_MB=64 MAX_MINUTES=60 RUN_TIMEOUT_MIN=70' }
+          - { name: rel-d5-b, seq: 'lp2-on lp2-off lp2-on lp2-off', env_line: 'STORE=minio NET_DELAY_MS=5 BLOCK_CACHE_MB=64 MAX_MINUTES=60 RUN_TIMEOUT_MIN=70' }
+          - { name: rel-d5-nolp, seq: 'nolp2 lp2-on nolp2 lp2-off', env_line: 'STORE=minio NET_DELAY_MS=5 BLOCK_CACHE_MB=64 MAX_MINUTES=60 RUN_TIMEOUT_MIN=70' }
+          - { name: rel-d5-uncoupled, seq: 'lp1-off lp1-on lp1-off lp1-on', env_line: 'STORE=minio NET_DELAY_MS=5 BLOCK_CACHE_MB=64 MAX_MINUTES=60 RUN_TIMEOUT_MIN=70' }
     steps:
       - uses: actions/checkout@v5
         with:
