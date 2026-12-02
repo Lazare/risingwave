@@ -37,6 +37,7 @@ user batch_enable_lookup_join
 user batch_enable_sort_agg
 user batch_exchange_buffer_max_mb
 user batch_expr_strict_mode
+user batch_extended_unique_keys
 user batch_factor_union_join
 user batch_fold_key_self_join
 user batch_fold_null_contradictions
@@ -142,6 +143,7 @@ user streaming_enable_bushy_join
 user streaming_enable_delta_join
 user streaming_enable_unaligned_join
 user streaming_exact_not_in_without_equality
+user streaming_extended_unique_keys
 user streaming_factor_union_join
 user streaming_fold_key_self_join
 user streaming_fold_null_contradictions

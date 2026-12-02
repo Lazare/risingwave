@@ -25,7 +25,7 @@ use risingwave_common::util::iter_util::ZipEqFast;
 use super::{GenericPlanNode, GenericPlanRef};
 use crate::expr::{
     Expr, ExprDisplay, ExprImpl, ExprRewriter, ExprType, ExprVisitor, FunctionCall, InputRef,
-    assert_input_ref,
+    assert_input_ref, injective_determined_columns,
 };
 use crate::optimizer::optimizer_context::OptimizerContextRef;
 use crate::optimizer::plan_node::StreamPlanRef;
@@ -143,7 +143,36 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Project<PlanRef> {
 
     fn functional_dependency(&self) -> FunctionalDependencySet {
         let i2o = self.i2o_col_mapping();
-        i2o.rewrite_functional_dependency_set(self.input.functional_dependency().clone())
+        let input_fd = self.input.functional_dependency();
+        let mut fd = i2o.rewrite_functional_dependency_set(input_fd.clone());
+        // Fork: an output column that is a call of an injective function determines the input
+        // columns of its arguments, so every output column computed from the columns these
+        // determine (see `expr::injective`).
+        let input_len = self.input.schema().len();
+        for (output, expr) in self.exprs.iter().enumerate() {
+            let Some(columns) = injective_determined_columns(expr, input_len) else {
+                continue;
+            };
+            if columns.is_clear() {
+                continue;
+            }
+            let closure = input_fd.closure(&columns);
+            let determined = self
+                .exprs
+                .iter()
+                .enumerate()
+                .filter(|(other, other_expr)| {
+                    *other != output
+                        && other_expr.is_pure()
+                        && other_expr.collect_input_refs(input_len).is_subset(&closure)
+                })
+                .map(|(other, _)| other)
+                .collect_vec();
+            if !determined.is_empty() {
+                fd.add_functional_dependency_by_column_indices(&[output], &determined);
+            }
+        }
+        fd
     }
 }
 

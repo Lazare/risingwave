@@ -106,6 +106,11 @@ impl From<PbFunction> for ActiveModel {
         if let Some(b) = function.is_async {
             options.insert("async".to_string(), b.to_string());
         }
+        // Fork: in the options map rather than a column of its own, so that no schema migration
+        // is needed. Absent when false.
+        if function.unsafe_assume_injective {
+            options.insert("unsafe_assume_injective".to_string(), "true".to_string());
+        }
         Self {
             function_id: Set(function.id),
             name: Set(function.name),

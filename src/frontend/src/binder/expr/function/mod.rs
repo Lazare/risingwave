@@ -39,7 +39,7 @@ use crate::catalog::function_catalog::FunctionCatalog;
 use crate::error::{ErrorCode, Result, RwError};
 use crate::expr::{
     Expr, ExprImpl, ExprType, FunctionCall, FunctionCallWithLambda, InputRef, TableFunction,
-    TableFunctionType, UserDefinedFunction, expr_impl_to_string_fn,
+    TableFunctionType, UserDefinedFunction, expr_impl_to_string_fn, new_injective_marker,
 };
 use crate::handler::privilege::ObjectCheckItem;
 
@@ -885,6 +885,17 @@ impl Binder {
             );
         };
 
+        // Fork: the inlined body of an injective scalar function keeps the knowledge that its
+        // value determines the arguments, see `expr::injective`. Not for a body that is a
+        // subquery: the marker would be one more expression around it.
+        if func.unsafe_assume_injective && func.kind.is_scalar() {
+            let marker_args = args.clone();
+            let body = self.bind_sql_udf_inner(body, &func.arg_names, args)?;
+            if body.has_subquery() {
+                return Ok(body);
+            }
+            return Ok(new_injective_marker(body, func.id.as_raw_id(), marker_args));
+        }
         self.bind_sql_udf_inner(body, &func.arg_names, args)
     }
 

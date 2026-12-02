@@ -312,6 +312,11 @@ impl Expr for FunctionCall {
         use risingwave_pb::expr::expr_node::*;
         use risingwave_pb::expr::*;
 
+        // Fork: the marker of an injective SQL function is its body, see `expr::injective`.
+        if self.func_type() == ExprType::InternalInjective {
+            return super::injective_marker_body(self).try_to_expr_proto();
+        }
+
         let children = self
             .inputs()
             .iter()

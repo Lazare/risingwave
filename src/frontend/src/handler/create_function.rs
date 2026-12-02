@@ -174,6 +174,13 @@ pub async fn handle_create_function(
         )
         .into());
     }
+    let unsafe_assume_injective = with_options.unsafe_assume_injective.unwrap_or_default();
+    if unsafe_assume_injective && !matches!(udf_kind, UdfKind::Scalar) {
+        return Err(ErrorCode::InvalidParameterValue(
+            "`unsafe_assume_injective` is only supported for scalar functions".to_owned(),
+        )
+        .into());
+    }
     let is_immutable = matches!(params.behavior, Some(FunctionBehavior::Immutable));
     let unsafe_skip_materializing_exprs = with_options
         .unsafe_skip_materializing_exprs
@@ -276,6 +283,7 @@ pub async fn handle_create_function(
         always_retry_on_network_error,
         unsafe_skip_materializing_exprs,
         is_immutable,
+        unsafe_assume_injective,
         is_async: with_options.r#async,
         is_batched: with_options.batch,
         created_at_epoch: None,

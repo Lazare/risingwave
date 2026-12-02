@@ -42,6 +42,8 @@ pub struct FunctionCatalog {
     pub always_retry_on_network_error: bool,
     pub unsafe_skip_materializing_exprs: bool,
     pub is_immutable: bool,
+    /// Fork: `WITH (unsafe_assume_injective = true)`, see `PbFunction::unsafe_assume_injective`.
+    pub unsafe_assume_injective: bool,
     pub is_async: Option<bool>,
     pub is_batched: Option<bool>,
     pub created_at_epoch: Option<Epoch>,
@@ -86,6 +88,7 @@ impl From<&PbFunction> for FunctionCatalog {
             always_retry_on_network_error: prost.always_retry_on_network_error,
             unsafe_skip_materializing_exprs: prost.unsafe_skip_materializing_exprs,
             is_immutable: prost.is_immutable,
+            unsafe_assume_injective: prost.unsafe_assume_injective,
             is_async: prost.is_async,
             is_batched: prost.is_batched,
             created_at_epoch: prost.created_at_epoch.map(Epoch::from),

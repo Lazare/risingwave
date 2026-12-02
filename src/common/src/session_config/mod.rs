@@ -785,6 +785,23 @@ pub struct SessionConfig {
     #[parameter(default = false, flags = "SESSION_INIT")]
     batch_reduce_group_keys: bool,
 
+    // Extended unique keys and functional dependencies (`*_extended_unique_keys`).
+    /// Derive more unique keys and functional dependencies, for the rules that rely on them
+    /// (`streaming_simplify_on_unique_key` turns an aggregation grouped by a unique key into a
+    /// projection, `streaming_reduce_group_keys`...): unions whose branches a column tells apart (a
+    /// different constant, or a different constant argument of one injective function), outer
+    /// joins on a side unique on the join columns, calls of functions declared
+    /// `unsafe_assume_injective`, and the unique keys proven for a materialized view when it is
+    /// created with this variable on (recorded in its catalog). Plan nodes do not know whether they
+    /// are planned for batch or streaming: the derivations are on when this variable or
+    /// `batch_extended_unique_keys` is. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_extended_unique_keys: bool,
+
+    /// The same as `streaming_extended_unique_keys`, for batch queries. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    batch_extended_unique_keys: bool,
+
     // Rule `AggUnionNullBranchRule` (`*_prune_null_union_branches`).
     /// In the plan of a new streaming job, remove the branches of a `UNION ALL` that only feed
     /// `NULL` to the aggregation above (`sum`, `min`, `max`, `count(x)`... ignore them, no

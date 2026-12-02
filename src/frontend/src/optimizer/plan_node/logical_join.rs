@@ -42,7 +42,7 @@ use crate::optimizer::plan_node::stream_asof_join::StreamAsOfJoin;
 use crate::optimizer::plan_node::utils::IndicesDisplay;
 use crate::optimizer::plan_node::{
     BatchHashJoin, BatchLookupJoin, BatchNestedLoopJoin, ColumnPruningContext, EqJoinPredicate,
-    LogicalFilter, LogicalScan, PredicatePushdownContext, RewriteStreamContext,
+    LogicalFilter, LogicalScan, PlanTreeNodeUnary, PredicatePushdownContext, RewriteStreamContext,
     StreamDynamicFilter, StreamFilter, StreamTableScan, StreamTemporalJoin, ToStreamContext,
 };
 use crate::optimizer::plan_visitor::LogicalCardinalityExt;
@@ -606,19 +606,20 @@ impl LogicalJoin {
             }
         }
 
-        // Whether two columns of one side are equal: the same column, or each determines the other.
+        // Whether two columns of one side are equal: the same column, two constant columns, or
+        // columns made equal below (see `columns_equal`). Two columns that only determine each
+        // other are not equal (a key and an injective function of it, two unique keys).
         let equal_in = |side: &PlanRef| {
             let len = side.schema().len();
+            let side = side.clone();
             let fd = side.functional_dependency().clone();
             move |a: usize, b: usize| {
-                let bits = |c: usize| {
-                    let mut bits = FixedBitSet::with_capacity(len);
-                    bits.insert(c);
-                    bits
-                };
+                let mut both = FixedBitSet::with_capacity(len);
+                both.insert(a);
+                both.insert(b);
                 a == b
-                    || (fd.is_determined_by(&bits(a), &bits(b))
-                        && fd.is_determined_by(&bits(b), &bits(a)))
+                    || fd.is_determined_by(&FixedBitSet::with_capacity(len), &both)
+                    || columns_equal(&side, a, b)
             }
         };
         let left_equal = equal_in(&self.left());
@@ -658,6 +659,83 @@ impl LogicalJoin {
             JoinType::Unspecified => false,
         }
     }
+}
+
+/// Whether two output columns of a logical plan hold the same value in every row: the same column
+/// through projections, shares, filters, top-n, dedup, over windows and the group key of an
+/// aggregation; an equality of a filter, or of the condition of an inner join between its sides;
+/// equal in every branch of a union.
+fn columns_equal(plan: &PlanRef, a: usize, b: usize) -> bool {
+    if a == b {
+        return true;
+    }
+    let is_eq = |expr: &ExprImpl, a: usize, b: usize| {
+        expr.as_eq_cond().is_some_and(|(x, y)| {
+            (x.index() == a && y.index() == b) || (x.index() == b && y.index() == a)
+        })
+    };
+    if let Some(project) = plan.as_logical_project() {
+        let exprs = project.exprs();
+        return match (exprs[a].as_input_ref(), exprs[b].as_input_ref()) {
+            (Some(x), Some(y)) => columns_equal(&project.input(), x.index(), y.index()),
+            _ => false,
+        };
+    }
+    if let Some(filter) = plan.as_logical_filter() {
+        return filter
+            .predicate()
+            .conjunctions
+            .iter()
+            .any(|conjunct| is_eq(conjunct, a, b))
+            || columns_equal(&filter.input(), a, b);
+    }
+    if let Some(agg) = plan.as_logical_agg() {
+        let group_key: Vec<usize> = agg.group_key().indices().collect();
+        return match (group_key.get(a), group_key.get(b)) {
+            (Some(&x), Some(&y)) => columns_equal(&agg.input(), x, y),
+            _ => false,
+        };
+    }
+    if let Some(join) = plan.as_logical_join() {
+        let core = join.core();
+        let o2i = core.o2i_col_mapping();
+        let (Some(x), Some(y)) = (o2i.try_map(a), o2i.try_map(b)) else {
+            return false;
+        };
+        let (i2l, i2r) = (core.i2l_col_mapping(), core.i2r_col_mapping());
+        let inner = join.join_type() == JoinType::Inner;
+        let left_kept = matches!(
+            join.join_type(),
+            JoinType::Inner | JoinType::LeftOuter | JoinType::LeftSemi | JoinType::LeftAnti
+        );
+        let right_kept = matches!(
+            join.join_type(),
+            JoinType::Inner | JoinType::RightOuter | JoinType::RightSemi | JoinType::RightAnti
+        );
+        if inner && join.on().conjunctions.iter().any(|c| is_eq(c, x, y)) {
+            return true;
+        }
+        if left_kept && let (Some(l1), Some(l2)) = (i2l.try_map(x), i2l.try_map(y)) {
+            return columns_equal(&join.left(), l1, l2);
+        }
+        if right_kept && let (Some(r1), Some(r2)) = (i2r.try_map(x), i2r.try_map(y)) {
+            return columns_equal(&join.right(), r1, r2);
+        }
+        return false;
+    }
+    if plan.as_logical_union().is_some() {
+        return plan.inputs().iter().all(|input| columns_equal(input, a, b));
+    }
+    if plan.as_logical_share().is_some()
+        || plan.as_logical_top_n().is_some()
+        || plan.as_logical_limit().is_some()
+        || plan.as_logical_dedup().is_some()
+        || plan.as_logical_locality_provider().is_some()
+        || (plan.as_logical_over_window().is_some() && a.max(b) < plan.inputs()[0].schema().len())
+    {
+        return columns_equal(&plan.inputs()[0], a, b);
+    }
+    false
 }
 
 impl PlanTreeNodeBinary<Logical> for LogicalJoin {

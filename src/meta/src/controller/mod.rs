@@ -524,6 +524,12 @@ impl From<ObjectModel<function::Model>> for PbFunction {
                 .options
                 .as_ref()
                 .and_then(|o| o.0.get("batch").map(|v| v == "true")),
+            unsafe_assume_injective: value
+                .0
+                .options
+                .as_ref()
+                .and_then(|o| o.0.get("unsafe_assume_injective"))
+                .is_some_and(|v| v == "true"),
             created_at_epoch: Some(
                 Epoch::from_unix_millis(datetime_to_timestamp_millis(value.1.created_at) as _).0,
             ),

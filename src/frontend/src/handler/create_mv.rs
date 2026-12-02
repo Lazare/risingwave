@@ -460,6 +460,8 @@ pub(crate) fn gen_create_mv_graph(
             // Filters on group columns below a top-n per group, narrowing through filters.
             || config.streaming_push_filters_below_group_topn()
             || config.streaming_narrow_values_through_filters()
+            // Extended unique keys and functional dependencies.
+            || config.streaming_extended_unique_keys()
     };
     let baseline_args = prune_enabled.then(|| {
         (

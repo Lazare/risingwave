@@ -376,6 +376,11 @@ message Function {
   // the function as pure when all of its arguments are pure. Only supported for scalar functions;
   // other kinds reject `IMMUTABLE`. False by default.
   bool is_immutable = 25;
+  // Fork: the user asserts that the function is injective in all its arguments jointly
+  // (`WITH (unsafe_assume_injective = true)`): two calls with different arguments never return
+  // the same value. The planner derives functional dependencies and unique keys from it. Only for
+  // scalar functions. Fork fields use numbers from 1001, apart from the numbers of upstream.
+  bool unsafe_assume_injective = 1001;
 
   oneof kind {
     ScalarFunction scalar = 11;
