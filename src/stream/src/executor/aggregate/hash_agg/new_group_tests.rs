@@ -178,10 +178,7 @@ async fn build(
     let fields = vec![Field::unnamed(DataType::Int32); INPUT_COLUMNS];
     let (tx, source) = MockSource::channel();
     let input = source.into_executor(Schema::new(fields), vec![STREAM_KEY]);
-    let calls = CALLS
-        .iter()
-        .map(|call| AggCall::from_pretty(call))
-        .collect_vec();
+    let calls = CALLS.iter().map(AggCall::from_pretty).collect_vec();
     let group_key_indices = vec![0];
 
     let mut storages = (0..calls.len())
