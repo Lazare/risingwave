@@ -563,8 +563,8 @@ enum Monotonicity {
 /// - an integer divided by a positive constant (truncated towards zero, monotone).
 /// - `numeric` and float arithmetic with a finite constant: `x + c`, `c + x`, `x - c`, `x * c`,
 ///   `c * x` and `x / c` with `c > 0`. The exact result is monotone in `x` and rounding it to the
-///   nearest representable value is monotone; NaN and infinities stay at their end of the order.
-///   Not `c - x`, a negative factor or a negation: they reverse the order, except for NaN, which
+///   nearest representable value is monotone; `NaN` and infinities stay at their end of the order.
+///   Not `c - x`, a negative factor or a negation: they reverse the order, except for `NaN`, which
 ///   stays the greatest value.
 ///
 /// Not monotone: casts to strings (`'10' < '9'`), a constant suffix of a string (`'a' || 'x' > 'ab'
