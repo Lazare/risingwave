@@ -295,6 +295,10 @@ jobs:
           - { group: d20-union, shapes: 'union', seq: 'noprov prov prov noprov', env: 'STORE=minio OBJ_DELAY_MS=20 N_A=300000' }
           - { group: d5-uscan, shapes: 'uscan', seq: 'prov noprov noprov prov', env: 'STORE=minio OBJ_DELAY_MS=5 N_A=500000 FANOUT=2' }
           - { group: d20-uscan, shapes: 'uscan', seq: 'noprov prov prov noprov', env: 'STORE=minio OBJ_DELAY_MS=20 N_A=500000 FANOUT=2' }
+          - { group: h5-join, shapes: 'join', seq: 'prov noprov noprov prov', env: 'STORE=minio N_A=1000000 FANOUT=4 STR_REP=4 COMPUTE_MEM_MB=3072 SHARED_BUFFER_MB=384 OBJ_DELAY_MS=5' }
+          - { group: h5-union, shapes: 'union', seq: 'noprov prov prov noprov', env: 'STORE=minio N_A=600000 FANOUT=4 STR_REP=4 COMPUTE_MEM_MB=3072 SHARED_BUFFER_MB=384 OBJ_DELAY_MS=5' }
+          - { group: h20-join, shapes: 'join', seq: 'noprov prov prov noprov', env: 'STORE=minio N_A=1000000 FANOUT=4 STR_REP=4 COMPUTE_MEM_MB=3072 SHARED_BUFFER_MB=384 OBJ_DELAY_MS=20' }
+          - { group: h20-union, shapes: 'union', seq: 'prov noprov noprov prov', env: 'STORE=minio N_A=600000 FANOUT=4 STR_REP=4 COMPUTE_MEM_MB=3072 SHARED_BUFFER_MB=384 OBJ_DELAY_MS=20' }
           - { group: fs, shapes: 'join union', seq: 'prov noprov off', env: 'STORE=fs OBJ_DELAY_MS=0 N_A=300000' }
     steps:
       - uses: actions/checkout@v5

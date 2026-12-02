@@ -21,7 +21,7 @@
 # below the aggregation), noprov (= true), off (no locality backfill at all).
 # Environment: N_A, FANOUT, PAR, BARRIER_MS, CKPT_FREQ, COMPUTE_MEM_MB, STORE (fs|minio),
 # OBJ_DELAY_MS (minio: delay of every packet to the object store, applied after the load),
-# CACHE_MB (block and meta caches), SHARED_BUFFER_MB, DML (1: changes during the backfill).
+# CACHE_MB (block and meta caches), SHARED_BUFFER_MB, DML (1: changes during the backfill), STR_REP.
 set -uo pipefail
 
 BIN=$(realpath "$1")
@@ -40,6 +40,8 @@ OBJ_DELAY_MS=${OBJ_DELAY_MS:-5}
 CACHE_MB=${CACHE_MB:-64}
 SHARED_BUFFER_MB=${SHARED_BUFFER_MB:-1024}
 DML=${DML:-1}
+# Width of the string columns of `b` and `c`: md5 repeated STR_REP times.
+STR_REP=${STR_REP:-1}
 DATA=${DATA:-/mnt/provider-agg-data}
 
 mkdir -p "$OUT"
@@ -124,9 +126,9 @@ t0=$(now)
 total=$((N_A * FANOUT))
 for lo in $(seq 1 400000 "$total"); do
   hi=$((lo + 399999)); [ $hi -gt "$total" ] && hi=$total
-  "${RW[@]}" -c "insert into b select g, (g::bigint * 7919 % $N_A)::int + 1, g % 10007, g % 10009, g % 10037, g % 10039, md5(g::varchar), md5((g + 3)::varchar), md5((g + 5)::varchar), md5((g + 7)::varchar) from generate_series($lo, $hi) g;" || exit 2
+  "${RW[@]}" -c "insert into b select g, (g::bigint * 7919 % $N_A)::int + 1, g % 10007, g % 10009, g % 10037, g % 10039, repeat(md5(g::varchar), $STR_REP), repeat(md5((g + 3)::varchar), $STR_REP), repeat(md5((g + 5)::varchar), $STR_REP), repeat(md5((g + 7)::varchar), $STR_REP) from generate_series($lo, $hi) g;" || exit 2
   if [ "$SHAPE" = union ] || [ "$SHAPE" = uscan ]; then
-    "${RW[@]}" -c "insert into c select g, (g::bigint * 104729 % $N_A)::int + 1, g % 997, g % 991, g % 983, g % 977, md5((g + 11)::varchar), md5((g + 13)::varchar), md5((g + 17)::varchar), md5((g + 19)::varchar) from generate_series($lo, $hi) g;" || exit 2
+    "${RW[@]}" -c "insert into c select g, (g::bigint * 104729 % $N_A)::int + 1, g % 997, g % 991, g % 983, g % 977, repeat(md5((g + 11)::varchar), $STR_REP), repeat(md5((g + 13)::varchar), $STR_REP), repeat(md5((g + 17)::varchar), $STR_REP), repeat(md5((g + 19)::varchar), $STR_REP) from generate_series($lo, $hi) g;" || exit 2
   fi
 done
 "${RW[@]}" -c "flush;" || exit 2
@@ -209,7 +211,9 @@ AGG=$(grep -a 'agg_barrier' "$OUT/probe.log" | awk '{
 BAR=$(grep -a 'meta_collected' "$OUT/probe.log" | sed -n 's/.*latency_ms=\([0-9]*\).*/\1/p' | sort -n | awk '
   {v[NR] = $1}
   END {if (NR == 0) {print "barriers=0"; exit}
-       printf "barriers=%d lat_max_ms=%d lat_p90_ms=%d lat_p50_ms=%d", NR, v[NR], v[int(NR * 0.9) > 0 ? int(NR * 0.9) : 1], v[int(NR * 0.5) > 0 ? int(NR * 0.5) : 1]}')
+       i90 = int(NR * 0.9); if (i90 < 1) i90 = 1
+       i50 = int(NR * 0.5); if (i50 < 1) i50 = 1
+       printf "barriers=%d lat_max_ms=%d lat_p90_ms=%d lat_p50_ms=%d", NR, v[NR], v[i90], v[i50]}')
 # Counters of the run: after minus before, summed over every label, optionally only for the
 # label values listed in a file (one per line), e.g. the table ids of the aggregation.
 metric() {
