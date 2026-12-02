@@ -130,7 +130,7 @@
     select a.k::bigint + 7 as g, count(*) from a join b on a.k = b.k group by a.k::bigint + 7;
   expected_outputs:
     - stream_plan
-- name: "concatenation with a constant, order_preserving"
+- name: "cast to a string with a constant suffix, injective but not order preserving"
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;

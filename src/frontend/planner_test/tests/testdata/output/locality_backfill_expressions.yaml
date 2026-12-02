@@ -19,11 +19,11 @@
               └─StreamLocalityProvider { locality_columns: [b.k] }
                 └─StreamExchange { dist: HashShard(b.k) }
                   └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: (a) injective and monotone expression of the join key, injective
+- name: (a) injective and monotone expression of the join key, order_preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k * 2 as g, count(*) from a join b on a.k = b.k group by a.k * 2;
@@ -80,11 +80,11 @@
               └─StreamLocalityProvider { locality_columns: [b.k] }
                 └─StreamExchange { dist: HashShard(b.k) }
                   └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: (b) injective in practice, not provably (hash), injective
+- name: (b) injective in practice, not provably (hash), order_preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select md5(a.k::varchar) as g, count(*) from a join b on a.k = b.k group by md5(a.k::varchar);
@@ -142,11 +142,11 @@
               └─StreamLocalityProvider { locality_columns: [b.k] }
                 └─StreamExchange { dist: HashShard(b.k) }
                   └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: (c) many keys to one value, injective
+- name: (c) many keys to one value, order_preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k % 1000 as g, count(*) from a join b on a.k = b.k group by a.k % 1000;
@@ -205,11 +205,11 @@
                 └─StreamLocalityProvider { locality_columns: [b.k] }
                   └─StreamExchange { dist: HashShard(b.k) }
                     └─StreamTableScan { table: b, columns: [b.k, b.v, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: (d) expression of the join key and of a column that is not local, injective
+- name: (d) expression of the join key and of a column that is not local, order_preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k + b.v as g, count(*) from a join b on a.k = b.k group by a.k + b.v;
@@ -247,11 +247,11 @@
                 └─StreamLocalityProvider { locality_columns: [b.k] }
                   └─StreamExchange { dist: HashShard(b.k) }
                     └─StreamTableScan { table: b, columns: [b.k, b.v, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: cast to bigint then add a constant, injective
+- name: cast to bigint then add a constant, order_preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k::bigint + 7 as g, count(*) from a join b on a.k = b.k group by a.k::bigint + 7;
@@ -267,31 +267,32 @@
               └─StreamLocalityProvider { locality_columns: [b.k] }
                 └─StreamExchange { dist: HashShard(b.k) }
                   └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: concatenation with a constant, injective
+- name: cast to a string with a constant suffix, injective but not order preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k::varchar || '-x' as g, count(*) from a join b on a.k = b.k group by a.k::varchar || '-x';
   stream_plan: |-
     StreamMaterialize { columns: [g, count], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [$expr1], aggs: [count] }
-      └─StreamExchange { dist: HashShard($expr1) }
-        └─StreamProject { exprs: [ConcatOp(a.k::Varchar, '-x':Varchar) as $expr1, a.k, b.id] }
-          └─StreamHashJoin { type: Inner, predicate: a.k = b.k, output: all }
-            ├─StreamExchange { dist: HashShard(a.k) }
-            │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
-            └─StreamExchange { dist: HashShard(b.k) }
-              └─StreamLocalityProvider { locality_columns: [b.k] }
-                └─StreamExchange { dist: HashShard(b.k) }
-                  └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: integer division, not injective
+      └─StreamLocalityProvider { locality_columns: [$expr1] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [ConcatOp(a.k::Varchar, '-x':Varchar) as $expr1, a.k, b.id] }
+            └─StreamHashJoin { type: Inner, predicate: a.k = b.k, output: all }
+              ├─StreamExchange { dist: HashShard(a.k) }
+              │ └─StreamTableScan { table: a, columns: [a.k], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+              └─StreamExchange { dist: HashShard(b.k) }
+                └─StreamLocalityProvider { locality_columns: [b.k] }
+                  └─StreamExchange { dist: HashShard(b.k) }
+                    └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+- name: integer division, not order preserving
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
-    set locality_backfill_through_expressions = injective;
+    set locality_backfill_through_expressions = order_preserving;
     create table a (k int primary key, x int);
     create table b (id int primary key, k int, v int);
     select a.k / 10 as g, count(*) from a join b on a.k = b.k group by a.k / 10;
