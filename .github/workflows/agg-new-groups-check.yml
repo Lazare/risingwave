@@ -138,7 +138,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p risingwave_stream --all-targets -- -D warnings
+        run: cargo clippy --locked --no-deps -p risingwave_stream --all-targets -- -D warnings
 
   build:
     name: build ${{ matrix.name }}
