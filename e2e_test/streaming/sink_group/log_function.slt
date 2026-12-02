@@ -1,0 +1,154 @@
+# The log function of a sink group: set in the Postgres connection (`log_function`), called by
+# each sink after each committed batch with a severity and the number of rows written:
+# `SELECT <log_function>('info', '{"table": "<schema>.<table>", "upserts": 3}')`. Counters that are
+# zero are left out, and a batch that wrote nothing is not logged.
+#
+# Needs a Postgres server reachable with the PG* environment variables (PGHOST, PGPORT, PGUSER,
+# PGPASSWORD), whose user can create databases.
+
+control substitution on
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_group_log WITH (FORCE)"
+
+system ok
+PGDATABASE=postgres psql -c "CREATE DATABASE sink_group_log"
+
+system ok
+PGDATABASE=sink_group_log psql -c "CREATE TABLE target (id INT PRIMARY KEY, v INT); CREATE TABLE appended (id INT, v INT); CREATE TABLE unlogged_target (id INT PRIMARY KEY, v INT); CREATE SCHEMA audit; CREATE TABLE audit.entries (severity TEXT, content JSONB); CREATE FUNCTION audit.sink_log(severity TEXT, content TEXT) RETURNS VOID LANGUAGE sql AS 'INSERT INTO audit.entries VALUES (severity, content::jsonb)';"
+
+statement ok
+drop sink if exists sgl_upsert;
+
+statement ok
+drop sink if exists sgl_append;
+
+statement ok
+drop sink if exists sgl_unlogged;
+
+statement ok
+drop table if exists sgl_t;
+
+statement ok
+drop table if exists sgl_a;
+
+statement ok
+drop connection if exists sgl_conn;
+
+statement ok
+drop connection if exists sgl_conn_unlogged;
+
+# The name is checked when the connection is created: syntax, then existence (text, text).
+statement error invalid character
+CREATE CONNECTION sgl_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'audit.sink_log(1)'
+);
+
+statement error does not exist
+CREATE CONNECTION sgl_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'audit.no_such_function'
+);
+
+# Unquoted names are folded to lower case, like in Postgres.
+statement ok
+CREATE CONNECTION sgl_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'Audit.Sink_Log'
+);
+
+statement ok
+CREATE CONNECTION sgl_conn_unlogged WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log'
+);
+
+statement ok
+CREATE TABLE sgl_t (id INT PRIMARY KEY, v INT);
+
+statement ok
+CREATE TABLE sgl_a (id INT, v INT) APPEND ONLY;
+
+statement ok
+CREATE SINK sgl_upsert FROM sgl_t WITH (
+    connector = 'postgres', connection = sgl_conn, table = 'target',
+    type = 'upsert', primary_key = 'id'
+);
+
+statement ok
+CREATE SINK sgl_append FROM sgl_a WITH (
+    connector = 'postgres', connection = sgl_conn, table = 'appended', type = 'append-only'
+);
+
+statement ok
+CREATE SINK sgl_unlogged FROM sgl_t WITH (
+    connector = 'postgres', connection = sgl_conn_unlogged, table = 'unlogged_target',
+    type = 'upsert', primary_key = 'id'
+);
+
+statement ok
+INSERT INTO sgl_t VALUES (1, 1), (2, 2), (3, 3);
+
+statement ok
+INSERT INTO sgl_a VALUES (1, 1), (2, 2);
+
+statement ok
+FLUSH;
+
+statement ok
+UPDATE sgl_t SET v = 20 WHERE id = 2;
+
+statement ok
+DELETE FROM sgl_t WHERE id = 3;
+
+statement ok
+FLUSH;
+
+# The data is written.
+system ok retry 30 backoff 1s
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM target")" = "1:1,2:20"
+
+system ok retry 30 backoff 1s
+test "$(PGDATABASE=sink_group_log psql -tAc 'SELECT count(*) FROM unlogged_target')" = "2"
+
+# The upsert sink cannot tell new rows from updated ones: 3 inserts + 1 update = 4 upserts, and
+# 1 delete (the old version of the updated row is not counted as a delete).
+system ok retry 30 backoff 1s
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT coalesce(sum((content->>'upserts')::int), 0) || '/' || coalesce(sum((content->>'deletes')::int), 0) FROM audit.entries WHERE content->>'table' = 'public.target'")" = "4/1"
+
+# The append-only sink counts inserts.
+system ok retry 30 backoff 1s
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT coalesce(sum((content->>'inserts')::int), 0) FROM audit.entries WHERE content->>'table' = 'public.appended'")" = "2"
+
+# The severity is `info`; no counter of another kind, no counter at zero, no other table (the
+# sink of the connection without log function logs nothing).
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT count(*) FROM audit.entries WHERE severity <> 'info' OR content->>'table' NOT IN ('public.target', 'public.appended') OR (content->>'table' = 'public.target' AND (content ? 'inserts' OR content ? 'updates')) OR (content->>'table' = 'public.appended' AND (content ? 'upserts' OR content ? 'deletes')) OR EXISTS (SELECT 1 FROM jsonb_each(content) e WHERE e.key <> 'table' AND e.value::text::int = 0)")" = "0"
+
+statement ok
+drop sink sgl_upsert;
+
+statement ok
+drop sink sgl_append;
+
+statement ok
+drop sink sgl_unlogged;
+
+statement ok
+drop table sgl_t;
+
+statement ok
+drop table sgl_a;
+
+statement ok
+drop connection sgl_conn;
+
+statement ok
+drop connection sgl_conn_unlogged;
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_group_log WITH (FORCE)"

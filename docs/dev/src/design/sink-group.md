@@ -36,8 +36,8 @@ CREATE SINK marker_sink FROM marker WITH (
 - The group of a sink is its connection: the frontend adds the option `sink_group` (reserved,
   rejected when given by the user) to a sink that references a Postgres connection.
 - Connection properties: `host`, `port`, `user`, `password`, `database`, `ssl_mode`,
-  `ssl.root.cert`, `tcp.keepalive.*`, `pool.max_size` (default 4). They cannot be repeated in the
-  sink.
+  `ssl.root.cert`, `tcp.keepalive.*`, `pool.max_size` (default 4), `log_function` (see
+  [Log function](#log-function)). They cannot be repeated in the sink.
 - `sink_order = 'last'` requires a connection. Several sinks of a group can be last; they are not
   ordered between themselves.
 - A sink without connection behaves as before, with a private pool of one connection (it gains
@@ -58,6 +58,38 @@ sink writers that use it.
   sink fails as before. The failed transaction is rolled back by Postgres, unless the failure
   happened during the commit: the chunk may then be written twice, which the sink already allowed
   (at-least-once).
+
+## Log function
+
+`sink/postgres_log.rs`. When the connection sets `log_function`, every sink of the group calls it
+after each committed batch (one chunk, one transaction):
+
+```sql
+CREATE CONNECTION pg_main WITH (..., log_function = 'audit.sink_log');
+-- the sink then runs, after each commit:
+SELECT "audit"."sink_log"($1::text, $2::text);  -- $1 = 'info', $2 = the content below
+```
+
+- First argument: the severity, `info`. Second argument: a JSON object with the target table
+  (`<schema>.<table>`) and the number of rows of the batch by kind:
+  `{"table": "public.orders", "upserts": 120, "deletes": 3}`.
+  - An append-only sink counts `inserts`.
+  - An upsert sink writes new and updated rows with `INSERT .. ON CONFLICT DO UPDATE` and cannot
+    tell them apart: it counts `upserts` (inserted rows and the new version of updated rows) and
+    `deletes` (deleted rows; the old version of an updated row is not counted).
+  - A counter that is zero is left out; a batch whose counters are all zero is not logged.
+- The call runs after the commit, in its own statement: a log function may write even when the
+  transaction that calls it is rolled back, so calling it inside the transaction of the batch
+  could log a batch that is then rolled back. A failed call is reported as a warning in the
+  RisingWave log; the sink does not fail (the batch is committed, and writing it again would
+  duplicate it). A batch written twice after a connection failure during its commit (see above)
+  may also be logged twice.
+- The name is written as in SQL: `function` or `schema.function`, unquoted parts folded to lower
+  case, double quotes around a part that is not a plain identifier. It is checked when the
+  connection and the sink are created: syntax, and the existence of a function taking
+  `(text, text)` (`to_regprocedure`). Its arguments are bound parameters, never inlined in the
+  statement.
+- Without `log_function`, nothing is called.
 
 ## Ordering
 
@@ -167,6 +199,10 @@ Not covered: a sink created before this rule keeps its placement until it is rec
 ## Tests
 
 - Unit tests of the registry (`sink_group.rs`) and of the pool sharing (`postgres_pool.rs`).
+- Unit tests of the log function (`postgres_log.rs`): name parsing, counters, content.
+- `e2e_test/streaming/sink_group/log_function.slt`: the name checks of `CREATE CONNECTION`, the
+  counters of an upsert and of an append-only sink after inserts, an update and a delete, the
+  severity, no zero counter, and no log for the sink of a connection without log function.
 - `e2e_test/streaming/sink_group/creating_member.slt` (run by the streaming SLT of the validation
   workflow, which has a Postgres server): a `last` sink receiving data keeps writing, and a
   materialized view keeps updating, while a new member of its group is created with a slow snapshot

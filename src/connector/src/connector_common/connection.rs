@@ -42,6 +42,9 @@ use crate::enforce_secret::EnforceSecret;
 use crate::error::ConnectorResult;
 use crate::schema::schema_registry::Client as ConfluentSchemaRegistryClient;
 use crate::sink::elasticsearch_opensearch::elasticsearch_opensearch_config::ElasticSearchOpenSearchConfig;
+use crate::sink::postgres_log::{
+    LOG_FUNCTION_OPTION, check_log_function_exists, parse_log_function_name,
+};
 use crate::source::build_connection;
 use crate::source::kafka::{KafkaContextCommon, RwConsumerContext};
 
@@ -388,6 +391,7 @@ impl PostgresConnection {
         "tcp.keepalive.interval",
         "tcp.keepalive.count",
         "pool.max_size",
+        "log_function",
     };
 
     fn required(&self, key: &str) -> ConnectorResult<&String> {
@@ -411,6 +415,7 @@ impl PostgresConnection {
                 bail!("`pool.max_size` must be greater than 0");
             }
         }
+        self.log_function()?;
         Ok(PgConnectionConfig {
             host: self.required("host")?.clone(),
             port: self
@@ -429,6 +434,16 @@ impl PostgresConnection {
             ssl_root_cert: self.0.get("ssl.root.cert").cloned(),
         })
     }
+
+    /// The quoted name of the log function of the sinks of the group, if any (see
+    /// [`crate::sink::postgres_log`]).
+    fn log_function(&self) -> ConnectorResult<Option<String>> {
+        Ok(self
+            .0
+            .get(LOG_FUNCTION_OPTION)
+            .map(|name| parse_log_function_name(name))
+            .transpose()?)
+    }
 }
 
 #[async_trait]
@@ -440,6 +455,9 @@ impl Connection for PostgresConnection {
             .simple_query("SELECT 1")
             .await
             .context("failed to query postgres")?;
+        if let Some(log_function) = self.log_function()? {
+            check_log_function_exists(&client, &log_function).await?;
+        }
         Ok(())
     }
 }
