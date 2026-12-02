@@ -8,7 +8,7 @@
     set locality_backfill_skip_provider_below_materialized_agg = true;
     create table a (h varchar primary key, id int, grp int);
     create table b (id int primary key, a_id int, v1 int, v2 int, s1 varchar, s2 varchar);
-    select a.h, a.grp, max(b.v1), max(b.v2), max(b.s1), max(b.s2), count(*)
+    select a.h, a.grp, max(b.v1) as m1, max(b.v2) as m2, max(b.s1) as m3, max(b.s2) as m4, count(*) as n
     from a join b on a.id = b.a_id group by a.h, a.grp;
   expected_outputs:
     - stream_plan
@@ -19,7 +19,7 @@
     set locality_backfill_skip_provider_below_materialized_agg = false;
     create table a (h varchar primary key, id int, grp int);
     create table b (id int primary key, a_id int, v1 int, v2 int, s1 varchar, s2 varchar);
-    select a.h, a.grp, max(b.v1), max(b.v2), max(b.s1), max(b.s2), count(*)
+    select a.h, a.grp, max(b.v1) as m1, max(b.v2) as m2, max(b.s1) as m3, max(b.s2) as m4, count(*) as n
     from a join b on a.id = b.a_id group by a.h, a.grp;
   expected_outputs:
     - stream_plan
@@ -114,7 +114,7 @@
     set locality_backfill_skip_provider_below_materialized_agg = true;
     create table a (h varchar primary key, id int);
     create table b (id int primary key, a_id int, v1 int, v2 int);
-    select a.h, count(distinct b.v1), count(distinct b.v2), max(b.v1)
+    select a.h, count(distinct b.v1) as d1, count(distinct b.v2) as d2, max(b.v1) as m1
     from a join b on a.id = b.a_id group by a.h;
   expected_outputs:
     - stream_plan
