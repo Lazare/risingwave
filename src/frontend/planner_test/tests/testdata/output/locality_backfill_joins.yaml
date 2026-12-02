@@ -96,6 +96,27 @@
             └─StreamLocalityProvider { locality_columns: [d.grp] }
               └─StreamExchange { dist: HashShard(d.grp) }
                 └─StreamTableScan { table: d, columns: [d.grp, d.k], stream_scan_type: SnapshotBackfill, stream_key: [d.grp, d.k], pk: [grp, k], dist: UpstreamHashShard(d.grp, d.k) }
+- name: inner join, group by a column that does not determine the join key, the provider stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table w (id int primary key, grp int, p int);
+    create table d (grp int, k int, primary key (grp, k));
+    select w.p, count(*) from w join d on w.grp = d.grp group by w.p;
+  stream_plan: |-
+    StreamMaterialize { columns: [p, count], stream_key: [p], pk_columns: [p], pk_conflict: NoCheck }
+    └─StreamHashAgg { group_key: [w.p], aggs: [count] }
+      └─StreamLocalityProvider { locality_columns: [w.p] }
+        └─StreamExchange { dist: HashShard(w.p) }
+          └─StreamHashJoin { type: Inner, predicate: w.grp = d.grp, output: [w.p, w.grp, w.id, d.grp, d.k] }
+            ├─StreamExchange { dist: HashShard(w.grp) }
+            │ └─StreamLocalityProvider { locality_columns: [w.grp] }
+            │   └─StreamExchange { dist: HashShard(w.grp) }
+            │     └─StreamTableScan { table: w, columns: [w.grp, w.p, w.id], stream_scan_type: SnapshotBackfill, stream_key: [w.id], pk: [id], dist: UpstreamHashShard(w.id) }
+            └─StreamExchange { dist: HashShard(d.grp) }
+              └─StreamLocalityProvider { locality_columns: [d.grp] }
+                └─StreamExchange { dist: HashShard(d.grp) }
+                  └─StreamTableScan { table: d, columns: [d.grp, d.k], stream_scan_type: SnapshotBackfill, stream_key: [d.grp, d.k], pk: [grp, k], dist: UpstreamHashShard(d.grp, d.k) }
 - name: inner join, group by a key of the right side, which determines its join key
   sql: |
     set enable_locality_backfill = true;

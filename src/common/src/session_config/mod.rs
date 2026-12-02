@@ -1227,11 +1227,11 @@ pub struct SessionConfig {
     #[parameter(default = AUTO_LOCALITY_BACKFILL_MIN_SIZE)]
     auto_locality_backfill_min_size: u64,
 
-    /// With locality backfill, an operator that needs the locality of columns covering the key of
-    /// a join below it (an aggregation grouped by the join key, a join on the same key, ...) uses
-    /// the locality that the join gets on its key from its inputs, instead of a locality provider
-    /// that buffers the whole output of the join. Also through a `UNION ALL` of such joins.
-    /// Defaults to true.
+    /// With locality backfill, an operator that needs the locality of columns starting with the
+    /// key of a join below it, in the order of the key (an aggregation grouped by the join key, a
+    /// join on the same key, ...), uses the locality that the join gets on its key from its
+    /// inputs, instead of a locality provider that buffers the whole output of the join. Also
+    /// through a `UNION ALL` of such joins. Defaults to true.
     #[parameter(default = true, flags = "SESSION_INIT")]
     locality_backfill_through_joins: bool,
 

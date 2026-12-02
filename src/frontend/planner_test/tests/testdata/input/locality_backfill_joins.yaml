@@ -28,7 +28,7 @@
     select b.k, count(*) from a join b on a.k = b.k group by b.k;
   expected_outputs:
     - stream_plan
-- name: inner join, group by a superset of the join key, reduced to a key of the left side that determines the join key
+- name: inner join, group by a key of the left side (reduced group key) that only determines the join key, the provider stays
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -37,7 +37,7 @@
     select w.id, w.grp, max(w.p), count(*) from w join d on w.grp = d.grp group by w.id, w.grp;
   expected_outputs:
     - stream_plan
-- name: inner join, group by the key of the left side, which determines the join key
+- name: inner join, group by the key of the left side, which only determines the join key, the provider stays
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -55,7 +55,7 @@
     select w.p, count(*) from w join d on w.grp = d.grp group by w.p;
   expected_outputs:
     - stream_plan
-- name: inner join, group by a key of the right side, which determines its join key
+- name: inner join, group by a key of the right side, which only determines its join key, the provider stays
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
@@ -73,13 +73,31 @@
     select b.id, a.x, count(*) from a left join b on a.k = b.k group by b.id, a.x;
   expected_outputs:
     - stream_plan
-- name: two-column join key, group by both in another order
+- name: two-column join key, group by both in another order, the provider stays
   sql: |
     set enable_locality_backfill = true;
     set locality_backfill_mode = always;
     create table a (k1 int, k2 int, x int);
     create table b (k1 int, k2 int, v int);
     select b.k2, a.k1, count(*) from a join b on a.k1 = b.k1 and a.k2 = b.k2 group by b.k2, a.k1;
+  expected_outputs:
+    - stream_plan
+- name: two-column join key, group by both in the order of the key
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table a (k1 int, k2 int, x int);
+    create table b (k1 int, k2 int, v int);
+    select a.k1, b.k2, count(*) from a join b on a.k1 = b.k1 and a.k2 = b.k2 group by a.k1, b.k2;
+  expected_outputs:
+    - stream_plan
+- name: inner join, group by the join key and another column
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table a (k int primary key, x int);
+    create table b (id int primary key, k int, v int);
+    select a.k, b.v, count(*) from a join b on a.k = b.k group by a.k, b.v;
   expected_outputs:
     - stream_plan
 - name: two-column join key, group by its first column only, the provider stays

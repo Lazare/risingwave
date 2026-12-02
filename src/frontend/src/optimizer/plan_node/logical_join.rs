@@ -560,19 +560,30 @@ impl LogicalJoin {
     /// key on its inputs (on the left input only for a temporal join, whose right side is looked
     /// up and never drives the output).
     ///
-    /// The inputs are distributed by the whole join key and deliver the rows of one key value
-    /// together, so the join emits the rows of one key value together too: when the left rows of
-    /// that value arrive, and when the right ones do. The rows of one value of `columns` are then
-    /// emitted together if `columns` determine the whole join key ("cover" it): columns outside
-    /// the key only refine the groups inside a run of one key value, while a strict part of a
-    /// multi-column key has its rows spread over every vnode. The order of `columns` does not
-    /// matter. A key column is covered by columns of its side that determine it (functional
-    /// dependencies of that input: the column itself, a unique key of the input, a column made
-    /// equal to it by a join below). A key column of either side covers its position on the
-    /// matched rows, both sides being equal there. A row whose side is padded with `NULL`s is grouped by the columns of its
-    /// other side alone: they must cover the key, or be absent from `columns` (all the padded
-    /// rows then fall into one group).
+    /// The inputs are distributed by the whole join key and deliver their rows vnode by vnode in
+    /// the order of the join key, so the join emits its rows in that order too: when the left rows
+    /// of a key value arrive, and when the right ones do. The consumer that asks for `columns`
+    /// keeps its state in the order of `columns`: the join gives it the same locality as a
+    /// locality provider when `columns` start with the join key, column by column in the order of
+    /// the key. Columns after the key only refine the groups inside a run of one key value. A
+    /// strict part of a multi-column key is not enough (the rows of one of its values are spread
+    /// over every vnode), nor are columns that only determine the key (a unique key of a side):
+    /// their groups are contiguous but arrive in the order of the join key, not in their own
+    /// order, and the consumer then writes its state at random (measured slower than with a
+    /// provider).
+    ///
+    /// A column gives a key column when it is that column, the key column of the other side (both
+    /// are equal on the matched rows), or a column of the same side equal to it (each determines
+    /// the other, e.g. made equal by a join below). A row whose side is padded with `NULL`s is
+    /// ordered by the columns of its other side alone: they must start with the key, or be absent
+    /// from `columns` (all the padded rows then fall into one group).
     fn provides_join_key_locality(&self, columns: &[usize]) -> bool {
+        #[derive(Clone, Copy)]
+        enum Side {
+            Left(usize),
+            Right(usize),
+        }
+
         let eq_indexes = self.eq_indexes();
         if columns.is_empty() || eq_indexes.is_empty() {
             return false;
@@ -580,51 +591,69 @@ impl LogicalJoin {
         let o2i = self.core.o2i_col_mapping();
         let i2l = self.core.i2l_col_mapping();
         let i2r = self.core.i2r_col_mapping();
-        let mut left_cols = vec![];
-        let mut right_cols = vec![];
+        let mut cols = vec![];
         for &col in columns {
             let Some(internal) = o2i.try_map(col) else {
                 return false;
             };
             if let Some(left_col) = i2l.try_map(internal) {
-                left_cols.push(left_col);
+                cols.push(Side::Left(left_col));
             } else if let Some(right_col) = i2r.try_map(internal) {
-                right_cols.push(right_col);
+                cols.push(Side::Right(right_col));
             } else {
                 return false;
             }
         }
-        // A key column is given by the columns of its side when they determine it (the column
-        // itself, a key of that side, a column equal to it by a join below...).
-        let determines = |side: &PlanRef, cols: &[usize]| {
+
+        // Whether two columns of one side are equal: the same column, or each determines the other.
+        let equal_in = |side: &PlanRef| {
             let len = side.schema().len();
             let fd = side.functional_dependency().clone();
-            let mut determinant = FixedBitSet::with_capacity(len);
-            cols.iter().for_each(|&c| determinant.insert(c));
-            move |key_col: usize| {
-                let mut dependant = FixedBitSet::with_capacity(len);
-                dependant.insert(key_col);
-                fd.is_determined_by(&determinant, &dependant)
+            move |a: usize, b: usize| {
+                let bits = |c: usize| {
+                    let mut bits = FixedBitSet::with_capacity(len);
+                    bits.insert(c);
+                    bits
+                };
+                a == b
+                    || (fd.is_determined_by(&bits(a), &bits(b))
+                        && fd.is_determined_by(&bits(b), &bits(a)))
             }
         };
-        let by_left = determines(&self.left(), &left_cols);
-        let by_right = determines(&self.right(), &right_cols);
-        let left_covers = eq_indexes.iter().all(|&(l, _)| by_left(l));
-        let right_covers = eq_indexes.iter().all(|&(_, r)| by_right(r));
-        let either_covers = eq_indexes.iter().all(|&(l, r)| by_left(l) || by_right(r));
+        let left_equal = equal_in(&self.left());
+        let right_equal = equal_in(&self.right());
+        // Whether `cols` start with the join key, taking key columns from the allowed sides.
+        let starts_with_key = |cols: &[Side], use_left: bool, use_right: bool| {
+            cols.len() >= eq_indexes.len()
+                && eq_indexes
+                    .iter()
+                    .zip(&cols[..eq_indexes.len()])
+                    .all(|(&(l, r), col)| match *col {
+                        Side::Left(c) => use_left && left_equal(c, l),
+                        Side::Right(c) => use_right && right_equal(c, r),
+                    })
+        };
+        let left_only = cols
+            .iter()
+            .filter(|col| matches!(col, Side::Left(_)))
+            .copied()
+            .collect_vec();
+        let right_only = cols
+            .iter()
+            .filter(|col| matches!(col, Side::Right(_)))
+            .copied()
+            .collect_vec();
+        let matched_rows = starts_with_key(&cols, true, true);
+        // Rows whose right side is padded with `NULL`s, and those whose left side is.
+        let right_padded_rows = left_only.is_empty() || starts_with_key(&left_only, true, false);
+        let left_padded_rows = right_only.is_empty() || starts_with_key(&right_only, false, true);
         match self.join_type() {
-            JoinType::Inner | JoinType::AsofInner => either_covers,
-            JoinType::LeftOuter | JoinType::AsofLeftOuter => {
-                left_covers || (left_cols.is_empty() && right_covers)
-            }
-            JoinType::RightOuter => right_covers || (right_cols.is_empty() && left_covers),
-            JoinType::FullOuter => {
-                either_covers
-                    && (left_covers || left_cols.is_empty())
-                    && (right_covers || right_cols.is_empty())
-            }
-            JoinType::LeftSemi | JoinType::LeftAnti => left_covers,
-            JoinType::RightSemi | JoinType::RightAnti => right_covers,
+            JoinType::Inner | JoinType::AsofInner => matched_rows,
+            JoinType::LeftOuter | JoinType::AsofLeftOuter => matched_rows && right_padded_rows,
+            JoinType::RightOuter => matched_rows && left_padded_rows,
+            JoinType::FullOuter => matched_rows && right_padded_rows && left_padded_rows,
+            JoinType::LeftSemi | JoinType::LeftAnti => starts_with_key(&cols, true, false),
+            JoinType::RightSemi | JoinType::RightAnti => starts_with_key(&cols, false, true),
             JoinType::Unspecified => false,
         }
     }
