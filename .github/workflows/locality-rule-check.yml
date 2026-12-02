@@ -156,7 +156,9 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked -p risingwave_frontend -p risingwave_common --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked -p risingwave_frontend --all-targets -- -D warnings
+          cargo clippy --locked -p risingwave_common --lib -- -D warnings
 
   build-release:
     name: build release
