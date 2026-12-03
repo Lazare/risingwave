@@ -1,1 +1,2 @@
-# none
+# Differential tests run by `proto-streaming-prune-check.yml`: <name> <path under e2e_test, e.g. streaming/x or batch/x> <minutes> [<node config file>].
+unionconst streaming/union_constant_columns 30

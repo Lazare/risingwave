@@ -16,6 +16,7 @@
   - batch_plan
   - logical_plan
   - optimized_logical_plan_for_batch
+  - stream_plan
 - name: union of constants, upstream
   before: [setup]
   sql: |
@@ -25,3 +26,4 @@
     ) u;
   expected_outputs:
   - batch_plan
+  - batch_plan_proto
