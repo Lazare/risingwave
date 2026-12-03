@@ -2,10 +2,14 @@
 # declared `WITH (unsafe_assume_injective = true)`: the unique keys and the functional dependencies
 # that they add, as used by `streaming_simplify_on_unique_key` (an aggregation grouped by a unique
 # key of its input becomes a projection) and `streaming_reduce_group_keys`.
+# The setups turn off `streaming_preserve_mv_key` and `streaming_merge_union_scans` (on by default
+# since rc16), which keep the top aggregation of a view and merge the union branches first.
 - id: setup_off
   sql: |
     set streaming_simplify_on_unique_key = true;
     set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = false;
     create table a (id varchar primary key, amount int, c1 int, c2 int);
     create table s (sid int primary key, a_id varchar, x int);
     create materialized view s1 as select a_id, max(x) as x from s group by a_id;
@@ -17,6 +21,8 @@
   sql: |
     set streaming_simplify_on_unique_key = true;
     set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = false;
     set streaming_extended_unique_keys = true;
     set batch_extended_unique_keys = true;
     create table a (id varchar primary key, amount int, c1 int, c2 int);

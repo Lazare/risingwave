@@ -42,6 +42,13 @@ when its group key holds a unique key that the planner can see. It could not see
 The aggregate calls that a projection can compute over one row now also include `avg`, `sum0`,
 `array_agg` and `jsonb_agg`.
 
+With the defaults of rc16, two rules that are now on act before the extended keys are used in
+streaming: `streaming_preserve_mv_key` keeps the aggregation that gives a new materialized view its
+key (an aggregation grouped by an injective call at the top of a view is then kept), and
+`streaming_merge_union_scans` merges the branches of a `UNION ALL` over one input into an expand,
+whose branches the union rule above does not tell apart. Turn both off for a job whose top
+aggregation should become a projection. The planner and differential tests set both to false.
+
 ## Streaming: keys hold at barriers
 
 A unique key, and a functional dependency derived from a key, holds for the rows at every barrier,

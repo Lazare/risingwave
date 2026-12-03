@@ -15,6 +15,12 @@ statement ok
 set streaming_reduce_group_keys = true;
 
 statement ok
+set streaming_preserve_mv_key = false;
+
+statement ok
+set streaming_merge_union_scans = false;
+
+statement ok
 create function euk_hid_inner(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 24) $$ with (unsafe_assume_injective = true);
 
 statement ok
@@ -823,3 +829,9 @@ set streaming_simplify_on_unique_key = default;
 
 statement ok
 set streaming_reduce_group_keys = default;
+
+statement ok
+set streaming_preserve_mv_key = default;
+
+statement ok
+set streaming_merge_union_scans = default;
