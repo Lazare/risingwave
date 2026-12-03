@@ -1,1 +1,3 @@
 # Differential tests run by `proto-streaming-prune-check.yml`: <name> <path under e2e_test, e.g. streaming/x or batch/x> <minutes> [<node config file>].
+batchlearning batch/cardinality_feedback_learning 60
+prune streaming/prune_empty_relation 60
