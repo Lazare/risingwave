@@ -3,6 +3,7 @@
 - id: setup
   sql: |
     set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
     create table f (id int primary key, dim_id int, amt int, label varchar, price decimal);
     create table d (id int primary key, name varchar, grp int);
     create table e (id int primary key, code varchar);

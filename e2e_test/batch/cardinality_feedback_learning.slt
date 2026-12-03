@@ -159,10 +159,11 @@ BatchSimpleAgg { aggs: [sum0(count), sum(sum(cfl_win.id)), sum(sum(cfl_win.v))] 
 └─BatchExchange { order: [], dist: Single }
   └─BatchSimpleAgg { aggs: [count, sum(cfl_win.id), sum(cfl_win.v)] }
     └─BatchFilter { predicate: (row_number <= 20:Int32) }
-      └─BatchOverWindow { window_functions: [row_number() OVER(PARTITION BY cfl_win.k ORDER BY cfl_win.v ASC, cfl_win.id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
-        └─BatchExchange { order: [cfl_win.k ASC, cfl_win.v ASC, cfl_win.id ASC], dist: HashShard(cfl_win.k) }
-          └─BatchSort { order: [cfl_win.k ASC, cfl_win.v ASC, cfl_win.id ASC] }
-            └─BatchScan { table: cfl_win, columns: [cfl_win.id, cfl_win.k, cfl_win.v], distribution: UpstreamHashShard(cfl_win.id) }
+      └─BatchProject { exprs: [cfl_win.id, cfl_win.v, row_number] }
+        └─BatchOverWindow { window_functions: [row_number() OVER(PARTITION BY cfl_win.k ORDER BY cfl_win.v ASC, cfl_win.id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
+          └─BatchExchange { order: [cfl_win.k ASC, cfl_win.v ASC, cfl_win.id ASC], dist: HashShard(cfl_win.k) }
+            └─BatchSort { order: [cfl_win.k ASC, cfl_win.v ASC, cfl_win.id ASC] }
+              └─BatchScan { table: cfl_win, columns: [cfl_win.id, cfl_win.k, cfl_win.v], distribution: UpstreamHashShard(cfl_win.id) }
 
 query III
 select count(*), sum(id), sum(v) from (select id, k, v, row_number() over (partition by k order by v, id) as rn from cfl_win) t where rn <= 20;
