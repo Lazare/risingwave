@@ -1,0 +1,212 @@
+# Tests for `streaming_extended_unique_keys` and `batch_extended_unique_keys`, and for the functions
+# declared `WITH (unsafe_assume_injective = true)`: the unique keys and the functional dependencies
+# that they add, as used by `streaming_simplify_on_unique_key` (an aggregation grouped by a unique
+# key of its input becomes a projection) and `streaming_reduce_group_keys`.
+- id: setup_off
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int);
+    create table s (sid int primary key, a_id varchar, x int);
+    create materialized view s1 as select a_id, max(x) as x from s group by a_id;
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create function plain(p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select substr(md5(p_key || array_to_string(p_extra, ',')), 1, 20) $$;
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_extended_unique_keys = true;
+    set batch_extended_unique_keys = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int);
+    create table s (sid int primary key, a_id varchar, x int);
+    create materialized view s1 as select a_id, max(x) as x from s group by a_id;
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create function plain(p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select substr(md5(p_key || array_to_string(p_extra, ',')), 1, 20) $$;
+  expected_outputs: []
+
+# The marker of an injective function survives the inlining of a function that calls it.
+- name: marker through nested inlining
+  before: [setup]
+  sql: |
+    select hid('ns', id, array['k1']) as bid, amount from a;
+  expected_outputs:
+  - logical_plan
+  - batch_plan
+- name: no marker for a function that is not declared injective
+  before: [setup]
+  sql: |
+    select plain(id, array['k1']) as bid, amount from a;
+  expected_outputs:
+  - logical_plan
+
+# The motivating shape: each group holds one row of one branch.
+- name: group by an injective call over a union distinguished by a constant argument
+  before: [setup]
+  sql: |
+    with base as (select a.id, a.amount, a.c1, a.c2, s1.x from a join s1 on a.id = s1.a_id)
+    select bid, max(amount) as amount, max(x) as x, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount, x from base where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount, x from base where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: off - group by an injective call over a union distinguished by a constant argument
+  before: [setup_off]
+  sql: |
+    with base as (select a.id, a.amount, a.c1, a.c2, s1.x from a join s1 on a.id = s1.a_id)
+    select bid, max(amount) as amount, max(x) as x, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount, x from base where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount, x from base where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: union distinguished by arrays of different lengths
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+- name: union not distinguished - arrays that may be equal
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1', c1::varchar]) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k1', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+- name: union distinguished by a constant column
+  before: [setup]
+  sql: |
+    select kind, id, max(amount) as amount, count(amount) as n, sum(amount) as s from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by kind, id;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: every aggregate over one row, with filters
+  before: [setup]
+  sql: |
+    select kind, id, min(amount) as mi, avg(amount) as av, array_agg(amount) as aa,
+      jsonb_agg(amount) as ja, string_agg(id, ',') as sa, bool_or(amount > 0) as bo,
+      count(*) filter (where amount > 1) as cf, sum(amount) filter (where amount > 1) as sf
+    from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by kind, id;
+  expected_outputs:
+  - batch_plan
+
+# Negative cases.
+- name: union not distinguished - the same constant in both branches
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k1']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+- name: function not declared injective
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select plain(id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select plain(id, array['k2']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - batch_plan
+- name: an injective call of a column that is not a key
+  before: [setup]
+  sql: |
+    select hid('ns', a_id, array['k1']) as k, max(x) as x from s group by 1;
+  expected_outputs:
+  - batch_plan
+- name: no group key
+  before: [setup]
+  sql: |
+    select max(amount) as amount from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount from a where c2 is not null
+    ) u;
+  expected_outputs:
+  - batch_plan
+
+# Left outer joins: the left columns determine the right ones when the right side is unique on
+# the join columns (`streaming_reduce_group_keys` then drops the right column from the group key).
+- name: left join on a unique right side - functional dependency
+  before: [setup]
+  sql: |
+    set streaming_reduce_group_keys = true;
+    set streaming_simplify_on_unique_key = false;
+    select a.id, s1.x, sum(a.amount) as amount from a left join s1 on a.id = s1.a_id group by a.id, s1.x;
+  expected_outputs:
+  - stream_plan
+- name: off - left join on a unique right side - functional dependency
+  before: [setup_off]
+  sql: |
+    set streaming_reduce_group_keys = true;
+    set streaming_simplify_on_unique_key = false;
+    select a.id, s1.x, sum(a.amount) as amount from a left join s1 on a.id = s1.a_id group by a.id, s1.x;
+  expected_outputs:
+  - stream_plan
+- name: left join on a right side that is not unique
+  before: [setup]
+  sql: |
+    set streaming_reduce_group_keys = true;
+    set streaming_simplify_on_unique_key = false;
+    select a.id, s.x, sum(a.amount) as amount from a left join s on a.id = s.a_id group by a.id, s.x;
+  expected_outputs:
+  - stream_plan
+
+# The unique keys proven for a materialized view are recorded in its catalog and used by the jobs
+# that read it.
+- name: proven unique key of a materialized view used downstream
+  before: [setup]
+  sql: |
+    create materialized view b as
+    select hid('ns', id, array['k1']) as bid, id, amount from a;
+    select bid, max(amount) as amount from b group by bid;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: off - no proven unique key recorded
+  before: [setup_off]
+  sql: |
+    create materialized view b as
+    select hid('ns', id, array['k1']) as bid, id, amount from a;
+    select bid, max(amount) as amount from b group by bid;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+
+# A table with a watermark: the aggregation of an `EMIT ON WINDOW CLOSE` job.
+- name: emit on window close
+  before: [setup]
+  sql: |
+    create table w (id varchar, ts timestamp, v int, watermark for ts as ts - interval '1' second) append only;
+    select kind, r, ts, max(v) as v from (
+      select 'k1' as kind, _row_id as r, ts, v from w where v > 0
+      union all
+      select 'k2' as kind, _row_id as r, ts, v from w where v < 0
+    ) u group by kind, r, ts;
+  expected_outputs:
+  - eowc_stream_plan

@@ -785,6 +785,23 @@ pub struct SessionConfig {
     #[parameter(default = false, flags = "SESSION_INIT")]
     batch_reduce_group_keys: bool,
 
+    // Extended unique keys and functional dependencies (`*_extended_unique_keys`).
+    /// Derive more unique keys and functional dependencies, for the rules that rely on them
+    /// (`streaming_simplify_on_unique_key` turns an aggregation grouped by a unique key into a
+    /// projection, `streaming_reduce_group_keys`...): unions whose branches a column tells apart (a
+    /// different constant, or a different constant argument of one injective function), outer
+    /// joins on a side unique on the join columns, calls of functions declared
+    /// `unsafe_assume_injective`, and the unique keys proven for a materialized view when it is
+    /// created with this variable on (recorded in its catalog). Plan nodes do not know whether they
+    /// are planned for batch or streaming: the derivations are on when this variable or
+    /// `batch_extended_unique_keys` is. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_extended_unique_keys: bool,
+
+    /// The same as `streaming_extended_unique_keys`, for batch queries. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    batch_extended_unique_keys: bool,
+
     // Rule `AggUnionNullBranchRule` (`*_prune_null_union_branches`).
     /// In the plan of a new streaming job, remove the branches of a `UNION ALL` that only feed
     /// `NULL` to the aggregation above (`sum`, `min`, `max`, `count(x)`... ignore them, no
@@ -1231,7 +1248,9 @@ pub struct SessionConfig {
     /// key of a join below it, in the order of the key (an aggregation grouped by the join key, a
     /// join on the same key, ...), uses the locality that the join gets on its key from its
     /// inputs, instead of a locality provider that buffers the whole output of the join. Also
-    /// through a `UNION ALL` of such joins. Defaults to true.
+    /// through a `UNION ALL` of such joins, and through a shared sub-plan whose input has the
+    /// locality as it is (an aggregation or a join that gets it from its own inputs). Defaults
+    /// to true.
     #[parameter(default = true, flags = "SESSION_INIT")]
     locality_backfill_through_joins: bool,
 
@@ -1240,12 +1259,39 @@ pub struct SessionConfig {
     /// expression of one column, even one that maps distant values of the column to the same
     /// value (`k % 100`), whose rows then come from many runs of the input, or one that scatters
     /// the order of the column (a hash). `order_preserving`: only the expressions of one column that the planner
-    /// proves strictly monotone (casts to wider numbers, adding, subtracting or multiplying an
-    /// integer by a constant, negation, a constant prefix of a string), whose rows arrive in their
-    /// own order. `none`: only plain column references, a locality provider goes above any other
-    /// projection. Defaults to `order_preserving`.
+    /// proves monotone (casts to wider numbers, adding, subtracting or multiplying an integer by a
+    /// constant, negation, a constant prefix of a string; and, unless
+    /// `locality_backfill_through_monotone_expressions` is false, the ones that are monotone but
+    /// not strictly: a leading part of a string, `date_trunc`, a timestamp to a date, rounding,
+    /// an integer divided by a positive constant...), whose rows arrive in their own order; when
+    /// only a prefix of the columns keeps it, the prefix is asked from the input. `none`: only
+    /// plain column references, a locality provider goes above any other projection. Defaults to
+    /// `order_preserving`.
     #[parameter(default = LocalityBackfillExpressions::OrderPreserving, flags = "SESSION_INIT")]
     locality_backfill_through_expressions: LocalityBackfillExpressions,
+
+    /// With locality backfill and `locality_backfill_through_expressions = order_preserving`, a
+    /// computed column that is monotone but not strictly monotone in the column it is computed from
+    /// also keeps the locality of that column: `left(s, n)`, `substr(s, 1, n)`, `date_trunc`, a
+    /// `timestamp` or a `timestamptz` cast to a `date`, `floor`, `ceil`, `round`, `trunc`, an
+    /// integer divided by a positive constant, `numeric` and float arithmetic with a constant
+    /// (rounded). One value of such a column covers many values of the column it is computed from,
+    /// spread over many vnodes, so behind a locality provider the operator may receive the rows of
+    /// one value in several runs (up to one per vnode). False: only strictly monotone expressions
+    /// keep the locality, the other ones get a locality provider. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
+    locality_backfill_through_monotone_expressions: bool,
+
+    /// With locality backfill, a hash aggregation with an aggregate call that keeps its input in
+    /// a state table (`min` or `max` on an input that may retract rows, `string_agg`,
+    /// `array_agg`, `first_value`...) gets no locality provider when the one it would get buffers
+    /// anything else than a table scan (a join, a union, an aggregation...): the aggregation
+    /// then receives its input as the operators below produce it, at the pace of the barriers,
+    /// instead of the sorted re-emission of the whole buffered input in a few huge epochs after
+    /// every backfill below is done. The operators below keep their own locality. False: such an
+    /// aggregation gets a locality provider like any other. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    locality_backfill_skip_provider_below_materialized_agg: bool,
 
     /// Duration in seconds before notifying the user that a long-running DDL operation (e.g., DROP TABLE, CANCEL JOBS)
     /// is still running. Set to 0 to disable notifications. Defaults to 30 seconds.

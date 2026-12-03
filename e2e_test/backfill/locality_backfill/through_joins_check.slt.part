@@ -130,3 +130,57 @@ select count(*) from (
 ) d;
 ----
 0
+
+query I
+select count(*) from (
+  (select * from m_prefix except (select a.k, a.x + b.v as s, count(*) as n from a join b on a.k = b.k group by a.k, a.x + b.v))
+  union all
+  ((select a.k, a.x + b.v as s, count(*) as n from a join b on a.k = b.k group by a.k, a.x + b.v) except select * from m_prefix)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_const_join except (select a.k, a.x, g.m from (select k, x, 1 as one from a) a join (select max(v) as m, 1 as one from b) g on a.one = g.one))
+  union all
+  ((select a.k, a.x, g.m from (select k, x, 1 as one from a) a join (select max(v) as m, 1 as one from b) g on a.one = g.one) except select * from m_const_join)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_union_tags except (select k, tag, count(*) as n from (select k, 'a' as tag from a union all select a.k, 'b' as tag from a join b on a.k = b.k) u group by k, tag))
+  union all
+  ((select k, tag, count(*) as n from (select k, 'a' as tag from a union all select a.k, 'b' as tag from a join b on a.k = b.k) u group by k, tag) except select * from m_union_tags)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_shared_agg except (select t.k, t.s, a.x from (select k, sum(v) as s from b group by k) t join a on t.k = a.k union all select t.k, t.s, null::int from (select k, sum(v) as s from b group by k) t where t.s > 100))
+  union all
+  ((select t.k, t.s, a.x from (select k, sum(v) as s from b group by k) t join a on t.k = a.k union all select t.k, t.s, null::int from (select k, sum(v) as s from b group by k) t where t.s > 100) except select * from m_shared_agg)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_monotone_div except (select a.k / 10 as g, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k / 10))
+  union all
+  ((select a.k / 10 as g, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k / 10) except select * from m_monotone_div)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_monotone_floor except (select floor(a.k / 3.0) as g, b.v % 3 as r, count(*) as n from a join b on a.k = b.k group by floor(a.k / 3.0), b.v % 3))
+  union all
+  ((select floor(a.k / 3.0) as g, b.v % 3 as r, count(*) as n from a join b on a.k = b.k group by floor(a.k / 3.0), b.v % 3) except select * from m_monotone_floor)
+) d;
+----
+0

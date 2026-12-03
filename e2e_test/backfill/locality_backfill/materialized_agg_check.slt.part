@@ -1,0 +1,39 @@
+# Included by `materialized_agg.slt`: every view equals its batch query.
+
+query I
+select count(*) from (
+  (select * from m_join except (select a.h, a.grp, max(b.v1) as m1, min(b.v1) as i1, max(b.s1) as m2, count(*) as n
+    from a join b on a.id = b.a_id group by a.h, a.grp))
+  union all
+  ((select a.h, a.grp, max(b.v1) as m1, min(b.v1) as i1, max(b.s1) as m2, count(*) as n
+    from a join b on a.id = b.a_id group by a.h, a.grp) except select * from m_join)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_union except (select h, max(v1) as m1, min(s1) as i1, count(*) as n from (
+    select a.h, b.v1, b.s1 from a join b on a.id = b.a_id
+    union all
+    select a.h, c.v1, c.s1 from a join c on a.id = c.a_id) u group by h))
+  union all
+  ((select h, max(v1) as m1, min(s1) as i1, count(*) as n from (
+    select a.h, b.v1, b.s1 from a join b on a.id = b.a_id
+    union all
+    select a.h, c.v1, c.s1 from a join c on a.id = c.a_id) u group by h) except select * from m_union)
+) d;
+----
+0
+
+query I
+select count(*) from (
+  (select * from m_expand except (select a.grp, count(distinct b.v1) as d1, count(distinct b.s1) as d2, max(b.v1) as m1
+    from a join b on a.id = b.a_id group by a.grp))
+  union all
+  ((select a.grp, count(distinct b.v1) as d1, count(distinct b.s1) as d2, max(b.v1) as m1
+    from a join b on a.id = b.a_id group by a.grp) except select * from m_expand)
+) d;
+----
+0
+

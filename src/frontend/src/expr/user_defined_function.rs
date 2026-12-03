@@ -63,6 +63,8 @@ impl UserDefinedFunction {
             always_retry_on_network_error: udf.always_retry_on_network_error,
             unsafe_skip_materializing_exprs: udf.unsafe_skip_materializing_exprs,
             is_immutable: udf.is_immutable,
+            // Not in the expression proto: only the planner uses it.
+            unsafe_assume_injective: false,
             is_batched: udf.is_batched,
             is_async: udf.is_async,
             created_at_epoch: None,

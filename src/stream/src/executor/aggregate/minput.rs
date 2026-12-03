@@ -192,6 +192,15 @@ impl MaterializedInputState {
         Ok(())
     }
 
+    /// Mark the cache as synced with a state table that holds no row of the group, so that the
+    /// output is built without reading the table. Only for a group that the state table cannot
+    /// hold yet, see [`AggGroup::assume_empty_in_storage`].
+    ///
+    /// [`AggGroup::assume_empty_in_storage`]: super::agg_group::AggGroup::assume_empty_in_storage
+    pub fn init_empty(&mut self) {
+        self.cache.init_empty();
+    }
+
     /// Get the output of the state.
     /// We may need to read from the state table into the cache to get the output.
     pub async fn get_output(

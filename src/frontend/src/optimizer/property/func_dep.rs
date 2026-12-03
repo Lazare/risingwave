@@ -256,6 +256,13 @@ impl FunctionalDependencySet {
         closure
     }
 
+    /// The columns that `columns` determine, `columns` included.
+    pub fn closure(&self, columns: &FixedBitSet) -> FixedBitSet {
+        let mut columns = columns.clone();
+        columns.grow(self.column_count);
+        self.get_closure(&columns)
+    }
+
     /// Return `true` if the dependency determinant -> dependant exists.
     /// O(d), where the dominant cost is from `Self::get_closure`, which has O(d) complexity.
     pub fn is_determined_by(&self, determinant: &FixedBitSet, dependant: &FixedBitSet) -> bool {

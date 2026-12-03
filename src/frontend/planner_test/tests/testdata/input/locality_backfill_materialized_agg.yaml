@@ -1,0 +1,142 @@
+# `locality_backfill_skip_provider_below_materialized_agg`: a hash aggregation with materialized
+# input states gets no locality provider when the provider would buffer anything else than a table
+# scan. The operators below keep their own locality (the providers on the inputs of the joins).
+- name: max over a join, grouped by a key that is not the join key, no provider above the join
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (h varchar primary key, id int, grp int);
+    create table b (id int primary key, a_id int, v1 int, v2 int, s1 varchar, s2 varchar);
+    select a.h, a.grp, max(b.v1) as m1, max(b.v2) as m2, max(b.s1) as m3, max(b.s2) as m4, count(*) as n
+    from a join b on a.id = b.a_id group by a.h, a.grp;
+  expected_outputs:
+    - stream_plan
+- name: the same with the variable off, the provider above the join stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = false;
+    create table a (h varchar primary key, id int, grp int);
+    create table b (id int primary key, a_id int, v1 int, v2 int, s1 varchar, s2 varchar);
+    select a.h, a.grp, max(b.v1) as m1, max(b.v2) as m2, max(b.s1) as m3, max(b.s2) as m4, count(*) as n
+    from a join b on a.id = b.a_id group by a.h, a.grp;
+  expected_outputs:
+    - stream_plan
+- name: min and max over a union of joins, no provider above the union
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (h varchar primary key, id int);
+    create table b (id int primary key, a_id int, v int);
+    create table c (id int primary key, a_id int, v int);
+    select h, min(v), max(v), count(*) from (
+      select a.h, b.v from a join b on a.id = b.a_id
+      union all
+      select a.h, c.v from a join c on a.id = c.a_id
+    ) u group by h;
+  expected_outputs:
+    - stream_plan
+- name: max over a filter and a projection of a join, grouped by a hash of the key, no provider
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (id int primary key, x int);
+    create table b (id int primary key, a_id int, v int);
+    select md5(a.id::varchar) as g, max(b.v + 1), count(*)
+    from a join b on a.id = b.a_id where b.v > 0 group by md5(a.id::varchar);
+  expected_outputs:
+    - stream_plan
+- name: string_agg over a join of append-only tables, no provider (string_agg always keeps its input)
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (id int, x int) append only;
+    create table b (id int, a_id int, s varchar) append only;
+    select a.x, string_agg(b.s, ',' order by b.id) from a join b on a.id = b.a_id group by a.x;
+  expected_outputs:
+    - stream_plan
+- name: max over an inner join of append-only tables is a value state, the provider stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (id int, x int) append only;
+    create table b (id int, a_id int, v int) append only;
+    select a.x, max(b.v), count(*) from a join b on a.id = b.a_id group by a.x;
+  expected_outputs:
+    - stream_plan
+- name: only value states (count, sum, internal_last_seen_value), the provider stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (h varchar primary key, id int, grp int);
+    create table b (id int primary key, a_id int, v int);
+    select a.h, a.grp, count(*), sum(b.v) from a join b on a.id = b.a_id group by a.h, a.grp;
+  expected_outputs:
+    - stream_plan
+- name: max over a table scan, the provider on the scan stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table b (id int primary key, a_id int, v int);
+    select a_id, max(v), count(*) from b where v > 0 group by a_id;
+  expected_outputs:
+    - stream_plan
+- name: max over a join grouped by the join key, which has the locality, unchanged
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (id int primary key, x int);
+    create table b (id int primary key, a_id int, v int);
+    select a.id, max(b.v), count(*) from a join b on a.id = b.a_id group by a.id;
+  expected_outputs:
+    - stream_plan
+- name: max over an aggregation grouped by other columns, no provider above the inner aggregation
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table b (id int primary key, a_id int, k int, v int);
+    select k, max(s), count(*) from (select a_id, k, sum(v) as s from b group by a_id, k) t group by k;
+  expected_outputs:
+    - stream_plan
+- name: distinct aggregates and max over a join (expand), no provider above the expand
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (h varchar primary key, id int);
+    create table b (id int primary key, a_id int, v1 int, v2 int);
+    select a.h, count(distinct b.v1) as d1, count(distinct b.v2) as d2, max(b.v1) as m1
+    from a join b on a.id = b.a_id group by a.h;
+  expected_outputs:
+    - stream_plan
+- name: top-n per group over a join keeps its provider (not in the scope of the variable)
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (h varchar primary key, id int);
+    create table b (id int primary key, a_id int, v int);
+    select h, v from (
+      select a.h, b.v, row_number() over (partition by a.h order by b.v desc, b.id) as r
+      from a join b on a.id = b.a_id
+    ) t where r <= 2;
+  expected_outputs:
+    - stream_plan
+- name: locality backfill off, the variable changes nothing
+  sql: |
+    set enable_locality_backfill = false;
+    set locality_backfill_skip_provider_below_materialized_agg = true;
+    create table a (h varchar primary key, id int, grp int);
+    create table b (id int primary key, a_id int, v1 int);
+    select a.h, a.grp, max(b.v1), count(*) from a join b on a.id = b.a_id group by a.h, a.grp;
+  expected_outputs:
+    - stream_plan

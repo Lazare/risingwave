@@ -120,6 +120,16 @@ pub async fn handle_create_sql_function(
         }
     };
 
+    // Fork: the planner keeps the knowledge through the inlining of the calls (see
+    // `Binder::bind_sql_udf`).
+    let unsafe_assume_injective = with_options.unsafe_assume_injective.unwrap_or_default();
+    if unsafe_assume_injective && !matches!(kind, Kind::Scalar(_)) {
+        return Err(ErrorCode::InvalidParameterValue(
+            "`unsafe_assume_injective` is only supported for scalar functions".to_owned(),
+        )
+        .into());
+    }
+
     let mut arg_names = vec![];
     let mut arg_types = vec![];
     for arg in args.unwrap_or_default() {
@@ -188,6 +198,7 @@ pub async fn handle_create_sql_function(
         // and neither of these fields is ever read.
         unsafe_skip_materializing_exprs: false,
         is_immutable: false,
+        unsafe_assume_injective,
         is_async: None,
         is_batched: None,
         created_at_epoch: None,

@@ -101,6 +101,36 @@ select k, v, r from (
   from a join b on a.k = b.k
 ) t where r <= 2;
 
+# The join key, then an expression of two columns: the prefix (the join key) is asked from the join.
+statement ok
+create materialized view m_prefix as
+select a.k, a.x + b.v as s, count(*) as n from a join b on a.k = b.k group by a.k, a.x + b.v;
+
+# A join on a constant key with a one-row side: no locality provider on the constant.
+statement ok
+create materialized view m_const_join as
+select a.k, a.x, g.m from (select k, x, 1 as one from a) a join (select max(v) as m, 1 as one from b) g on a.one = g.one;
+
+# Branches of a union tagged with constants.
+statement ok
+create materialized view m_union_tags as
+select k, tag, count(*) as n from (select k, 'a' as tag from a union all select a.k, 'b' as tag from a join b on a.k = b.k) u group by k, tag;
+
+# An aggregation shared by two consumers, one of them a join on its group key.
+statement ok
+create materialized view m_shared_agg as
+with t as (select k, sum(v) as s from b group by k) select t.k, t.s, a.x from t join a on t.k = a.k union all select t.k, t.s, null::int from t where t.s > 100;
+
+# Monotone, not strictly monotone, expressions of the join key
+# (`locality_backfill_through_monotone_expressions`): no provider above the join.
+statement ok
+create materialized view m_monotone_div as
+select a.k / 10 as g, count(*) as n, sum(b.v) as s from a join b on a.k = b.k group by a.k / 10;
+
+statement ok
+create materialized view m_monotone_floor as
+select floor(a.k / 3.0) as g, b.v % 3 as r, count(*) as n from a join b on a.k = b.k group by floor(a.k / 3.0), b.v % 3;
+
 # Changes while the views backfill.
 statement ok
 update b set v = v + 1 where id % 3 = 0;
@@ -194,6 +224,24 @@ drop materialized view m_union;
 
 statement ok
 drop materialized view m_topn;
+
+statement ok
+drop materialized view m_prefix;
+
+statement ok
+drop materialized view m_const_join;
+
+statement ok
+drop materialized view m_union_tags;
+
+statement ok
+drop materialized view m_shared_agg;
+
+statement ok
+drop materialized view m_monotone_div;
+
+statement ok
+drop materialized view m_monotone_floor;
 
 statement ok
 drop table a;

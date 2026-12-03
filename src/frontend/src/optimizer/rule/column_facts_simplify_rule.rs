@@ -235,6 +235,12 @@ pub(super) fn expr_facts(expr: &ExprImpl, input: &ColumnFacts) -> (Option<Litera
     (None, non_null)
 }
 
+/// The output columns of `plan` that hold the same non-`NULL` constant in every row (see
+/// [`column_facts`]).
+pub(crate) fn constant_output_columns(plan: &PlanRef) -> BTreeSet<usize> {
+    column_facts(plan).constant_columns()
+}
+
 /// Whether `expr`, evaluated on the rows of `plan`, is never `NULL` (see [`column_facts`] and
 /// [`expr_facts`]).
 pub(crate) fn is_never_null(plan: &PlanRef, expr: &ExprImpl) -> bool {

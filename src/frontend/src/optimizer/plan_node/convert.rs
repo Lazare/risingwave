@@ -14,11 +14,13 @@
 
 use std::collections::HashMap;
 
+use itertools::Itertools;
 use risingwave_common::catalog::FieldDisplay;
 use risingwave_pb::stream_plan::StreamScanType;
 
 use super::*;
 use crate::optimizer::property::RequiredDist;
+use crate::optimizer::rule::constant_output_columns;
 
 /// `ToStream` converts a logical plan node to streaming physical node
 /// with an optional required distribution.
@@ -66,6 +68,12 @@ pub trait ToStream {
 /// If no better plan can be found, and locality backfill is enabled, wrap the plan
 /// with `LogicalLocalityProvider`.
 /// Otherwise, return the plan as is.
+///
+/// The columns that hold the same constant in every row of the plan (see
+/// [`constant_output_columns`]) are left out when the plan does not have the locality of all the
+/// columns: they do not split the rows into groups, so the locality of the other columns is the
+/// same, and none is needed when all of them are constant (a locality provider would buffer its
+/// whole input into one group).
 pub fn try_enforce_locality_requirement(
     plan: LogicalPlanRef,
     columns: &[usize],
@@ -73,12 +81,27 @@ pub fn try_enforce_locality_requirement(
 ) -> LogicalPlanRef {
     assert!(!columns.is_empty());
     if let Some(better_plan) = plan.try_better_locality(columns) {
-        better_plan
-    } else if locality_backfill_enabled {
-        LogicalLocalityProvider::new(plan, columns.to_owned()).into()
-    } else {
-        plan
+        return better_plan;
     }
+    if !locality_backfill_enabled {
+        return plan;
+    }
+    // Derived only for the plans that would get a locality provider.
+    let constants = constant_output_columns(&plan);
+    let other_columns = columns
+        .iter()
+        .copied()
+        .filter(|col| !constants.contains(col))
+        .collect_vec();
+    if other_columns.is_empty() {
+        return plan;
+    }
+    if other_columns.len() < columns.len()
+        && let Some(better_plan) = plan.try_better_locality(&other_columns)
+    {
+        return better_plan;
+    }
+    LogicalLocalityProvider::new(plan, other_columns).into()
 }
 
 pub fn stream_enforce_eowc_requirement(

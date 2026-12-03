@@ -392,6 +392,12 @@ message ExprNode {
     // AI model functions
     OPENAI_EMBEDDING = 2501;
     AI_DECIDE = 2502;
+
+    // Fork, frontend only: `INTERNAL_INJECTIVE(body, function id, arg1, .., argn)` is `body`, the
+    // inlined body of a SQL function declared `unsafe_assume_injective`, which records that the
+    // value determines the arguments. Serialized as `body`: never sent to a compute node. A high
+    // number, apart from the ranges of upstream.
+    INTERNAL_INJECTIVE = 900001;
   }
   // Only use this field for function call. For other types of expression, it should be UNSPECIFIED.
   Type function_type = 1;

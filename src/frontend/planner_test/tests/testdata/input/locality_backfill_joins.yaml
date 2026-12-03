@@ -300,3 +300,40 @@
     select a.k, count(*) from a join b on a.k = b.k group by a.k;
   expected_outputs:
     - stream_plan
+- name: shared aggregation grouped by the key of the join above it, no provider above the share
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table s (id int primary key, k int, v int);
+    create table r (id int primary key, k int, w int);
+    with c as (select k, sum(v) as total from s group by k)
+    select c.k, c.total, r.w from c join r on c.k = r.k
+    union all
+    select c.k, c.total, null::int from c where c.total > 10;
+  expected_outputs:
+    - stream_plan
+- name: the same with the rule off, the provider above the share stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    set locality_backfill_through_joins = false;
+    create table s (id int primary key, k int, v int);
+    create table r (id int primary key, k int, w int);
+    with c as (select k, sum(v) as total from s group by k)
+    select c.k, c.total, r.w from c join r on c.k = r.k
+    union all
+    select c.k, c.total, null::int from c where c.total > 10;
+  expected_outputs:
+    - stream_plan
+- name: shared table scan whose locality needs an index, the provider above the share stays
+  sql: |
+    set enable_locality_backfill = true;
+    set locality_backfill_mode = always;
+    create table s (id int primary key, k int, v int);
+    create index s_k on s (k) include (v);
+    with c as (select k, v from s where v > 0)
+    select k, count(*) from c group by k
+    union all
+    select v, count(*) from c group by v;
+  expected_outputs:
+    - stream_plan

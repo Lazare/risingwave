@@ -164,6 +164,7 @@ impl<S: StateStore> SimpleAggExecutor<S> {
                 call_visibilities,
                 &mut this.distinct_dedup_tables,
                 None,
+                false,
             )
             .await?;
 

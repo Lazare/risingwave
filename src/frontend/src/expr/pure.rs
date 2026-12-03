@@ -385,6 +385,7 @@ impl ExprVisitor for ImpureAnalyzer {
             | Type::VnodeUser
             | Type::RwEpochToTs
             | Type::CheckNotNull
+            | Type::InternalInjective
             | Type::CompositeCast =>
             // expression output is deterministic(same result for the same input)
             {
@@ -547,6 +548,7 @@ mod tests {
             always_retry_on_network_error: false,
             unsafe_skip_materializing_exprs,
             is_immutable,
+            unsafe_assume_injective: false,
             is_async: None,
             is_batched: None,
             created_at_epoch: None,

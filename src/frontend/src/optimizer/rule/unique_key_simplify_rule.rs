@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use fixedbitset::FixedBitSet;
 use risingwave_common::types::DataType;
 use risingwave_expr::aggregate::{AggType, PbAggKind};
 use risingwave_expr::window_function::WindowFuncKind;
@@ -31,12 +32,13 @@ use super::column_facts_simplify_rule::{column_facts, scan_predicate_constant_co
 use super::never_true_predicate_rule::is_simple_type;
 use super::prelude::{PlanRef, *};
 use crate::catalog::table_catalog::TableType;
-use crate::expr::{Expr, ExprImpl, ExprType, FunctionCall, InputRef};
+use crate::expr::{Expr, ExprImpl, ExprType, FunctionCall, InputRef, injective_determined_columns};
 use crate::optimizer::plan_node::generic::{GenericPlanRef, PlanAggCall};
 use crate::optimizer::plan_node::{
     LogicalAgg, LogicalFilter, LogicalJoin, LogicalProject, LogicalScan, PlanNodeId,
     PlanTreeNodeBinary, PlanTreeNodeUnary,
 };
+use crate::optimizer::property::{extended_keys_enabled, union_discriminators};
 
 /// A set of columns on which no two rows agree. The empty set means at most one row.
 type Key = BTreeSet<usize>;
@@ -81,6 +83,35 @@ pub(super) fn unique_keys_of(plan: &PlanRef) -> Vec<Key> {
     unique_keys(plan, &mut HashMap::new())
 }
 
+/// Fork: the unique keys of the rows of a logical plan, each without the columns that its other
+/// columns determine, for the catalog of a materialized view (`streaming_extended_unique_keys`).
+/// They hold at every barrier.
+pub fn proven_unique_keys(plan: &PlanRef) -> Vec<Vec<usize>> {
+    let fd = plan.functional_dependency();
+    let len = plan.schema().len();
+    let bits = |columns: &Key| {
+        let mut bits = FixedBitSet::with_capacity(len);
+        columns.iter().for_each(|&c| bits.insert(c));
+        bits
+    };
+    let mut keys: Vec<Vec<usize>> = vec![];
+    for mut key in unique_keys_of(plan) {
+        // A column that the other ones determine is not needed: they determine the whole key.
+        for column in key.clone() {
+            let mut rest = key.clone();
+            rest.remove(&column);
+            if fd.is_determined_by(&bits(&rest), &bits(&Key::from([column]))) {
+                key = rest;
+            }
+        }
+        let key: Vec<usize> = key.into_iter().collect();
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
 /// The key of a scanned table, on the output columns of the scan.
 ///
 /// A key column that the predicate of the scan fixes to a constant is not needed to tell two rows
@@ -92,7 +123,7 @@ fn scan_keys(scan: &LogicalScan) -> Vec<Key> {
         return vec![];
     }
     let constants = scan_predicate_constant_columns(scan);
-    table
+    let mut keys: Vec<Key> = table
         .stream_key()
         .into_iter()
         .filter(|column| !constants.contains(column))
@@ -103,7 +134,17 @@ fn scan_keys(scan: &LogicalScan) -> Vec<Key> {
         })
         .collect::<Option<Key>>()
         .into_iter()
-        .collect()
+        .collect();
+    // Fork: the unique keys proven for a materialized view when it was created, on the output
+    // columns of the scan.
+    if extended_keys_enabled(&scan.ctx()) {
+        keys.extend(
+            scan.proven_unique_keys()
+                .into_iter()
+                .map(|key| key.into_iter().collect::<Key>()),
+        );
+    }
+    keys
 }
 
 fn derive_unique_keys(plan: &PlanRef, memo: &mut HashMap<PlanNodeId, Vec<Key>>) -> Vec<Key> {
@@ -133,7 +174,19 @@ fn derive_unique_keys(plan: &PlanRef, memo: &mut HashMap<PlanNodeId, Vec<Key>>) 
                 output_of.entry(input_ref.index()).or_insert(output);
             }
         }
-        return map_keys(unique_keys(&project.input(), memo), &output_of);
+        let input_keys = unique_keys(&project.input(), memo);
+        let mut keys = map_keys(input_keys.clone(), &output_of);
+        if extended_keys_enabled(&plan.ctx()) {
+            keys.extend(injective_keys(project, &input_keys));
+        }
+        return keys;
+    }
+    if let Some(union) = plan.as_logical_union() {
+        return if extended_keys_enabled(&plan.ctx()) && union.all() {
+            union_keys(plan, memo)
+        } else {
+            vec![]
+        };
     }
     if let Some(join) = plan.as_logical_join() {
         return join_keys(join, memo);
@@ -272,14 +325,124 @@ fn shift_key(key: &Key, offset: usize) -> Key {
 
 /// Returns whether a key of the plan node is made of the given columns only: no two rows of the
 /// node agree on all the given columns.
+///
+/// Fork: with the extended unique keys on, the columns that the given ones determine (the
+/// functional dependencies of the node) count as given.
 fn has_key_within(
     plan: &PlanRef,
     columns: &BTreeSet<usize>,
     memo: &mut HashMap<PlanNodeId, Vec<Key>>,
 ) -> bool {
+    let columns = if extended_keys_enabled(&plan.ctx()) {
+        let len = plan.schema().len();
+        let mut bits = FixedBitSet::with_capacity(len);
+        columns.iter().for_each(|&c| bits.insert(c));
+        plan.functional_dependency().closure(&bits).ones().collect()
+    } else {
+        columns.clone()
+    };
     unique_keys(plan, memo)
         .iter()
-        .any(|key| key.is_subset(columns))
+        .any(|key| key.is_subset(&columns))
+}
+
+/// Fork: the keys of a projection given by the calls of injective functions it outputs (see
+/// `expr::injective`): a call determines the input columns of its arguments, and the columns
+/// that these determine; output calls that together determine an input key are a key.
+fn injective_keys(project: &LogicalProject, input_keys: &[Key]) -> Vec<Key> {
+    let input = project.input();
+    let input_len = input.schema().len();
+    let input_fd = input.functional_dependency();
+    let exprs = project.exprs();
+    // The input columns that each output column determines: itself for an input reference.
+    let determined: Vec<Option<FixedBitSet>> = exprs
+        .iter()
+        .map(|expr| match expr.as_input_ref() {
+            Some(input_ref) => {
+                let mut columns = FixedBitSet::with_capacity(input_len);
+                columns.insert(input_ref.index());
+                Some(columns)
+            }
+            None => injective_determined_columns(expr, input_len)
+                .map(|columns| input_fd.closure(&columns)),
+        })
+        .collect();
+    if exprs.iter().all(|expr| expr.as_input_ref().is_some()) {
+        return vec![];
+    }
+    let mut keys = vec![];
+    for key in input_keys {
+        let key_bits = {
+            let mut bits = FixedBitSet::with_capacity(input_len);
+            key.iter().for_each(|&c| bits.insert(c));
+            bits
+        };
+        // One output column that determines the whole key.
+        for (output, columns) in determined.iter().enumerate() {
+            if exprs[output].as_input_ref().is_none()
+                && let Some(columns) = columns
+                && key_bits.is_subset(columns)
+            {
+                keys.push(Key::from([output]));
+            }
+        }
+        // Output columns that together determine the key: the input references of its columns
+        // first, then the injective calls that determine more of it.
+        let mut chosen = Key::new();
+        let mut covered = FixedBitSet::with_capacity(input_len);
+        let order = (0..exprs.len())
+            .filter(|&o| exprs[o].as_input_ref().is_some())
+            .chain((0..exprs.len()).filter(|&o| exprs[o].as_input_ref().is_none()));
+        for output in order {
+            if key_bits.is_subset(&input_fd.closure(&covered)) {
+                break;
+            }
+            if let Some(columns) = &determined[output]
+                && columns
+                    .intersection(&key_bits)
+                    .any(|c| !covered.contains(c))
+            {
+                chosen.insert(output);
+                covered.union_with(columns);
+            }
+        }
+        if key_bits.is_subset(&input_fd.closure(&covered)) {
+            keys.push(chosen);
+        }
+    }
+    keys
+}
+
+/// Fork: the keys of a `UNION ALL` whose branches a column tells apart (see
+/// `property::union_discriminators`): a key of every branch, with such a column, is a key of the
+/// union (two rows that agree on it come from the same branch).
+fn union_keys(plan: &PlanRef, memo: &mut HashMap<PlanNodeId, Vec<Key>>) -> Vec<Key> {
+    let inputs = plan.inputs().to_vec();
+    let discriminators = union_discriminators(&inputs);
+    if discriminators.is_empty() {
+        return vec![];
+    }
+    let input_keys: Vec<Vec<Key>> = inputs
+        .iter()
+        .map(|input| unique_keys(input, memo))
+        .collect();
+    let mut keys = vec![];
+    for branch_keys in &input_keys {
+        for key in branch_keys {
+            let in_every_branch = inputs.iter().all(|input| has_key_within(input, key, memo));
+            if !in_every_branch {
+                continue;
+            }
+            for &d in &discriminators {
+                let mut key = key.clone();
+                key.insert(d);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+    }
+    keys
 }
 
 /// The columns of each side of a join that its condition binds: for a given row of the other
@@ -488,6 +651,7 @@ impl AggOnKeyEliminateRule {
         if !has_key_within(&input, &group_key, memo) {
             return None;
         }
+        let extended = extended_keys_enabled(&input.ctx());
         // The output columns are the group key columns, then the aggregate calls.
         let mut exprs: Vec<ExprImpl> = agg
             .group_key()
@@ -495,7 +659,7 @@ impl AggOnKeyEliminateRule {
             .map(|index| InputRef::new(index, input.schema()[index].data_type.clone()).into())
             .collect();
         for call in agg.agg_calls() {
-            exprs.push(agg_over_one_row(call)?);
+            exprs.push(agg_over_one_row_extended(call, extended)?);
         }
         Some(LogicalProject::create(input, exprs))
     }
@@ -568,6 +732,69 @@ pub(super) fn agg_over_one_row(call: &PlanAggCall) -> Option<ExprImpl> {
         | (PbAggKind::StringAgg, 2) => (
             argument(0).cast_explicit(&call.return_type).ok()?,
             ExprImpl::literal_null(call.return_type.clone()),
+        ),
+        _ => return None,
+    };
+    Some(match call.filter.as_expr_unless_true() {
+        Some(filter) => case_when(filter, value, on_empty),
+        None => value,
+    })
+}
+
+/// Fork, with the extended unique keys on: [`agg_over_one_row`], and also `avg(x)` (`x` cast to
+/// the type of the aggregate), `sum0(x)` (`coalesce(x, 0)`), `array_agg(x)` (`array[x]`, `NULL`
+/// included) and `jsonb_agg(x)` (`jsonb_build_array(x)`). Only for a final result over one row:
+/// not a partial result (`AggUnionTransposeRule` finishes partial results with the same calls).
+fn agg_over_one_row_extended(call: &PlanAggCall, extended: bool) -> Option<ExprImpl> {
+    if let Some(expr) = agg_over_one_row(call) {
+        return Some(expr);
+    }
+    if !extended {
+        return None;
+    }
+    let AggType::Builtin(kind) = &call.agg_type else {
+        return None;
+    };
+    if !call.direct_args.is_empty() {
+        return None;
+    }
+    let argument = |index: usize| -> ExprImpl { call.inputs[index].clone().into() };
+    let (value, on_empty) = match (*kind, call.inputs.len()) {
+        (PbAggKind::Avg, 1) => (
+            argument(0).cast_explicit(&call.return_type).ok()?,
+            ExprImpl::literal_null(call.return_type.clone()),
+        ),
+        (PbAggKind::Sum0, 1) if call.return_type == DataType::Int64 => (
+            FunctionCall::new_unchecked(
+                ExprType::Coalesce,
+                vec![
+                    argument(0).cast_explicit(&call.return_type).ok()?,
+                    ExprImpl::literal_bigint(0),
+                ],
+                DataType::Int64,
+            )
+            .into(),
+            ExprImpl::literal_bigint(0),
+        ),
+        (PbAggKind::ArrayAgg, 1)
+            if matches!(&call.return_type, DataType::List(list)
+                if *list.elem() == call.inputs[0].return_type()) =>
+        {
+            (
+                FunctionCall::new_unchecked(
+                    ExprType::Array,
+                    vec![argument(0)],
+                    call.return_type.clone(),
+                )
+                .into(),
+                ExprImpl::literal_null(call.return_type.clone()),
+            )
+        }
+        (PbAggKind::JsonbAgg, 1) if call.return_type == DataType::Jsonb => (
+            FunctionCall::new(ExprType::JsonbBuildArray, vec![argument(0)])
+                .ok()?
+                .into(),
+            ExprImpl::literal_null(DataType::Jsonb),
         ),
         _ => return None,
     };

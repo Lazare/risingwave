@@ -1,0 +1,127 @@
+# `locality_backfill_skip_provider_below_materialized_agg`: the aggregations with materialized
+# input states over joins, a union of joins and an expand get no locality provider; they give the
+# result of their batch query, with changes arriving while they backfill and after.
+
+statement ok
+set enable_locality_backfill = true;
+
+statement ok
+set locality_backfill_mode = always;
+
+statement ok
+set locality_backfill_skip_provider_below_materialized_agg = true;
+
+statement ok
+create table a (h varchar primary key, id int, grp int);
+
+statement ok
+create table b (id int primary key, a_id int, v1 int, s1 varchar);
+
+statement ok
+create table c (id int primary key, a_id int, v1 int, s1 varchar);
+
+statement ok
+insert into a select md5(g::varchar), g, g % 7 from generate_series(1, 1000) g;
+
+statement ok
+insert into b select g, (g * 7) % 1200 + 1, g % 100, md5((g % 37)::varchar) from generate_series(1, 4000) g;
+
+statement ok
+insert into c select g, (g * 3) % 1100 + 1, g % 13, md5((g % 11)::varchar) from generate_series(1, 3000) g;
+
+statement ok
+flush;
+
+# Slow backfills, so that the changes below arrive while they run.
+statement ok
+set backfill_rate_limit = 400;
+
+statement ok
+set background_ddl = true;
+
+statement ok
+create materialized view m_join as
+select a.h, a.grp, max(b.v1) as m1, min(b.v1) as i1, max(b.s1) as m2, count(*) as n
+from a join b on a.id = b.a_id group by a.h, a.grp;
+
+statement ok
+create materialized view m_union as
+select h, max(v1) as m1, min(s1) as i1, count(*) as n from (
+  select a.h, b.v1, b.s1 from a join b on a.id = b.a_id
+  union all
+  select a.h, c.v1, c.s1 from a join c on a.id = c.a_id
+) u group by h;
+
+statement ok
+create materialized view m_expand as
+select a.grp, count(distinct b.v1) as d1, count(distinct b.s1) as d2, max(b.v1) as m1
+from a join b on a.id = b.a_id group by a.grp;
+
+# Changes while the views backfill.
+statement ok
+update b set v1 = v1 + 1 where id % 3 = 0;
+
+statement ok
+delete from b where id % 11 = 0;
+
+statement ok
+insert into b select g, g % 1300 + 1, g % 17, md5((g % 5)::varchar) from generate_series(4001, 4600) g;
+
+statement ok
+delete from a where id % 13 = 0;
+
+statement ok
+update c set s1 = 'z' where id % 7 = 0;
+
+statement ok
+wait;
+
+statement ok
+set backfill_rate_limit = default;
+
+statement ok
+set background_ddl = false;
+
+include ./materialized_agg_check.slt.part
+
+# Changes after the backfills.
+statement ok
+update b set v1 = v1 - 5 where id % 4 = 1;
+
+statement ok
+delete from c where id % 19 = 0;
+
+statement ok
+insert into a select md5(g::varchar), g, g % 7 from generate_series(1001, 1150) g;
+
+statement ok
+flush;
+
+include ./materialized_agg_check.slt.part
+
+statement ok
+drop materialized view m_join;
+
+statement ok
+drop materialized view m_union;
+
+statement ok
+drop materialized view m_expand;
+
+statement ok
+drop table a;
+
+statement ok
+drop table b;
+
+statement ok
+drop table c;
+
+statement ok
+set locality_backfill_skip_provider_below_materialized_agg = default;
+
+statement ok
+set locality_backfill_mode = default;
+
+statement ok
+set enable_locality_backfill = default;

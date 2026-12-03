@@ -248,6 +248,18 @@ message Cardinality {
   uint64 lo = 1;
   // Unbounded if not set.
   optional uint64 hi = 2;
+  // Fork, in the cardinality of a materialized view only: the unique keys that the planner proved
+  // for its rows when it was created, other than its primary key. Planning metadata like the
+  // bounds: the storage and the primary key do not depend on it. Kept here because the cardinality
+  // is stored as a blob by the meta node (no schema migration). A high number, apart from the
+  // numbers of upstream.
+  repeated ProvenUniqueKey fork_proven_unique_keys = 1001;
+}
+
+// Fork: a set of columns of a materialized view, by column id, that holds a different value in
+// every row at every barrier (`NULL` compared as a value).
+message ProvenUniqueKey {
+  repeated int32 column_ids = 1;
 }
 
 // Provide statement-local context, e.g. session info like time zone, for execution.

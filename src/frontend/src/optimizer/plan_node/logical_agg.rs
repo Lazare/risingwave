@@ -18,13 +18,14 @@ use risingwave_common::types::{DataType, ScalarImpl};
 use risingwave_common::util::sort_util::{ColumnOrder, OrderType};
 use risingwave_common::{bail, bail_not_implemented, not_implemented};
 use risingwave_expr::aggregate::{AggType, PbAggKind, agg_types};
+use risingwave_pb::plan_common::JoinType;
 
 use super::generic::{self, Agg, GenericPlanRef, PlanAggCall, ProjectBuilder};
 use super::utils::impl_distill_by_unit;
 use super::{
     BatchHashAgg, BatchSimpleAgg, ColPrunable, ExprRewritable, Logical, LogicalPlanRef as PlanRef,
-    PlanBase, PlanTreeNodeUnary, PredicatePushdown, StreamHashAgg, StreamPlanRef, StreamProject,
-    StreamShare, StreamSimpleAgg, StreamStatelessSimpleAgg, ToBatch, ToStream,
+    PlanBase, PlanTreeNode, PlanTreeNodeUnary, PredicatePushdown, StreamHashAgg, StreamPlanRef,
+    StreamProject, StreamShare, StreamSimpleAgg, StreamStatelessSimpleAgg, ToBatch, ToStream,
     try_enforce_locality_requirement,
 };
 use crate::error::{ErrorCode, Result, RwError};
@@ -42,7 +43,7 @@ use crate::optimizer::plan_node::{
     BatchSortAgg, ColumnPruningContext, LogicalDedup, LogicalProject, PredicatePushdownContext,
     RewriteStreamContext, ToStreamContext, gen_filter_and_pushdown,
 };
-use crate::optimizer::property::{Distribution, Order, RequiredDist};
+use crate::optimizer::property::{Distribution, Order, RequiredDist, StreamKind};
 use crate::utils::{
     ColIndexMapping, ColIndexMappingRewriteExt, Condition, GroupBy, IndexSet, Substitute,
 };
@@ -1148,6 +1149,42 @@ impl LogicalAgg {
         &self.core.grouping_sets
     }
 
+    /// Whether an aggregate call of this aggregation keeps the rows of its input in a state table
+    /// (a materialized input state): `min` and `max` on an input that may retract rows, and the
+    /// calls that always do (`first_value`, `last_value`, `string_agg`, `array_agg`, ...).
+    /// `internal_last_seen_value`, `count`, `sum` and the other single value states do not.
+    fn has_materialized_input_calls(&self) -> bool {
+        let mut input_append_only = None;
+        self.agg_calls().iter().any(|call| match call.agg_type {
+            agg_types::single_value_state_iff_in_append_only!() => {
+                !*input_append_only.get_or_insert_with(|| is_append_only(&self.input()))
+            }
+            agg_types::materialized_input_state!() => true,
+            _ => false,
+        })
+    }
+
+    /// `locality_backfill_skip_provider_below_materialized_agg`: whether `with_locality`, the
+    /// input of this aggregation with the locality of its group key enforced, is a locality
+    /// provider to leave out. That is the case when the aggregation has materialized input
+    /// states and the provider buffers anything else than a table scan (a join, a union, an
+    /// expand, an aggregation, ...): the provider emits its buffered rows only once every
+    /// backfill below it is done, without the pace of the barriers, so the aggregation receives
+    /// most of its input in a few huge epochs and writes the rows of every group into its state
+    /// tables within them. Only this aggregation loses the locality; the operators below keep
+    /// theirs.
+    fn skips_locality_provider(&self, with_locality: &PlanRef) -> bool {
+        let Some(provider) = with_locality.as_logical_locality_provider() else {
+            return false;
+        };
+        self.ctx()
+            .session_ctx()
+            .config()
+            .locality_backfill_skip_provider_below_materialized_agg()
+            && !is_table_scan(&provider.input())
+            && self.has_materialized_input_calls()
+    }
+
     pub fn decompose(self) -> (Vec<PlanAggCall>, IndexSet, Vec<IndexSet>, PlanRef, bool) {
         self.core.decompose()
     }
@@ -1621,6 +1658,42 @@ impl LogicalAgg {
     }
 }
 
+/// Whether a logical plan is proven to never retract rows in a streaming job: the scan of an
+/// append-only table or an append-only source, through filters and projections without `now()`,
+/// `UNION ALL` and inner joins without `now()`. False when not proven.
+fn is_append_only(plan: &PlanRef) -> bool {
+    let has_now = |condition: &Condition| condition.conjunctions.iter().any(|e| e.count_nows() > 0);
+    if let Some(scan) = plan.as_logical_scan() {
+        scan.table().append_only
+    } else if let Some(source) = plan.as_logical_source() {
+        source.core.stream_kind() == StreamKind::AppendOnly
+    } else if let Some(filter) = plan.as_logical_filter() {
+        !has_now(filter.predicate()) && is_append_only(&filter.input())
+    } else if let Some(project) = plan.as_logical_project() {
+        !project.exprs().iter().any(|e| e.count_nows() > 0) && is_append_only(&project.input())
+    } else if let Some(union) = plan.as_logical_union() {
+        union.all() && union.inputs().iter().all(is_append_only)
+    } else if let Some(join) = plan.as_logical_join() {
+        join.join_type() == JoinType::Inner
+            && !has_now(join.on())
+            && is_append_only(&join.core().left)
+            && is_append_only(&join.core().right)
+    } else {
+        false
+    }
+}
+
+/// Whether a logical plan is the scan of a table, through filters and projections.
+fn is_table_scan(plan: &PlanRef) -> bool {
+    if let Some(filter) = plan.as_logical_filter() {
+        is_table_scan(&filter.input())
+    } else if let Some(project) = plan.as_logical_project() {
+        is_table_scan(&project.input())
+    } else {
+        plan.as_logical_scan().is_some()
+    }
+}
+
 impl ToStream for LogicalAgg {
     fn to_stream(&self, ctx: &mut ToStreamContext) -> Result<StreamPlanRef> {
         use super::stream::prelude::*;
@@ -1685,11 +1758,16 @@ impl ToStream for LogicalAgg {
         let logical_input = if self.group_key().is_empty() {
             self.input()
         } else {
-            try_enforce_locality_requirement(
+            let with_locality = try_enforce_locality_requirement(
                 self.input(),
                 &self.group_key().to_vec(),
                 ctx.locality_backfill_enabled(),
-            )
+            );
+            if self.skips_locality_provider(&with_locality) {
+                self.input()
+            } else {
+                with_locality
+            }
         };
         let (input, input_col_change) = logical_input.logical_rewrite_for_stream(ctx)?;
         let (agg, out_col_change) = self.rewrite_with_input(input, input_col_change);

@@ -27,13 +27,16 @@ use crate::Explain;
 use crate::error::Result;
 use crate::expr::{ExprImpl, InputRef, Literal};
 use crate::optimizer::plan_node::expr_visitable::ExprVisitable;
-use crate::optimizer::plan_node::generic::GenericPlanRef;
+use crate::optimizer::plan_node::generic::{GenericPlanNode, GenericPlanRef};
 use crate::optimizer::plan_node::stream_union::StreamUnion;
 use crate::optimizer::plan_node::{
     BatchHashAgg, BatchUnion, ColumnPruningContext, LogicalProject, PlanTreeNode,
     PlanTreeNodeUnary, PredicatePushdownContext, RewriteStreamContext, ToStreamContext, generic,
 };
-use crate::optimizer::property::{Distribution, RequiredDist};
+use crate::optimizer::property::{
+    Distribution, RequiredDist, extended_keys_enabled, union_discriminators,
+    union_functional_dependency,
+};
 use crate::utils::{ColIndexMapping, Condition};
 
 /// `LogicalUnion` returns the union of the rows of its inputs.
@@ -58,7 +61,21 @@ impl LogicalUnion {
             inputs,
             source_col,
         };
-        let base = PlanBase::new_logical_with_core(&core);
+        // Fork: the dependencies of the branches that hold on the union thanks to a column that
+        // tells the branches apart (see `property::unique_key`).
+        let ctx = core.ctx();
+        let base = if all && extended_keys_enabled(&ctx) {
+            let discriminators = union_discriminators(&core.inputs);
+            let mut fd = core.functional_dependency();
+            for dependency in
+                union_functional_dependency(&core.inputs, &discriminators).into_dependencies()
+            {
+                fd.add_functional_dependency(dependency);
+            }
+            PlanBase::new_logical(ctx, core.schema(), core.stream_key(), fd)
+        } else {
+            PlanBase::new_logical_with_core(&core)
+        };
         LogicalUnion { base, core }
     }
 

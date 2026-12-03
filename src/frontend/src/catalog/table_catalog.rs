@@ -33,8 +33,8 @@ use risingwave_pb::catalog::{
     PbCreateType, PbStreamJobStatus, PbTable, PbVectorIndexInfo, PbWebhookSourceInfo,
 };
 use risingwave_pb::common::PbColumnOrder;
-use risingwave_pb::plan_common::DefaultColumnDesc;
 use risingwave_pb::plan_common::column_desc::GeneratedOrDefaultColumn;
+use risingwave_pb::plan_common::{DefaultColumnDesc, PbCardinality, PbProvenUniqueKey};
 use risingwave_sqlparser::ast;
 use risingwave_sqlparser::parser::Parser;
 use thiserror_ext::AsReport as _;
@@ -115,6 +115,11 @@ pub struct TableCatalog {
 
     /// The cardinality of the table.
     pub cardinality: Cardinality,
+
+    /// Fork: the unique keys that the planner proved for the rows of a materialized view when it
+    /// was created, other than its primary key, by column id (planning metadata only, see
+    /// `PbCardinality::fork_proven_unique_keys`). Empty for other tables.
+    pub proven_unique_keys: Vec<Vec<ColumnId>>,
 
     /// Owner of the table.
     pub owner: UserId,
@@ -596,7 +601,7 @@ impl TableCatalog {
                 .iter()
                 .map(|&idx| idx as u32)
                 .collect(),
-            cardinality: Some(self.cardinality.to_protobuf()),
+            cardinality: Some(self.cardinality_to_protobuf()),
             initialized_at_epoch: self.initialized_at_epoch.map(|epoch| epoch.0),
             created_at_epoch: self.created_at_epoch.map(|epoch| epoch.0),
             #[expect(deprecated)]
@@ -780,6 +785,50 @@ impl TableCatalog {
     }
 }
 
+/// Fork: the proven unique keys of a materialized view, read from its cardinality. A key whose
+/// columns are not all in the table is dropped.
+fn proven_unique_keys_from_protobuf(
+    table_type: PbTableType,
+    cardinality: Option<&PbCardinality>,
+    columns: &[risingwave_pb::plan_common::PbColumnCatalog],
+) -> Vec<Vec<ColumnId>> {
+    let Some(cardinality) = cardinality else {
+        return vec![];
+    };
+    if table_type != PbTableType::MaterializedView {
+        return vec![];
+    }
+    let ids: HashSet<i32> = columns
+        .iter()
+        .filter_map(|c| c.column_desc.as_ref().map(|d| d.column_id))
+        .collect();
+    cardinality
+        .fork_proven_unique_keys
+        .iter()
+        .filter(|key| {
+            !key.column_ids.is_empty() && key.column_ids.iter().all(|id| ids.contains(id))
+        })
+        .map(|key| key.column_ids.iter().map(|&id| ColumnId::new(id)).collect())
+        .collect()
+}
+
+impl TableCatalog {
+    /// The cardinality with the proven unique keys of a materialized view.
+    fn cardinality_to_protobuf(&self) -> PbCardinality {
+        let mut cardinality = self.cardinality.to_protobuf();
+        if self.table_type == TableType::MaterializedView {
+            cardinality.fork_proven_unique_keys = self
+                .proven_unique_keys
+                .iter()
+                .map(|key| PbProvenUniqueKey {
+                    column_ids: key.iter().map(|id| id.get_id()).collect(),
+                })
+                .collect();
+        }
+        cardinality
+    }
+}
+
 impl From<PbTable> for TableCatalog {
     fn from(tb: PbTable) -> Self {
         let id = tb.id;
@@ -789,6 +838,8 @@ impl From<PbTable> for TableCatalog {
             .map(|engine| PbEngine::try_from(*engine).expect("Invalid engine"))
             .unwrap_or(PbEngine::Hummock);
         let table_type = tb.get_table_type().unwrap();
+        let proven_unique_keys =
+            proven_unique_keys_from_protobuf(table_type, tb.cardinality.as_ref(), &tb.columns);
         let stream_job_status = tb
             .get_stream_job_status()
             .unwrap_or(PbStreamJobStatus::Created);
@@ -864,6 +915,7 @@ impl From<PbTable> for TableCatalog {
             version: tb.version.map(TableVersion::from_prost),
             watermark_columns,
             dist_key_in_pk: tb.dist_key_in_pk.iter().map(|x| *x as _).collect(),
+            proven_unique_keys,
             cardinality: tb
                 .cardinality
                 .map(|c| Cardinality::from_protobuf(&c))
@@ -1045,6 +1097,7 @@ mod tests {
                 watermark_columns: FixedBitSet::with_capacity(3),
                 dist_key_in_pk: vec![0],
                 cardinality: Cardinality::unknown(),
+                proven_unique_keys: vec![],
                 created_at_epoch: None,
                 initialized_at_epoch: None,
                 stream_job_status: StreamJobStatus::Created,
@@ -1067,5 +1120,50 @@ mod tests {
             }
         );
         assert_eq!(table, TableCatalog::from(table.to_prost()));
+    }
+
+    /// Fork: the proven unique keys of a materialized view go through the cardinality, are only
+    /// read for a materialized view, and a key with a missing column is dropped.
+    #[test]
+    fn test_proven_unique_keys_round_trip() {
+        let column = |id: i32| PbColumnCatalog {
+            column_desc: Some(PbColumnDesc {
+                column_id: id,
+                ..Default::default()
+            }),
+            is_hidden: false,
+        };
+        let columns = vec![column(1), column(2), column(3)];
+        let cardinality = PbCardinality {
+            lo: 0,
+            hi: None,
+            fork_proven_unique_keys: vec![
+                PbProvenUniqueKey {
+                    column_ids: vec![2],
+                },
+                PbProvenUniqueKey {
+                    column_ids: vec![1, 3],
+                },
+                PbProvenUniqueKey {
+                    column_ids: vec![4],
+                },
+            ],
+        };
+        let keys = proven_unique_keys_from_protobuf(
+            PbTableType::MaterializedView,
+            Some(&cardinality),
+            &columns,
+        );
+        assert_eq!(
+            keys,
+            vec![
+                vec![ColumnId::new(2)],
+                vec![ColumnId::new(1), ColumnId::new(3)]
+            ]
+        );
+        assert!(
+            proven_unique_keys_from_protobuf(PbTableType::Index, Some(&cardinality), &columns)
+                .is_empty()
+        );
     }
 }

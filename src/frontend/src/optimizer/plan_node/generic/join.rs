@@ -26,7 +26,7 @@ use crate::optimizer::plan_node::StreamPlanRef;
 use crate::optimizer::plan_node::stream::StreamPlanNodeMetadata as _;
 use crate::optimizer::plan_node::stream::prelude::*;
 use crate::optimizer::plan_node::utils::TableCatalogBuilder;
-use crate::optimizer::property::{FunctionalDependencySet, StreamKind};
+use crate::optimizer::property::{FunctionalDependencySet, StreamKind, extended_keys_enabled};
 use crate::utils::{ColIndexMapping, ColIndexMappingRewriteExt, Condition};
 
 /// Join predicate stored in the join core.
@@ -421,8 +421,35 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Join<PlanRef> {
                     .for_each(|fd| fd_set.add_functional_dependency(fd));
                 fd_set
             }
-            JoinType::LeftOuter | JoinType::AsofLeftOuter => get_new_left_fd_set(left_fd_set),
-            JoinType::RightOuter => get_new_right_fd_set(right_fd_set),
+            JoinType::LeftOuter | JoinType::AsofLeftOuter => {
+                // Fork: when the equi-join columns of the right side determine all its columns,
+                // the right rows that match a left row are identical (or there are none and the
+                // right columns are `NULL`): the left columns determine the right ones.
+                let right_determined = self.join_type == JoinType::LeftOuter
+                    && extended_keys_enabled(&self.ctx())
+                    && self.eq_side_is_key(&right_fd_set, false);
+                let mut fd_set = get_new_left_fd_set(left_fd_set);
+                if right_determined {
+                    fd_set.add_functional_dependency_by_column_indices(
+                        &(0..left_len).collect_vec(),
+                        &(left_len..left_len + right_len).collect_vec(),
+                    );
+                }
+                fd_set
+            }
+            JoinType::RightOuter => {
+                // Fork: the same, the other way round.
+                let left_determined =
+                    extended_keys_enabled(&self.ctx()) && self.eq_side_is_key(&left_fd_set, true);
+                let mut fd_set = get_new_right_fd_set(right_fd_set);
+                if left_determined {
+                    fd_set.add_functional_dependency_by_column_indices(
+                        &(left_len..left_len + right_len).collect_vec(),
+                        &(0..left_len).collect_vec(),
+                    );
+                }
+                fd_set
+            }
             JoinType::FullOuter => FunctionalDependencySet::new(full_out_col_num),
             JoinType::LeftSemi | JoinType::LeftAnti => left_fd_set,
             JoinType::RightSemi | JoinType::RightAnti => right_fd_set,
@@ -430,6 +457,22 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Join<PlanRef> {
         };
         ColIndexMapping::with_remaining_columns(&self.output_indices, full_out_col_num)
             .rewrite_functional_dependency_set(fd_set)
+    }
+}
+
+impl<PlanRef: GenericPlanRef> Join<PlanRef> {
+    /// Fork: whether the equi-join columns of one side (the left one when `left`) determine all
+    /// the columns of that side, given its functional dependencies.
+    fn eq_side_is_key(&self, side_fd: &FunctionalDependencySet, left: bool) -> bool {
+        let eq_indexes = self.eq_indexes();
+        if eq_indexes.is_empty() {
+            return false;
+        }
+        let columns = eq_indexes
+            .iter()
+            .map(|&(l, r)| if left { l } else { r })
+            .collect_vec();
+        side_fd.is_key(&columns)
     }
 }
 

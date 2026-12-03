@@ -904,6 +904,21 @@ impl LogicalPlanRoot {
                     ctx.trace(plan.explain_to_string());
                 }
 
+                // Fork: the unique keys of the output, for the catalog of a materialized view.
+                let proven_keys = if ctx.session_ctx().config().streaming_extended_unique_keys() {
+                    proven_unique_keys(&optimized_plan.plan)
+                        .into_iter()
+                        .filter_map(|key| {
+                            key.into_iter()
+                                .map(|column| out_col_change.try_map(column))
+                                .collect::<Option<Vec<_>>>()
+                        })
+                        .collect()
+                } else {
+                    vec![]
+                };
+                ctx.set_proven_unique_keys(proven_keys);
+
                 optimized_plan.required_dist =
                     out_col_change.rewrite_required_distribution(&optimized_plan.required_dist);
                 optimized_plan.required_order = out_col_change
@@ -1266,7 +1281,8 @@ impl LogicalPlanRoot {
     ) -> Result<StreamMaterialize> {
         let cardinality = self.compute_cardinality();
         let stream_plan = self.gen_optimized_stream_plan(emit_on_window_close, backfill_type)?;
-        StreamMaterialize::create(
+        let ctx = stream_plan.plan.ctx();
+        let materialize = StreamMaterialize::create(
             stream_plan,
             mv_name,
             database_id,
@@ -1275,7 +1291,9 @@ impl LogicalPlanRoot {
             TableType::MaterializedView,
             cardinality,
             None,
-        )
+        )?;
+        // Fork: the unique keys proven for the rows of the view (`streaming_extended_unique_keys`).
+        Ok(materialize.with_proven_unique_keys(&ctx.proven_unique_keys()))
     }
 
     /// Optimize and generate a create index plan.

@@ -166,6 +166,26 @@ impl ToStream for LogicalShare {
             Some(cache) => Ok(cache.clone()),
         }
     }
+
+    fn try_better_locality(&self, columns: &[usize]) -> Option<PlanRef> {
+        // `locality_backfill_through_joins`: the share passes on the rows of its input in the
+        // order they come, to each of its consumers. It has the locality of its input when the
+        // input has it as it is: an aggregation or a join that gets it from its own rewrite, a
+        // table scan in the right order... A different plan (an index scan, a locality provider
+        // further down) would replace the input of every consumer of the share, so it is not
+        // taken, and the share itself is kept, so that its consumers still share one input.
+        if !self
+            .ctx()
+            .session_ctx()
+            .config()
+            .locality_backfill_through_joins()
+        {
+            return None;
+        }
+        let input = self.input();
+        let better_input = input.try_better_locality(columns)?;
+        (better_input == input).then(|| self.clone().into())
+    }
 }
 
 #[cfg(test)]

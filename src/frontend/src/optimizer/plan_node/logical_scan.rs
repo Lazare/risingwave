@@ -149,6 +149,11 @@ impl LogicalScan {
         self.core.table_catalog.cardinality
     }
 
+    /// Fork: the proven unique keys of the scanned materialized view, as output columns.
+    pub fn proven_unique_keys(&self) -> Vec<Vec<usize>> {
+        self.core.proven_unique_keys()
+    }
+
     pub fn table(&self) -> &Arc<TableCatalog> {
         &self.core.table_catalog
     }

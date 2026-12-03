@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::assert_matches;
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 
 use fixedbitset::FixedBitSet;
@@ -438,6 +439,7 @@ impl StreamMaterialize {
             watermark_columns,
             dist_key_in_pk: vec![],
             cardinality,
+            proven_unique_keys: vec![],
             created_at_epoch: None,
             initialized_at_epoch: None,
             create_type,
@@ -483,6 +485,7 @@ impl StreamMaterialize {
             distribution_key,
             append_only,
             cardinality,
+            proven_unique_keys: _,
             owner,
             retention_seconds,
             fragment_id,
@@ -554,6 +557,7 @@ impl StreamMaterialize {
             watermark_columns: FixedBitSet::new(),
             append_only,
             cardinality,
+            proven_unique_keys: vec![],
             owner,
             retention_seconds: None,
             fragment_id,
@@ -656,6 +660,37 @@ impl StreamMaterialize {
 
     /// Get a reference to the stream materialize's table.
     #[must_use]
+    /// Fork: records the unique keys proven for the rows of the view, given as columns of the
+    /// input (the columns of the table, in the same order): by column id, without the keys that
+    /// hold the whole primary key and the keys that hold another one.
+    pub fn with_proven_unique_keys(mut self, keys: &[Vec<usize>]) -> Self {
+        let pk: HashSet<usize> = self.table.pk.iter().map(|o| o.column_index).collect();
+        let mut kept: Vec<Vec<usize>> = vec![];
+        for key in keys {
+            let mut key = key.clone();
+            key.sort_unstable();
+            key.dedup();
+            if key.is_empty()
+                || pk.iter().all(|c| key.contains(c))
+                || key.iter().any(|&c| c >= self.table.columns.len())
+                || kept.iter().any(|k| k.iter().all(|c| key.contains(c)))
+            {
+                continue;
+            }
+            kept.retain(|k| !key.iter().all(|c| k.contains(c)));
+            kept.push(key);
+        }
+        self.table.proven_unique_keys = kept
+            .into_iter()
+            .map(|key| {
+                key.into_iter()
+                    .map(|c| self.table.columns[c].column_id())
+                    .collect()
+            })
+            .collect();
+        self
+    }
+
     pub fn table(&self) -> &TableCatalog {
         &self.table
     }

@@ -145,6 +145,14 @@ impl AggState {
         }
     }
 
+    /// For a materialized input state, mark its cache as synced with a state table that holds no
+    /// row of the group, see [`MaterializedInputState::init_empty`]. Nothing for a value state.
+    pub fn init_empty_materialized_input(&mut self) {
+        if let Self::MaterializedInput(state) = self {
+            state.init_empty();
+        }
+    }
+
     /// Reset the value state to initial state.
     pub fn reset(&mut self, func: &BoxedAggregateFunction) -> StreamExecutorResult<()> {
         if let Self::Value(state) = self {

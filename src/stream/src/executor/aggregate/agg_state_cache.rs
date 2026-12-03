@@ -48,6 +48,9 @@ pub trait AggStateCache: EstimateSize {
     /// Begin syncing the cache with state table.
     fn begin_syncing(&mut self) -> Box<dyn AggStateCacheFiller + Send + Sync + '_>;
 
+    /// Mark the cache as synced with a state table that holds no row for it, without reading it.
+    fn init_empty(&mut self);
+
     /// Output batches from the cache.
     fn output_batches(&self, chunk_size: usize) -> Box<dyn Iterator<Item = StreamChunk> + '_>;
 
@@ -132,6 +135,10 @@ where
         Box::new(GenericAggStateCacheFiller::<'_, C> {
             cache_filler: self.state_cache.begin_syncing(),
         })
+    }
+
+    fn init_empty(&mut self) {
+        self.state_cache.init_empty();
     }
 
     fn output_batches(&self, chunk_size: usize) -> Box<dyn Iterator<Item = StreamChunk> + '_> {

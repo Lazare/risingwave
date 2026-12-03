@@ -378,6 +378,8 @@ impl Strong {
             | ExprType::Random
             | ExprType::ClockTimestamp
             | ExprType::GenRandomUuid => false,
+            // The marker of an injective SQL function is its body.
+            ExprType::InternalInjective => self.is_null_visit(&func_call.inputs()[0]),
             ExprType::Unspecified => unreachable!(),
         }
     }

@@ -43,7 +43,9 @@ Two workflows (see [ci-validation](evolutions/ci-validation.md)) check each bran
 `integration/v3.1.2-plan-reduction` is `integration/v3.1.2` plus a stack of prototype branches
 (`proto/*`), mostly optimizer rules, merged through intermediate branches (`proto/plan-reduction-int*`).
 Every rule of this line is behind a session variable that is **off by default**, except the
-[locality backfill rules](evolutions/locality-backfill-rules.md) (on by default since rc14). Images
+[locality backfill rules](evolutions/locality-backfill-rules.md) (on by default since rc14) and the
+[state reads of new hash aggregation groups](evolutions/hash-agg-new-group-state-reads.md) (rc15, no
+variable). Images
 of this line are built with the [multi-arch workflow](evolutions/ci-multiarch-image.md) and tagged
 `integration-v3.1.2-plan-reduction-rc<N>`; **rc8** (commit `ef92fca4cd`) is the current one. The
 main design note of the line is `docs/dev/src/design/streaming-plan-reduction.md` (it covers batch
@@ -59,6 +61,7 @@ First release candidate per evolution (rc4 is the earliest image considered here
 | rc6 | `1ba0860346` | a correction only (set operations and column pruning, see [`corrections/`](corrections/)) |
 | rc7 | `75208b708d` | null join keys, batch second pass, window top-n |
 | rc8 | `ef92fca4cd` | narrow value aggregates, distributed union, spill on memory wait and accounting fixes, cardinality learning, width-aware join cost |
+| rc15 | head of `integration/v3.1.2-plan-reduction` at rc15 | locality backfill refinements (prefix, constant columns, shares, monotone expressions), no provider below an aggregation with materialized inputs (opt-in), injective functions and extended unique keys (opt-in), no state reads for new hash aggregation groups |
 
 ### Enabling a session variable
 
@@ -112,7 +115,9 @@ in any image), **in progress** (no published code).
 | [Exchange buffer accounting](evolutions/exchange-buffer-accounting.md) | engine | `proto/plan-reduction-batch-exchange-mem` | candidate | `batch_exchange_buffer_max_mb` (0), `batch_compact_shuffle_output` (false) |
 | [Shared sub-plan spool](evolutions/batch-spool.md) | optimizer rule | `proto/plan-reduction-batch-spool` | candidate | `batch_share_identical_subplans` (false) |
 | [Limit / top-n pushdown](evolutions/limit-pushdown.md) | optimizer rule | `proto/plan-reduction-batch-limit` | candidate | `batch_push_down_limit` (false) |
-| [Locality backfill through joins and computed columns](evolutions/locality-backfill-rules.md) | optimizer rule | `work/locality-backfill-precise-rule` | prototype in rc14 | `locality_backfill_through_joins` (true), `locality_backfill_through_expressions` (`order_preserving`) |
+| [Locality backfill through joins and computed columns](evolutions/locality-backfill-rules.md) | optimizer rule | `work/locality-backfill-precise-rule`, `work/locality-backfill-rule-refine`, `work/locality-provider-below-agg` | prototype in rc14 (refinements rc15) | `locality_backfill_through_joins` (true), `locality_backfill_through_expressions` (`order_preserving`), `locality_backfill_through_monotone_expressions` (true), `locality_backfill_skip_provider_below_materialized_agg` (false) |
+| [Injective functions and extended unique keys](evolutions/injective-functions-and-extended-unique-keys.md) | optimizer rule | `work/injective-functions-agg-removal` | prototype in rc15 | `streaming_extended_unique_keys`, `batch_extended_unique_keys` (false), `CREATE FUNCTION ... WITH (unsafe_assume_injective = true)` |
+| [State reads of new hash aggregation groups](evolutions/hash-agg-new-group-state-reads.md) | engine | `work/agg-skip-empty-minput-loads` | prototype in rc15 | none |
 | [Rules in progress](evolutions/in-progress-rules.md) (limit-distinct, null-safe equality, `EXISTS` simplification, outer join reduction) | optimizer rule | none published | in progress | not defined |
 
 ## Validation
