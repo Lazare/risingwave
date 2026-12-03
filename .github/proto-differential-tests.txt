@@ -84,3 +84,7 @@ foldkeystream streaming/fold_key_self_join 60
 foldkeybatch batch/fold_key_self_join 60
 starjoinstream streaming/group_key_star_joins 60
 starjoinbatch batch/group_key_star_joins 60
+aggnewgroups streaming/aggregate/new_groups_materialized_input 60
+localityjoins backfill/locality_backfill/through_joins 60
+localitymatagg backfill/locality_backfill/materialized_agg 60
+extuniquekeys streaming/extended_unique_keys 60
