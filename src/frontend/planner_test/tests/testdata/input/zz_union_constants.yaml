@@ -1,0 +1,27 @@
+- id: setup
+  sql: |
+    create table e (id int primary key, a int, b int, s varchar, ts timestamptz);
+  expected_outputs: []
+- name: ladder query, upstream
+  before: [setup]
+  sql: |
+    select id, st from (
+      select id, st, row_number() over (partition by id order by p desc) as rn from (
+        select id, 'new' as st, 1 as p from e
+        union all select id, 'active', 2 from e where a > 0
+        union all select id, 'closed', 3 from e where s = 'closed'
+      ) u
+    ) x where rn = 1;
+  expected_outputs:
+  - batch_plan
+  - logical_plan
+  - optimized_logical_plan_for_batch
+- name: union of constants, upstream
+  before: [setup]
+  sql: |
+    select id, st, p from (
+        select id, 'new' as st, 1 as p from e
+        union all select id, 'active', 2 from e where a > 0
+    ) u;
+  expected_outputs:
+  - batch_plan
