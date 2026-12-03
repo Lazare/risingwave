@@ -42,7 +42,7 @@ use crate::parser::scalar_adapter::{ScalarAdapter, validate_pg_type_to_rw_type};
 use crate::sink::log_store::{LogStoreReadItem, TruncateOffset};
 use crate::sink::postgres_log::{
     BatchCounts, LOG_SEVERITY_ERROR, LOG_SEVERITY_INFO, call_log_function, event_content,
-    log_statement, parse_log_function_name,
+    log_statement, parse_log_function_name, upsert_writes,
 };
 use crate::sink::postgres_pool::{DEFAULT_POOL_MAX_SIZE, PgPool, PgPooledClient};
 use crate::sink::sink_group::{SINK_ORDER_LAST, SinkGroupMember, SinkGroupRegistry};
@@ -630,7 +630,8 @@ impl PostgresSinkWriter {
     /// (the sink is at-least-once).
     async fn write_batch(&mut self, chunk: StreamChunk) -> Result<()> {
         let log_content = self.raw_log_sql.as_ref().and_then(|_| {
-            BatchCounts::of_chunk(&chunk, self.is_append_only).log_content(&self.log_table)
+            BatchCounts::of_chunk(&chunk, self.is_append_only, &self.pk_indices)
+                .log_content(&self.log_table)
         });
         let mut attempt = 0;
         loop {
@@ -757,46 +758,44 @@ impl PostgresSinkWriter {
         let transaction = Arc::new(client.transaction().await?);
         let mut delete_futures = FuturesUnordered::new();
         let mut upsert_futures = FuturesUnordered::new();
-        for (op, row) in chunk.rows() {
-            match op {
-                Op::Delete | Op::UpdateDelete => {
-                    let pg_row =
-                        convert_row_to_pg_row(row.project(&self.pk_indices), &self.pk_types);
-                    let delete_sql = delete_sql.clone();
-                    let raw_delete_sql = self.raw_delete_sql.clone();
-                    let transaction = transaction.clone();
-                    let future = async move {
-                        transaction
-                            .execute_raw(&delete_sql, &pg_row)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "failed to execute delete statement: {}, parameters: {:?}",
-                                    raw_delete_sql, pg_row
-                                )
-                            })
-                    };
-                    delete_futures.push(future);
-                }
-                Op::Insert | Op::UpdateInsert => {
-                    let pg_row = convert_row_to_pg_row(row, &self.schema_types);
-                    let upsert_sql = upsert_sql.clone();
-                    let raw_upsert_sql = self.raw_upsert_sql.clone();
-                    let transaction = transaction.clone();
-                    let future = async move {
-                        transaction
-                            .execute_raw(&upsert_sql, &pg_row)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "failed to execute upsert statement: {}, parameters: {:?}",
-                                    raw_upsert_sql, pg_row
-                                )
-                            })
-                    };
-                    upsert_futures.push(future);
-                }
-            }
+        // Only the last operation of the chunk on each key is sent: no `DELETE` of a key that is
+        // written again in the same batch, and no two statements on the same row.
+        let (deletes, upserts) = upsert_writes(chunk, &self.pk_indices);
+        for row in deletes {
+            let pg_row = convert_row_to_pg_row(row.project(&self.pk_indices), &self.pk_types);
+            let delete_sql = delete_sql.clone();
+            let raw_delete_sql = self.raw_delete_sql.clone();
+            let transaction = transaction.clone();
+            let future = async move {
+                transaction
+                    .execute_raw(&delete_sql, &pg_row)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to execute delete statement: {}, parameters: {:?}",
+                            raw_delete_sql, pg_row
+                        )
+                    })
+            };
+            delete_futures.push(future);
+        }
+        for row in upserts {
+            let pg_row = convert_row_to_pg_row(row, &self.schema_types);
+            let upsert_sql = upsert_sql.clone();
+            let raw_upsert_sql = self.raw_upsert_sql.clone();
+            let transaction = transaction.clone();
+            let future = async move {
+                transaction
+                    .execute_raw(&upsert_sql, &pg_row)
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "failed to execute upsert statement: {}, parameters: {:?}",
+                            raw_upsert_sql, pg_row
+                        )
+                    })
+            };
+            upsert_futures.push(future);
         }
         while let Some(result) = delete_futures.next().await {
             result?;

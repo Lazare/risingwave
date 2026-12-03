@@ -192,6 +192,7 @@ public.appended|2|0|0
 public.direct_target|0|4|1
 public.target|0|4|1
 
+
 # Batch logs: severity `info`, no counter of another kind, no counter at zero, no other table
 # (the sink of the connection without log function logs nothing).
 system ok

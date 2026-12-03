@@ -59,6 +59,9 @@ CREATE SINK s_marker FROM marker WITH (
   for a sink without connection, which may set `log_function` itself, this is the test of the
   function), `creation_failed` (severity `error`) when a later check of the sink fails, and
   `dropped` when a sink is dropped, also by a cascade (an error is only a warning).
+- Upsert batches (since rc16): an upsert sink sends, for each key of the target table, only the
+  last operation of a batch on it: no `DELETE` of a key written again in the batch; non-sink
+  columns keep their value on such an update; the log counters count the statements sent.
 
 ## Configuration
 

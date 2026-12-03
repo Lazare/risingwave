@@ -76,7 +76,13 @@ SELECT "audit"."sink_log"($1::text, $2::text);  -- $1 = 'info', $2 = the content
   - An append-only sink counts `inserts`.
   - An upsert sink writes new and updated rows with `INSERT .. ON CONFLICT DO UPDATE` and cannot
     tell them apart: it counts `upserts` (inserted rows and the new version of updated rows) and
-    `deletes` (deleted rows; the old version of an updated row is not counted).
+    `deletes`.
+  - An upsert sink sends, for each key of the target table, only the last operation of the batch
+    on it: an update that reaches the sink as a delete and an insert of the same key is one
+    upsert, with no `DELETE`; a key inserted then deleted in the batch is one `DELETE`. The
+    statements of a batch therefore touch each row at most once, and the counters count the
+    statements sent. A column of the target table that the sink does not write keeps its value
+    on such an update (it was reset by the `DELETE` before).
   - A counter that is zero is left out; a batch whose counters are all zero is not logged.
 - The call runs after the commit, in its own statement: a log function may write even when the
   transaction that calls it is rolled back, so calling it inside the transaction of the batch

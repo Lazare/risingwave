@@ -3,6 +3,8 @@
   sql: |
     set streaming_simplify_on_unique_key = true;
     set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = false;
     create table a (id varchar primary key, amount int, c1 int, c2 int);
     create table s (sid int primary key, a_id varchar, x int);
     create materialized view s1 as select a_id, max(x) as x from s group by a_id;
@@ -13,6 +15,8 @@
   sql: |
     set streaming_simplify_on_unique_key = true;
     set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = false;
     set streaming_extended_unique_keys = true;
     set batch_extended_unique_keys = true;
     create table a (id varchar primary key, amount int, c1 int, c2 int);
@@ -59,14 +63,14 @@
       │   └─BatchLookupJoin { type: Inner, predicate: a.id = s1.a_id, output: [a.id, a.amount, s1.x], lookup table: s1 }
       │     └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
       │       └─BatchProject { exprs: [a.id, a.amount] }
-      │         └─BatchFilter { predicate: IsNotNull(a.c1) }
+      │         └─BatchFilter { predicate: IsNotNull(a.c1) AND IsNotNull(a.id) }
       │           └─BatchScan { table: a, columns: [a.id, a.amount, a.c1], distribution: UpstreamHashShard(a.id) }
       └─BatchExchange { order: [], dist: Single }
         └─BatchProject { exprs: [InternalInjective(Substr(Md5(ConcatOp(ConcatOp(ConcatOp('ns':Varchar, ArrayToString(ArrayCat(Array(a.id), ARRAY[k2]:List(Varchar)), ',':Varchar)), ',':Varchar), '0':Varchar)), 1:Int32, 20:Int32), 7:Int64, 'ns':Varchar, a.id, ARRAY[k2]:List(Varchar), 0:Int64) as $expr2, a.amount, s1.x] }
           └─BatchLookupJoin { type: Inner, predicate: a.id = s1.a_id, output: [a.id, a.amount, s1.x], lookup table: s1 }
             └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
               └─BatchProject { exprs: [a.id, a.amount] }
-                └─BatchFilter { predicate: IsNotNull(a.c2) }
+                └─BatchFilter { predicate: IsNotNull(a.c2) AND IsNotNull(a.id) }
                   └─BatchScan { table: a, columns: [a.id, a.amount, a.c2], distribution: UpstreamHashShard(a.id) }
   stream_plan: |-
     StreamMaterialize { columns: [bid, amount, x, n, a.id(hidden), $src(hidden)], stream_key: [a.id, $src], pk_columns: [a.id, $src], pk_conflict: NoCheck }
@@ -114,14 +118,14 @@
           │   └─BatchLookupJoin { type: Inner, predicate: a.id = s1.a_id, output: [a.id, a.amount, s1.x], lookup table: s1 }
           │     └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
           │       └─BatchProject { exprs: [a.id, a.amount] }
-          │         └─BatchFilter { predicate: IsNotNull(a.c1) }
+          │         └─BatchFilter { predicate: IsNotNull(a.c1) AND IsNotNull(a.id) }
           │           └─BatchScan { table: a, columns: [a.id, a.amount, a.c1], distribution: UpstreamHashShard(a.id) }
           └─BatchExchange { order: [], dist: Single }
             └─BatchProject { exprs: [InternalInjective(Substr(Md5(ConcatOp(ConcatOp(ConcatOp('ns':Varchar, ArrayToString(ArrayCat(Array(a.id), ARRAY[k2]:List(Varchar)), ',':Varchar)), ',':Varchar), '0':Varchar)), 1:Int32, 20:Int32), 7:Int64, 'ns':Varchar, a.id, ARRAY[k2]:List(Varchar), 0:Int64) as $expr2, a.amount, s1.x] }
               └─BatchLookupJoin { type: Inner, predicate: a.id = s1.a_id, output: [a.id, a.amount, s1.x], lookup table: s1 }
                 └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
                   └─BatchProject { exprs: [a.id, a.amount] }
-                    └─BatchFilter { predicate: IsNotNull(a.c2) }
+                    └─BatchFilter { predicate: IsNotNull(a.c2) AND IsNotNull(a.id) }
                       └─BatchScan { table: a, columns: [a.id, a.amount, a.c2], distribution: UpstreamHashShard(a.id) }
   stream_plan: |-
     StreamMaterialize { columns: [bid, amount, x, n], stream_key: [bid], pk_columns: [bid], pk_conflict: NoCheck }
