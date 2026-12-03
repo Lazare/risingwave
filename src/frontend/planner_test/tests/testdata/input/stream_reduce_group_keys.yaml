@@ -19,11 +19,9 @@
   expected_outputs: []
 
 # The variables are off by default.
-- name: off - a key that the key of a join side determines
+- name: off by default - a key that the key of a join side determines
   before: [setup_off]
   sql: |
-    set streaming_reduce_group_keys = false;
-    set batch_reduce_group_keys = false;
     select o.id, o.placed, sum(i.qty) from o join i on i.o_id = o.id group by o.id, o.placed;
   expected_outputs:
   - batch_plan

@@ -89,18 +89,23 @@ On by default since rc15:
   `streaming_reduce_outer_joins`, `streaming_inline_values_join`,
   `streaming_derive_or_restrictions`, `streaming_or_join_to_union` (a join it rewrites could not be
   planned in streaming otherwise), `streaming_set_operation_to_count`,
-  `streaming_merge_set_operation_filters`, `streaming_reduce_group_keys`,
-  `streaming_prune_null_union_branches`, `streaming_fold_null_contradictions`,
-  `streaming_simplify_in_lists_and_coalesce`, `streaming_push_filters_below_group_topn`;
+  `streaming_merge_set_operation_filters`, `streaming_prune_null_union_branches`,
+  `streaming_fold_null_contradictions`, `streaming_push_filters_below_group_topn`;
 - batch: `batch_simplify_column_facts`, `batch_simplify_on_unique_key`,
   `batch_status_ladder_case`, `batch_rewrite_lag_duplicates`,
   `batch_reduce_keys_after_conversions`, `batch_simplify_null_join_keys`,
   `batch_null_safe_eq_to_eq`, `batch_simplify_exists_subquery`, `batch_reduce_outer_joins`,
   `batch_inline_values_join`, `batch_derive_or_restrictions`,
-  `batch_merge_set_operation_filters`, `batch_reduce_group_keys`,
-  `batch_prune_null_union_branches`, `batch_join_keys_not_null`, `batch_date_range_predicates`,
-  `batch_fold_null_contradictions`, `batch_simplify_in_lists_and_coalesce`,
+  `batch_merge_set_operation_filters`, `batch_prune_null_union_branches`,
+  `batch_join_keys_not_null`, `batch_date_range_predicates`, `batch_fold_null_contradictions`,
   `batch_streaming_unordered_group_topn`, `batch_push_filters_below_group_topn`.
+
+Examined for rc15 and left off although exact in their main case: `*_simplify_in_lists_and_coalesce`
+(an empty intersection in a join condition folds the condition into `FALSE`, which loses its
+equalities: a full join or a temporal join that planned before no longer plans in streaming, and a
+batch full join becomes a nested loop join), and `*_reduce_group_keys` (a `numeric` group column
+read through `internal_last_seen_value` keeps the scale of the stored value, `219709.60`, where the
+group key printed it normalized, `219709.6`: equal values, different text; seen on TPC-H Q18).
 
 A new default only reaches a **new cluster**: the meta node stores every session parameter at
 startup and the stored value wins over the built-in default, so a cluster that already ran an

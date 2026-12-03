@@ -134,6 +134,7 @@ stmt(f"create table {A} (id int primary key, k int, x int)")
 stmt(f"create table {B} (id int primary key, id1 int, id2 int, y int)")
 stmt(f"create table {N} (k int, v int)")
 out.append("# Without the variable, a join on an `OR` of equalities can not be planned.\n")
+stmt(f"set {VAR} = false")
 out.append(f"statement error nested-loop join\ncreate materialized view sojt_refused as "
            f"select a.id, b.id as bid from {A} a join {B} b on a.id = b.id1 or a.id = b.id2;\n")
 out.append("# Rows present before the materialized views are created: they go through the backfill.\n")

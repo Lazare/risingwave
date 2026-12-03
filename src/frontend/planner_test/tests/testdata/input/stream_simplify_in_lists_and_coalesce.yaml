@@ -13,10 +13,9 @@
   expected_outputs: []
 
 # The variable is off by default: nothing changes.
-- name: off - two in lists on the same column
+- name: off by default - two in lists on the same column
   before: [setup_off]
   sql: |
-    set streaming_simplify_in_lists_and_coalesce = false;
     select id from t where c in (1, 2) and c in (1, 3, 4);
   expected_outputs:
   - stream_plan

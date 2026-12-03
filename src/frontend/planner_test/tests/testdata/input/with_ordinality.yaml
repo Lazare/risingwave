@@ -88,4 +88,4 @@
     select * from t, abs(x) WITH ORDINALITY;
   expected_outputs:
     - batch_plan
-    - stream_error
+    - stream_plan

@@ -777,12 +777,12 @@ pub struct SessionConfig {
     /// that the other group key columns determine (a key of a table, a constant), and replace
     /// `min`, `max`, `first_value` and `last_value` of such a column by its value: the state is
     /// keyed by fewer columns and keeps one value per group instead of every value. Not below a
-    /// source, `now()` or a table with a watermark. Defaults to true.
-    #[parameter(default = true, flags = "SESSION_INIT")]
+    /// source, `now()` or a table with a watermark. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
     streaming_reduce_group_keys: bool,
 
-    /// The same as `streaming_reduce_group_keys`, for batch queries. Defaults to true.
-    #[parameter(default = true, flags = "SESSION_INIT")]
+    /// The same as `streaming_reduce_group_keys`, for batch queries. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
     batch_reduce_group_keys: bool,
 
     // Rule `AggUnionNullBranchRule` (`*_prune_null_union_branches`).
@@ -865,13 +865,13 @@ pub struct SessionConfig {
     /// In the plan of a new streaming job, intersect the conjuncts of a filter, scan or join
     /// condition that restrict the same expression to lists of constants (`c IN (1, 2) AND c IN
     /// (1, 3)` becomes `c = 1`, an empty intersection removes the sub-plan), and remove the
-    /// arguments of `COALESCE` that repeat an earlier argument. Defaults to true.
-    #[parameter(default = true, flags = "SESSION_INIT")]
+    /// arguments of `COALESCE` that repeat an earlier argument. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
     streaming_simplify_in_lists_and_coalesce: bool,
 
     /// The same as `streaming_simplify_in_lists_and_coalesce`, for batch queries. Defaults to
-    /// true.
-    #[parameter(default = true, flags = "SESSION_INIT")]
+    /// false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
     batch_simplify_in_lists_and_coalesce: bool,
 
     // Rule `ConstantKeyJoinRule` and `BatchNestedLoopJoin::to_distributed`

@@ -458,7 +458,7 @@
     string_to_array(current_setting('search_path'),',') s
   expected_outputs:
   - batch_plan
-  - stream_error
+  - stream_plan
 - name: without variadic keyword
   sql: |
     create table t(a varchar, b varchar);
