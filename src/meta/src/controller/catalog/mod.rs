@@ -160,6 +160,9 @@ pub struct ReleaseContext {
     /// owned by `IcebergPkIndexSinkManager`. Filtered via `is_iceberg_pk_index_sink` on
     /// the sink properties so user-created pk-index sinks (any name) are included.
     pub(crate) removed_iceberg_pk_index_sink_ids: Vec<SinkId>,
+
+    /// Dropped Postgres sinks that have a log function: they log their drop before they stop.
+    pub(crate) removed_postgres_log_sinks: Vec<PbSink>,
 }
 
 #[derive(Default)]

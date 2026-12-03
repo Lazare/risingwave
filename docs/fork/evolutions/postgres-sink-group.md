@@ -5,7 +5,7 @@
 | Kind | feature (connector) |
 | Branch | `fork/postgres-sink-group` |
 | Status | integrated (`integration/v3.1.2`), present in rc4 to rc8 |
-| Configuration | `CREATE CONNECTION ... (type = 'postgres', pool.max_size = '4')`, sink options `connection`, `sink_order = 'last'` |
+| Configuration | `CREATE CONNECTION ... (type = 'postgres', pool.max_size = '4', log_function = '<schema>.<function>')`, sink options `connection`, `sink_order = 'last'` |
 | Design note | [`docs/dev/src/design/sink-group.md`](../../dev/src/design/sink-group.md) |
 
 ## Summary
@@ -47,11 +47,25 @@ CREATE SINK s_marker FROM marker WITH (
   by rendezvous hashing and remembered by the meta node, because the pool and the frontiers are
   local to a process.
 - The Postgres sink checks its target table on a connection of the pool.
+- Log function (`sink/postgres_log.rs`, since rc15): when the connection sets `log_function`,
+  every sink of the group calls `SELECT <log_function>('info', <content>)` after each committed
+  batch, where the content is a JSON object with the target table and the number of rows written
+  by kind, zero counters left out: `inserts` for an append-only sink, `upserts` and `deletes` for
+  an upsert sink (which cannot tell new rows from updated ones). No call when the batch wrote
+  nothing. The call runs after the commit, outside the transaction of the batch, because a log
+  function may write even when its transaction is rolled back; a failed call is only a warning.
+  The same function logs events: `initialization` when the connection is created (an error
+  refuses the connection), `created` first when a sink is created (an error refuses the sink;
+  for a sink without connection, which may set `log_function` itself, this is the test of the
+  function), `creation_failed` (severity `error`) when a later check of the sink fails, and
+  `dropped` when a sink is dropped, also by a cascade (an error is only a warning).
 
 ## Configuration
 
 - Connection type `postgres` with `host`, `port`, `user`, `password`, `database`, `ssl_mode`,
-  `ssl.root.cert`, `tcp.keepalive.*`, `pool.max_size` (default 4).
+  `ssl.root.cert`, `tcp.keepalive.*`, `pool.max_size` (default 4), `log_function` (optional:
+  `function` or `schema.function`, written as in SQL, arguments `(text, text)`; called at
+  creation with an initialization message, which must succeed).
 - Sink option `connection = <name>`; the frontend adds the reserved option `sink_group`.
 - Sink option `sink_order = 'last'`, which requires a connection and a decoupled sink
   (`sink_decouple`, the default).
@@ -82,12 +96,18 @@ Integrated in `integration/v3.1.2`; present in rc4 to rc8.
   traffic; `--no-last` as a control run).
 - `e2e_test/streaming/sink_group/creating_member.slt`: a `last` sink keeps writing while a new
   member of its group is created with a slow snapshot backfill.
+- Unit tests of the log function (`postgres_log.rs`) and
+  `e2e_test/streaming/sink_group/log_function.slt` (name checks, counters of an upsert and of an
+  append-only sink, severity, no zero counter, no log without `log_function`, the
+  `initialization`, `created`, `creation_failed` and `dropped` events, refusals by the function).
 
 ## Limits and risks
 
 - After a recovery a sink may replay epochs the `last` sink has already written: a strict order
   would need one transaction across all sinks of the group.
 - All sinks of a group run on one compute node: the write throughput of the group is that node's.
+- The log function adds one statement per committed batch and table. A batch written twice after a
+  connection failure during its commit may be logged twice; a failed log call is not retried.
 - Members are compared by epoch: same database. The table of a sink being created is not covered
   by the ordering until the sink has caught up.
 - A slow or late sink that is not being created (slow or failing target, rate limit 0) holds back

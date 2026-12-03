@@ -81,7 +81,7 @@ in any image), **in progress** (no published code).
 |---|---|---|---|---|
 | [Selective barriers](evolutions/selective-barriers.md) | engine | `fork/selective-barriers` | integrated | `[meta.developer] enable_selective_barrier` (false) |
 | [Native Postgres CDC engine](evolutions/pg-cdc-native-engine.md) | feature | `fork/pg-cdc-native-engine` | integrated | source option `cdc.engine` (`debezium`) |
-| [Postgres sink groups](evolutions/postgres-sink-group.md) | feature | `fork/postgres-sink-group` | integrated | `postgres` connection, `sink_order = 'last'`, `pool.max_size` (4) |
+| [Postgres sink groups](evolutions/postgres-sink-group.md) | feature | `fork/postgres-sink-group` | integrated | `postgres` connection, `sink_order = 'last'`, `pool.max_size` (4), `log_function` (none) |
 | [`force_compaction` for `force_append_only` sinks](evolutions/sink-append-only-force-compaction.md) | feature | `fork/sink-append-only-force-compaction` | integrated | sink option `force_compaction` (false) |
 | [UDF purity](evolutions/udf-purity.md) (upstream mechanism, replaces UDF volatility; [upgrade note](upgrades/udf-purity.md)) | feature | `fork/upstream-udf-purity` | candidate (rc12) | `IMMUTABLE`, `WITH (unsafe_skip_materializing_exprs = true)` (false) |
 | [Batch resource governance](evolutions/batch-resource-governance.md) | engine | `fork/batch-resource-governance` | integrated | `[batch]` memory ratios and limits, `overflow_memory_wait_secs` (300), `[storage] batch_read_stale_snapshot_from_meta` (false) |
