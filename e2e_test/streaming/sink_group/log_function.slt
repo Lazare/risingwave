@@ -1,0 +1,231 @@
+# The log function of a sink group: set in the Postgres connection (`log_function`), or in a sink
+# without connection. It is called with a severity and a JSON content:
+# - by CREATE CONNECTION: {"event": "initialization", "connection": "<name>"} (an error refuses
+#   the connection);
+# - by CREATE SINK, first: {"event": "created", "sink": "<name>", "table": "<schema>.<table>"} (an
+#   error refuses the sink); a later failed check logs "creation_failed" with severity `error`;
+# - by each sink after each committed batch: {"table": ..., "upserts": 3, "deletes": 1}, zero
+#   counters left out, no call for a batch that wrote nothing;
+# - by DROP SINK, before the sink stops: {"event": "dropped", ...}.
+#
+# Needs a Postgres server reachable with the PG* environment variables (PGHOST, PGPORT, PGUSER,
+# PGPASSWORD), whose user can create databases.
+
+control substitution on
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_group_log WITH (FORCE)"
+
+system ok
+PGDATABASE=postgres psql -c "CREATE DATABASE sink_group_log"
+
+system ok
+PGDATABASE=sink_group_log psql -c "CREATE TABLE target (id INT PRIMARY KEY, v INT); CREATE TABLE appended (id INT, v INT); CREATE TABLE unlogged_target (id INT PRIMARY KEY, v INT); CREATE TABLE direct_target (id INT PRIMARY KEY, v INT); CREATE SCHEMA audit; CREATE TABLE audit.entries (n SERIAL, severity TEXT, content JSONB); CREATE FUNCTION audit.sink_log(severity TEXT, content TEXT) RETURNS VOID LANGUAGE sql AS 'INSERT INTO audit.entries (severity, content) VALUES (severity, content::jsonb)'; CREATE FUNCTION audit.refusing_log(severity TEXT, content TEXT) RETURNS VOID LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''log refused''; END';"
+
+statement ok
+drop sink if exists sgl_upsert;
+
+statement ok
+drop sink if exists sgl_append;
+
+statement ok
+drop sink if exists sgl_unlogged;
+
+statement ok
+drop sink if exists sgl_direct;
+
+statement ok
+drop sink if exists sgl_missing_table;
+
+statement ok
+drop sink if exists sgl_direct_refused;
+
+statement ok
+drop table if exists sgl_t;
+
+statement ok
+drop table if exists sgl_a;
+
+statement ok
+drop connection if exists sgl_conn;
+
+statement ok
+drop connection if exists sgl_conn_unlogged;
+
+statement ok
+drop connection if exists sgl_conn_refused;
+
+# The name is checked when the connection is created, then the function is called with an
+# initialization message: a syntax error, a missing function or an error raised by the function
+# refuses the connection.
+statement error invalid character
+CREATE CONNECTION sgl_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'audit.sink_log(1)'
+);
+
+statement error does not exist
+CREATE CONNECTION sgl_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'audit.no_such_function'
+);
+
+statement error log refused
+CREATE CONNECTION sgl_conn_refused WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'audit.refusing_log'
+);
+
+# Unquoted names are folded to lower case, like in Postgres.
+statement ok
+CREATE CONNECTION sgl_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    log_function = 'Audit.Sink_Log'
+);
+
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT count(*) FROM audit.entries WHERE severity = 'info' AND content = '{\"event\": \"initialization\", \"connection\": \"sgl_conn\"}'::jsonb")" = "1"
+
+statement ok
+CREATE CONNECTION sgl_conn_unlogged WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log'
+);
+
+statement ok
+CREATE TABLE sgl_t (id INT PRIMARY KEY, v INT);
+
+statement ok
+CREATE TABLE sgl_a (id INT, v INT) APPEND ONLY;
+
+statement ok
+CREATE SINK sgl_upsert FROM sgl_t WITH (
+    connector = 'postgres', connection = sgl_conn, table = 'target',
+    type = 'upsert', primary_key = 'id'
+);
+
+statement ok
+CREATE SINK sgl_append FROM sgl_a WITH (
+    connector = 'postgres', connection = sgl_conn, table = 'appended', type = 'append-only'
+);
+
+statement ok
+CREATE SINK sgl_unlogged FROM sgl_t WITH (
+    connector = 'postgres', connection = sgl_conn_unlogged, table = 'unlogged_target',
+    type = 'upsert', primary_key = 'id'
+);
+
+# A sink without connection: its creation message is the test of its log function.
+statement error log refused
+CREATE SINK sgl_direct_refused FROM sgl_t WITH (
+    connector = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    table = 'direct_target', type = 'upsert', primary_key = 'id',
+    log_function = 'audit.refusing_log'
+);
+
+statement ok
+CREATE SINK sgl_direct FROM sgl_t WITH (
+    connector = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_group_log',
+    table = 'direct_target', type = 'upsert', primary_key = 'id',
+    log_function = 'audit.sink_log'
+);
+
+# A sink whose target table does not exist: its creation is logged, then its failure.
+statement error
+CREATE SINK sgl_missing_table FROM sgl_t WITH (
+    connector = 'postgres', connection = sgl_conn, table = 'no_such_table',
+    type = 'upsert', primary_key = 'id'
+);
+
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT string_agg(content->>'event' || ':' || (content->>'sink') || ':' || (content->>'table') || ':' || severity, ',' ORDER BY n) FROM audit.entries WHERE content->>'event' IN ('created', 'creation_failed')")" = "created:sgl_upsert:public.target:info,created:sgl_append:public.appended:info,created:sgl_direct:public.direct_target:info,created:sgl_missing_table:public.no_such_table:info,creation_failed:sgl_missing_table:public.no_such_table:error"
+
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT count(*) FROM audit.entries WHERE content->>'event' = 'creation_failed' AND coalesce(content->>'error', '') <> ''")" = "1"
+
+statement ok
+INSERT INTO sgl_t VALUES (1, 1), (2, 2), (3, 3);
+
+statement ok
+INSERT INTO sgl_a VALUES (1, 1), (2, 2);
+
+statement ok
+FLUSH;
+
+# Wait until the sinks have written the inserts before the update and the delete: a sink that
+# lags behind compacts the changes of several epochs (an insert and a delete of the same row then
+# cancel out), and the counters below would depend on timing.
+system ok retry 30 backoff 1s
+PGDATABASE=sink_group_log psql -tAc "SELECT (SELECT count(*) FROM target) || '/' || (SELECT count(*) FROM direct_target) || '/' || (SELECT count(*) FROM appended)"
+----
+3/3/2
+
+
+statement ok
+UPDATE sgl_t SET v = 20 WHERE id = 2;
+
+statement ok
+DELETE FROM sgl_t WHERE id = 3;
+
+statement ok
+FLUSH;
+
+# The data is written.
+system ok retry 30 backoff 1s
+PGDATABASE=sink_group_log psql -tAc "SELECT (SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM target) || '/' || (SELECT string_agg(id || ':' || v, ',' ORDER BY id) FROM direct_target) || '/' || (SELECT count(*) FROM unlogged_target)"
+----
+1:1,2:20/1:1,2:20/2
+
+
+# The upsert sink cannot tell new rows from updated ones: 3 inserts + 1 update = 4 upserts, and
+# 1 delete (the old version of the updated row is not counted as a delete).
+system ok retry 30 backoff 1s
+PGDATABASE=sink_group_log psql -tAc "SELECT t, coalesce(sum((content->>'inserts')::int), 0), coalesce(sum((content->>'upserts')::int), 0), coalesce(sum((content->>'deletes')::int), 0) FROM (VALUES ('public.target'), ('public.direct_target'), ('public.appended')) v(t) LEFT JOIN audit.entries ON NOT content ? 'event' AND content->>'table' = t GROUP BY t ORDER BY t"
+----
+public.appended|2|0|0
+public.direct_target|0|4|1
+public.target|0|4|1
+
+
+# Batch logs: severity `info`, no counter of another kind, no counter at zero, no other table
+# (the sink of the connection without log function logs nothing).
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT count(*) FROM audit.entries WHERE NOT content ? 'event' AND (severity <> 'info' OR content->>'table' NOT IN ('public.target', 'public.appended', 'public.direct_target') OR (content->>'table' <> 'public.appended' AND (content ? 'inserts' OR content ? 'updates')) OR (content->>'table' = 'public.appended' AND (content ? 'upserts' OR content ? 'deletes')) OR EXISTS (SELECT 1 FROM jsonb_each(content) e WHERE e.key <> 'table' AND e.value::text::int = 0))")" = "0"
+
+# A dropped sink logs its drop; a sink of the connection without log function does not.
+statement ok
+drop sink sgl_upsert;
+
+statement ok
+drop sink sgl_unlogged;
+
+statement ok
+drop sink sgl_direct;
+
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT string_agg(content->>'sink' || ':' || (content->>'table'), ',' ORDER BY n) FROM audit.entries WHERE content->>'event' = 'dropped'")" = "sgl_upsert:public.target,sgl_direct:public.direct_target"
+
+# A sink dropped by a cascade logs its drop too.
+statement ok
+drop table sgl_a cascade;
+
+system ok
+test "$(PGDATABASE=sink_group_log psql -tAc "SELECT count(*) FROM audit.entries WHERE content->>'event' = 'dropped' AND content->>'sink' = 'sgl_append'")" = "1"
+
+statement ok
+drop table sgl_t;
+
+statement ok
+drop connection sgl_conn;
+
+statement ok
+drop connection sgl_conn_unlogged;
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_group_log WITH (FORCE)"

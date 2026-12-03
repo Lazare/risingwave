@@ -41,6 +41,7 @@ pub mod mongodb;
 pub mod mqtt;
 pub mod nats;
 pub mod postgres;
+pub mod postgres_log;
 pub mod postgres_pool;
 pub mod pulsar;
 pub mod redis;
