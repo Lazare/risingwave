@@ -23,9 +23,11 @@
     └─BatchHashAgg { group_key: [o.id, o.placed], aggs: [sum(i.qty)] }
       └─BatchHashJoin { type: Inner, predicate: o.id = i.o_id, output: [o.id, o.placed, i.qty] }
         ├─BatchExchange { order: [], dist: HashShard(o.id) }
-        │ └─BatchScan { table: o, columns: [o.id, o.placed], distribution: UpstreamHashShard(o.id) }
+        │ └─BatchFilter { predicate: IsNotNull(o.id) }
+        │   └─BatchScan { table: o, columns: [o.id, o.placed], distribution: UpstreamHashShard(o.id) }
         └─BatchExchange { order: [], dist: HashShard(i.o_id) }
-          └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(i.o_id) }
+            └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, placed, sum], stream_key: [id, placed], pk_columns: [id, placed], pk_conflict: NoCheck }
     └─StreamProject { exprs: [o.id, o.placed, Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
@@ -45,9 +47,11 @@
     └─BatchHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(o.placed), sum(i.qty)] }
       └─BatchHashJoin { type: Inner, predicate: o.id = i.o_id, output: [o.id, o.placed, i.qty] }
         ├─BatchExchange { order: [], dist: HashShard(o.id) }
-        │ └─BatchScan { table: o, columns: [o.id, o.placed], distribution: UpstreamHashShard(o.id) }
+        │ └─BatchFilter { predicate: IsNotNull(o.id) }
+        │   └─BatchScan { table: o, columns: [o.id, o.placed], distribution: UpstreamHashShard(o.id) }
         └─BatchExchange { order: [], dist: HashShard(i.o_id) }
-          └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(i.o_id) }
+            └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, placed, sum], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [o.id, internal_last_seen_value(o.placed), Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
@@ -67,9 +71,11 @@
     └─BatchHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(i.o_id), sum(i.qty)] }
       └─BatchHashJoin { type: Inner, predicate: o.id = i.o_id, output: all }
         ├─BatchExchange { order: [], dist: HashShard(o.id) }
-        │ └─BatchScan { table: o, columns: [o.id], distribution: UpstreamHashShard(o.id) }
+        │ └─BatchFilter { predicate: IsNotNull(o.id) }
+        │   └─BatchScan { table: o, columns: [o.id], distribution: UpstreamHashShard(o.id) }
         └─BatchExchange { order: [], dist: HashShard(i.o_id) }
-          └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(i.o_id) }
+            └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, o_id, sum], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [o.id, internal_last_seen_value(i.o_id), Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
@@ -157,9 +163,11 @@
     └─BatchHashAgg { group_key: [o.id], aggs: [internal_last_seen_value(o.placed), sum(i.qty)] }
       └─BatchHashJoin { type: Inner, predicate: o.id = i.o_id, output: [o.id, o.placed, i.qty] }
         ├─BatchExchange { order: [], dist: HashShard(o.id) }
-        │ └─BatchScan { table: o, columns: [o.id, o.placed], distribution: UpstreamHashShard(o.id) }
+        │ └─BatchFilter { predicate: IsNotNull(o.id) }
+        │   └─BatchScan { table: o, columns: [o.id, o.placed], distribution: UpstreamHashShard(o.id) }
         └─BatchExchange { order: [], dist: HashShard(i.o_id) }
-          └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(i.o_id) }
+            └─BatchScan { table: i, columns: [i.o_id, i.qty], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, p, sum], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [o.id, internal_last_seen_value(o.placed), Case((count(i.qty) = 0:Int64), null:Int64, sum(i.qty)) as $expr1] }
@@ -193,17 +201,16 @@
     select a, mb, count(*) from (select a, max(b) as mb from t group by a) x group by a, mb;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashAgg { group_key: [t.a], aggs: [internal_last_seen_value(max(t.b)), count] }
+    └─BatchProject { exprs: [t.a, max(t.b), 1:Int64] }
       └─BatchHashAgg { group_key: [t.a], aggs: [max(t.b)] }
         └─BatchExchange { order: [], dist: HashShard(t.a) }
           └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [a, mb, count], stream_key: [a], pk_columns: [a], pk_conflict: NoCheck }
-    └─StreamHashAgg { group_key: [t.a], aggs: [internal_last_seen_value(max(t.b)), count] }
-      └─StreamProject { exprs: [t.a, max(t.b)] }
-        └─StreamHashAgg { group_key: [t.a], aggs: [max(t.b), count] }
-          └─StreamExchange { dist: HashShard(t.a) }
-            └─StreamTableScan { table: t, columns: [t.a, t.b, t.k], stream_scan_type: SnapshotBackfill, stream_key: [t.k], pk: [k], dist: UpstreamHashShard(t.k) }
+    └─StreamProject { exprs: [t.a, max(t.b), 1:Int64] }
+      └─StreamHashAgg { group_key: [t.a], aggs: [max(t.b), count] }
+        └─StreamExchange { dist: HashShard(t.a) }
+          └─StreamTableScan { table: t, columns: [t.a, t.b, t.k], stream_scan_type: SnapshotBackfill, stream_key: [t.k], pk: [k], dist: UpstreamHashShard(t.k) }
 - name: batch only - a table with a watermark
   before:
   - setup
@@ -228,11 +235,10 @@
     select i.iid, o.placed, count(*) from i left join o on i.o_id = o.id group by i.iid, o.placed;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashAgg { group_key: [i.iid, o.placed], aggs: [count] }
-      └─BatchExchange { order: [], dist: HashShard(i.iid, o.placed) }
-        └─BatchLookupJoin { type: LeftOuter, predicate: i.o_id = o.id, output: [i.iid, o.placed], lookup table: o }
-          └─BatchExchange { order: [], dist: UpstreamHashShard(i.o_id) }
-            └─BatchScan { table: i, columns: [i.iid, i.o_id], distribution: UpstreamHashShard(i.iid) }
+    └─BatchProject { exprs: [i.iid, o.placed, 1:Int64] }
+      └─BatchLookupJoin { type: LeftOuter, predicate: i.o_id = o.id, output: [i.iid, o.placed], lookup table: o }
+        └─BatchExchange { order: [], dist: UpstreamHashShard(i.o_id) }
+          └─BatchScan { table: i, columns: [i.iid, i.o_id], distribution: UpstreamHashShard(i.iid) }
   stream_plan: |-
     StreamMaterialize { columns: [iid, placed, count], stream_key: [iid, placed], pk_columns: [iid, placed], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [i.iid, o.placed], aggs: [count] }
@@ -326,9 +332,11 @@
     └─BatchHashAgg { group_key: [p.x, p.k], aggs: [sum(q.w)] }
       └─BatchHashJoin { type: Inner, predicate: p.x = q.x AND p.k = q.k, output: [p.x, p.k, q.w] }
         ├─BatchExchange { order: [], dist: HashShard(p.x, p.k) }
-        │ └─BatchScan { table: p, columns: [p.x, p.k], distribution: UpstreamHashShard(p.k) }
+        │ └─BatchFilter { predicate: IsNotNull(p.x) AND IsNotNull(p.k) }
+        │   └─BatchScan { table: p, columns: [p.x, p.k], distribution: UpstreamHashShard(p.k) }
         └─BatchExchange { order: [], dist: HashShard(q.x, q.k) }
-          └─BatchScan { table: q, columns: [q.x, q.k, q.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(q.x) AND IsNotNull(q.k) }
+            └─BatchScan { table: q, columns: [q.x, q.k, q.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [x, k, sum], stream_key: [x, k], pk_columns: [x, k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [p.x, p.k, Case((count(q.w) = 0:Int64), null:Int64, sum(q.w)) as $expr1] }
@@ -348,9 +356,11 @@
     └─BatchHashAgg { group_key: [p.x, p.k], aggs: [internal_last_seen_value(p.v), sum(q.w)] }
       └─BatchHashJoin { type: Inner, predicate: p.x = q.x AND p.k = q.k, output: [p.x, p.k, p.v, q.w] }
         ├─BatchExchange { order: [], dist: HashShard(p.x, p.k) }
-        │ └─BatchScan { table: p, columns: [p.x, p.k, p.v], distribution: UpstreamHashShard(p.k) }
+        │ └─BatchFilter { predicate: IsNotNull(p.x) AND IsNotNull(p.k) }
+        │   └─BatchScan { table: p, columns: [p.x, p.k, p.v], distribution: UpstreamHashShard(p.k) }
         └─BatchExchange { order: [], dist: HashShard(q.x, q.k) }
-          └─BatchScan { table: q, columns: [q.x, q.k, q.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(q.x) AND IsNotNull(q.k) }
+            └─BatchScan { table: q, columns: [q.x, q.k, q.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [x, k, v, sum], stream_key: [x, k], pk_columns: [x, k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [p.x, p.k, internal_last_seen_value(p.v), Case((count(q.w) = 0:Int64), null:Int64, sum(q.w)) as $expr1] }
@@ -367,22 +377,17 @@
     select *, (select sum(i) from (select unnest(xs) i, 1 c) Q where k = c) as sum_x from s;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: s.xs IS NOT DISTINCT FROM internal_last_seen_value(s.xs) AND s.k IS NOT DISTINCT FROM s.k, output: [s.xs, s.ys, s.k, sum(Unnest($0))] }
+    └─BatchHashJoin { type: LeftOuter, predicate: s.xs IS NOT DISTINCT FROM s.xs AND s.k IS NOT DISTINCT FROM s.k, output: [s.xs, s.ys, s.k, sum(Unnest($0))] }
       ├─BatchExchange { order: [], dist: HashShard(s.xs, s.k) }
       │ └─BatchScan { table: s, columns: [s.xs, s.ys, s.k], distribution: UpstreamHashShard(s.k) }
-      └─BatchHashAgg { group_key: [internal_last_seen_value(s.xs), s.k], aggs: [sum(Unnest($0))] }
-        └─BatchHashJoin { type: LeftOuter, predicate: internal_last_seen_value(s.xs) IS NOT DISTINCT FROM internal_last_seen_value(s.xs) AND s.k IS NOT DISTINCT FROM s.k, output: [internal_last_seen_value(s.xs), s.k, Unnest($0)] }
-          ├─BatchExchange { order: [], dist: HashShard(internal_last_seen_value(s.xs), s.k) }
-          │ └─BatchSortAgg { group_key: [s.k], aggs: [internal_last_seen_value(s.xs)] }
-          │   └─BatchScan { table: s, columns: [s.xs, s.k], distribution: UpstreamHashShard(s.k) }
-          └─BatchExchange { order: [], dist: HashShard(internal_last_seen_value(s.xs), s.k) }
-            └─BatchProject { exprs: [internal_last_seen_value(s.xs), s.k, Unnest($0)] }
+      └─BatchHashAgg { group_key: [s.xs, s.k], aggs: [sum(Unnest($0))] }
+        └─BatchHashJoin { type: LeftOuter, predicate: s.xs IS NOT DISTINCT FROM s.xs AND s.k IS NOT DISTINCT FROM s.k, output: [s.xs, s.k, Unnest($0)] }
+          ├─BatchExchange { order: [], dist: HashShard(s.xs, s.k) }
+          │ └─BatchScan { table: s, columns: [s.xs, s.k], distribution: UpstreamHashShard(s.k) }
+          └─BatchExchange { order: [], dist: HashShard(s.xs, s.k) }
+            └─BatchProject { exprs: [s.xs, s.k, Unnest($0)] }
               └─BatchProjectSet { select_list: [$0, $1, Unnest($0)] }
-                └─BatchNestedLoopJoin { type: Inner, predicate: true, output: [internal_last_seen_value(s.xs), s.k] }
-                  ├─BatchExchange { order: [], dist: Single }
-                  │ └─BatchSortAgg { group_key: [s.k], aggs: [internal_last_seen_value(s.xs)] }
-                  │   └─BatchScan { table: s, columns: [s.xs, s.k], scan_ranges: [s.k = Int32(1)], distribution: UpstreamHashShard(s.k) }
-                  └─BatchValues { rows: [[]] }
+                └─BatchScan { table: s, columns: [s.xs, s.k], scan_ranges: [s.k = Int32(1)], distribution: UpstreamHashShard(s.k) }
 - name: a key determined by the distribution key of the table scanned is removed
   before:
   - setup_dist
@@ -390,11 +395,11 @@
     select k, x, count(*) from p group by k, x;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchSortAgg { group_key: [p.k], aggs: [internal_last_seen_value(p.x), count] }
+    └─BatchProject { exprs: [p.k, p.x, 1:Int64] }
       └─BatchScan { table: p, columns: [p.x, p.k], distribution: UpstreamHashShard(p.k) }
   stream_plan: |-
     StreamMaterialize { columns: [k, x, count], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamHashAgg { group_key: [p.k], aggs: [internal_last_seen_value(p.x), count] }
+    └─StreamProject { exprs: [p.k, p.x, 1:Int64] }
       └─StreamTableScan { table: p, columns: [p.x, p.k], stream_scan_type: SnapshotBackfill, stream_key: [p.k], pk: [k], dist: UpstreamHashShard(p.k) }
 - id: setup_sort
   sql: |
@@ -434,7 +439,8 @@
             │               └─BatchExchange { order: [], dist: UpstreamHashShard(f.w_id) }
             │                 └─BatchLookupJoin { type: Inner, predicate: f.i_id = item.i_id, output: [f.d_id, f.w_id, f.qty, item.i_id], lookup table: item }
             │                   └─BatchExchange { order: [], dist: UpstreamHashShard(f.i_id) }
-            │                     └─BatchScan { table: f, columns: [f.d_id, f.i_id, f.w_id, f.qty], distribution: SomeShard }
+            │                     └─BatchFilter { predicate: IsNotNull(f.d_id) AND IsNotNull(f.w_id) AND IsNotNull(f.i_id) }
+            │                       └─BatchScan { table: f, columns: [f.d_id, f.i_id, f.w_id, f.qty], distribution: SomeShard }
             └─BatchProject { exprs: [wh.w_id, item.i_id, internal_last_seen_value(dd.moy), Case((count(f.qty) <= 1:Int32), null:Decimal, Sqrt((Greatest((sum($expr4)::Decimal - ((sum(f.qty)::Decimal * sum(f.qty)::Decimal) / count(f.qty)::Decimal)), 0:Decimal) / (count(f.qty) - 1:Int32)::Decimal))) as $expr5, Case((count(f.qty) = 0:Int32), null:Decimal, (sum(f.qty)::Decimal / count(f.qty)::Decimal)) as $expr6] }
               └─BatchFilter { predicate: (Case((Case((count(f.qty) = 0:Int32), null:Decimal, (sum(f.qty)::Decimal / count(f.qty)::Decimal)) = 0:Decimal), 0:Decimal, (Case((count(f.qty) <= 1:Int32), null:Decimal, Sqrt((Greatest((sum($expr4)::Decimal - ((sum(f.qty)::Decimal * sum(f.qty)::Decimal) / count(f.qty)::Decimal)), 0:Decimal) / (count(f.qty) - 1:Int32)::Decimal))) / Case((count(f.qty) = 0:Int32), null:Decimal, (sum(f.qty)::Decimal / count(f.qty)::Decimal)))) > 1:Decimal) }
                 └─BatchHashAgg { group_key: [wh.w_id, item.i_id], aggs: [internal_last_seen_value(dd.moy), sum($expr4), sum(f.qty), count(f.qty)] }
@@ -446,4 +452,5 @@
                             └─BatchExchange { order: [], dist: UpstreamHashShard(f.w_id) }
                               └─BatchLookupJoin { type: Inner, predicate: f.i_id = item.i_id, output: [f.d_id, f.w_id, f.qty, item.i_id], lookup table: item }
                                 └─BatchExchange { order: [], dist: UpstreamHashShard(f.i_id) }
-                                  └─BatchScan { table: f, columns: [f.d_id, f.i_id, f.w_id, f.qty], distribution: SomeShard }
+                                  └─BatchFilter { predicate: IsNotNull(f.d_id) AND IsNotNull(f.w_id) AND IsNotNull(f.i_id) }
+                                    └─BatchScan { table: f, columns: [f.d_id, f.i_id, f.w_id, f.qty], distribution: SomeShard }

@@ -38,14 +38,16 @@
       │ │   └─BatchExchange { order: [], dist: UpstreamHashShard(t.aid) }
       │ │     └─BatchScan { table: t, columns: [t.id, t.s, t.aid], distribution: UpstreamHashShard(t.id) }
       │ └─BatchExchange { order: [], dist: HashShard(c.tid) }
-      │   └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.tid) }
+      │     └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.id], aggs: [string_agg(items.name, ',':Varchar order_by(items.name ASC)), count(items.id)] }
         └─BatchExchange { order: [], dist: HashShard(t.id) }
           └─BatchProject { exprs: [t.id, items.name, ',':Varchar, items.id] }
             └─BatchLookupJoin { type: LeftOuter, predicate: JsonbArrayElementsText($1) = items.id, output: [t.id, items.id, items.name], lookup table: items }
               └─BatchExchange { order: [], dist: UpstreamHashShard(JsonbArrayElementsText($1)) }
                 └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-                  └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
+                  └─BatchFilter { predicate: IsNotNull(t.id) }
+                    └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, v, w, names, cnt, t.aid(hidden), c._row_id(hidden), t.id(hidden)], stream_key: [id, t.aid, c._row_id], pk_columns: [id, t.aid, c._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, t.aid, c._row_id) }
@@ -87,16 +89,19 @@
       │ │ │     └─BatchScan { table: t, columns: [t.id, t.s, t.aid], distribution: UpstreamHashShard(t.id) }
       │ │ └─BatchHashAgg { group_key: [b.tid], aggs: [sum(b.v)] }
       │ │   └─BatchExchange { order: [], dist: HashShard(b.tid) }
-      │ │     └─BatchScan { table: b, columns: [b.tid, b.v], distribution: SomeShard }
+      │ │     └─BatchFilter { predicate: IsNotNull(b.tid) }
+      │ │       └─BatchScan { table: b, columns: [b.tid, b.v], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: HashShard(c.tid) }
-      │   └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.tid) }
+      │     └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.id], aggs: [string_agg(items.name, ',':Varchar order_by(items.name ASC)), count(items.id)] }
         └─BatchExchange { order: [], dist: HashShard(t.id) }
           └─BatchProject { exprs: [t.id, items.name, ',':Varchar, items.id] }
             └─BatchLookupJoin { type: LeftOuter, predicate: JsonbArrayElementsText($1) = items.id, output: [t.id, items.id, items.name], lookup table: items }
               └─BatchExchange { order: [], dist: UpstreamHashShard(JsonbArrayElementsText($1)) }
                 └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-                  └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
+                  └─BatchFilter { predicate: IsNotNull(t.id) }
+                    └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, v, sv, w, names, cnt, t.aid(hidden), c._row_id(hidden), t.id(hidden)], stream_key: [id, t.aid, c._row_id], pk_columns: [id, t.aid, c._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, t.aid, c._row_id) }
@@ -146,7 +151,8 @@
         │           └─BatchProject { exprs: [t.id, t.s, true:Boolean, t.arr] }
         │             └─BatchScan { table: t, columns: [t.id, t.s, t.arr], distribution: UpstreamHashShard(t.id) }
         └─BatchExchange { order: [], dist: HashShard(c.tid) }
-          └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(c.tid) }
+            └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, w, cnt, c._row_id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [t.id, internal_last_seen_value(t.s), c.w, Case(IsNotNull(Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), t.id)), Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), count(items.id) filter($expr1)), 0:Int64) as $expr2, c._row_id] }
@@ -181,7 +187,8 @@
       │ │     └─BatchSort { order: [traw.id ASC, traw.ts DESC] }
       │ │       └─BatchScan { table: traw, columns: [traw.id, traw.ts, traw.s], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: HashShard(c.tid) }
-      │   └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.tid) }
+      │     └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
       └─BatchHashAgg { group_key: [traw.id], aggs: [string_agg(items.name, ',':Varchar order_by(items.name ASC)), count] }
         └─BatchExchange { order: [], dist: HashShard(traw.id) }
           └─BatchProject { exprs: [traw.id, items.name, ',':Varchar] }
@@ -193,7 +200,8 @@
                       └─BatchOverWindow { window_functions: [row_number() OVER(PARTITION BY traw.id ORDER BY traw.ts DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
                         └─BatchExchange { order: [traw.id ASC, traw.ts DESC], dist: HashShard(traw.id) }
                           └─BatchSort { order: [traw.id ASC, traw.ts DESC] }
-                            └─BatchScan { table: traw, columns: [traw.id, traw.ts, traw.arr], distribution: SomeShard }
+                            └─BatchFilter { predicate: IsNotNull(traw.id) }
+                              └─BatchScan { table: traw, columns: [traw.id, traw.ts, traw.arr], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, w, names, cnt, c._row_id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [traw.id, internal_last_seen_value(traw.s), c.w, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(traw.id)), string_agg(items.name, ',':Varchar order_by(items.name ASC)) filter($expr1)) as $expr2, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(traw.id)), count filter($expr1)) as $expr3, c._row_id] }
@@ -263,7 +271,8 @@
         │               └─BatchProject { exprs: [t.id, t.s, true:Boolean, t.id, t.arr] }
         │                 └─BatchScan { table: t, columns: [t.id, t.s, t.arr], distribution: UpstreamHashShard(t.id) }
         └─BatchExchange { order: [], dist: HashShard(c.tid) }
-          └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(c.tid) }
+            └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, w, total, vs, c._row_id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [t.id, internal_last_seen_value(internal_last_seen_value(t.s)), c.w, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), Case((count(max(items.x)) filter($expr1) > 0:Int64), $expr2)) as $expr3, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), string_agg(JsonbArrayElementsText($4), ',':Varchar order_by(JsonbArrayElementsText($4) ASC)) filter($expr1)) as $expr4, c._row_id] }
@@ -305,7 +314,8 @@
         │               └─BatchProject { exprs: [t.id, t.s, true:Boolean, t.arr] }
         │                 └─BatchScan { table: t, columns: [t.id, t.s, t.arr], distribution: UpstreamHashShard(t.id) }
         └─BatchExchange { order: [], dist: HashShard(c.tid) }
-          └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(c.tid) }
+            └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, w, names, c._row_id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [t.id, internal_last_seen_value(t.s), c.w, Case(((count filter($expr1) > 0:Int64) AND IsNotNull(t.id)), count(distinct items.name) filter($expr1)) as $expr2, c._row_id] }
@@ -428,14 +438,16 @@
       │ ├─BatchExchange { order: [], dist: HashShard(t.id) }
       │ │ └─BatchScan { table: t, columns: [t.id, t.s, t.arr], distribution: UpstreamHashShard(t.id) }
       │ └─BatchExchange { order: [], dist: HashShard(c.tid) }
-      │   └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.tid) }
+      │     └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.id], aggs: [string_agg(items.name, ',':Varchar order_by(items.name ASC))] }
         └─BatchExchange { order: [], dist: HashShard(t.id) }
           └─BatchProject { exprs: [t.id, items.name, ',':Varchar] }
             └─BatchLookupJoin { type: LeftOuter, predicate: JsonbArrayElementsText($1) = items.id, output: [t.id, items.name], lookup table: items }
               └─BatchExchange { order: [], dist: UpstreamHashShard(JsonbArrayElementsText($1)) }
                 └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-                  └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
+                  └─BatchFilter { predicate: IsNotNull(t.id) }
+                    └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, arr, w, names, c._row_id(hidden), t.id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, c._row_id) }
@@ -470,14 +482,16 @@
       │ ├─BatchExchange { order: [], dist: HashShard(t.id) }
       │ │ └─BatchScan { table: t, columns: [t.id, t.s, t.arr], distribution: UpstreamHashShard(t.id) }
       │ └─BatchExchange { order: [], dist: HashShard(c.tid) }
-      │   └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.tid) }
+      │     └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.id], aggs: [string_agg(items.name, ',':Varchar order_by(items.name ASC))] }
         └─BatchExchange { order: [], dist: HashShard(t.id) }
           └─BatchProject { exprs: [t.id, items.name, ',':Varchar] }
             └─BatchLookupJoin { type: LeftOuter, predicate: JsonbArrayElementsText($1) = items.id, output: [t.id, items.name], lookup table: items }
               └─BatchExchange { order: [], dist: UpstreamHashShard(JsonbArrayElementsText($1)) }
                 └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-                  └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
+                  └─BatchFilter { predicate: IsNotNull(t.id) }
+                    └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, arr, w, names, c._row_id(hidden), t.id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, c._row_id) }
@@ -511,14 +525,16 @@
       │ ├─BatchExchange { order: [], dist: HashShard(t.id) }
       │ │ └─BatchScan { table: t, columns: [t.id, t.s, t.arr], distribution: UpstreamHashShard(t.id) }
       │ └─BatchExchange { order: [], dist: HashShard(c.tid) }
-      │   └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.tid) }
+      │     └─BatchScan { table: c, columns: [c.tid, c.w], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.id], aggs: [string_agg(items.name, ',':Varchar order_by(items.name ASC))] }
         └─BatchExchange { order: [], dist: HashShard(t.id) }
           └─BatchProject { exprs: [t.id, items.name, ',':Varchar] }
             └─BatchLookupJoin { type: LeftOuter, predicate: JsonbArrayElementsText($1) = items.id, output: [t.id, items.name], lookup table: items }
               └─BatchExchange { order: [], dist: UpstreamHashShard(JsonbArrayElementsText($1)) }
                 └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-                  └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
+                  └─BatchFilter { predicate: IsNotNull(t.id) }
+                    └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
   stream_plan: |-
     StreamMaterialize { columns: [id, s, arr, w, names, c._row_id(hidden), t.id(hidden)], stream_key: [id, c._row_id], pk_columns: [id, c._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, c._row_id) }
@@ -593,7 +609,7 @@
       └─BatchExchange { order: [], dist: HashShard(t.id) }
         └─BatchSortAgg { group_key: [t.id], aggs: [count] }
           └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-            └─BatchFilter { predicate: (Random < 2:Float64) }
+            └─BatchFilter { predicate: (Random < 2:Float64) AND IsNotNull(t.id) }
               └─BatchScan { table: t, columns: [t.id, t.arr], distribution: UpstreamHashShard(t.id) }
 - name: kept - shared relation joined on a column that is not a unique key of it
   before:

@@ -64,8 +64,8 @@
     select * from t join s on t.k = s.k where f_volatile(t.k) > 0;
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: (t.k = s.k), output: all }
-    ├─LogicalScan { table: t, columns: [t.k, t.v], predicate: (f_volatile(t.k) > 0:Int32) }
-    └─LogicalScan { table: s, columns: [s.k, s.v] }
+    ├─LogicalScan { table: t, columns: [t.k, t.v], predicate: IsNotNull(t.k) AND (f_volatile(t.k) > 0:Int32) }
+    └─LogicalScan { table: s, columns: [s.k, s.v], predicate: IsNotNull(s.k) }
 - name: an immutable UDF filter is derived across join equi-keys
   before:
   - create_udfs_and_tables
@@ -73,8 +73,8 @@
     select * from t join s on t.k = s.k where f_immutable(t.k) > 0;
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: (t.k = s.k), output: all }
-    ├─LogicalScan { table: t, columns: [t.k, t.v], predicate: (f_immutable(t.k) > 0:Int32) }
-    └─LogicalScan { table: s, columns: [s.k, s.v], predicate: (f_immutable(s.k) > 0:Int32) }
+    ├─LogicalScan { table: t, columns: [t.k, t.v], predicate: IsNotNull(t.k) AND (f_immutable(t.k) > 0:Int32) }
+    └─LogicalScan { table: s, columns: [s.k, s.v], predicate: IsNotNull(s.k) AND (f_immutable(s.k) > 0:Int32) }
 - name: an immutable UDF without the option is still materialized on a retract stream
   before:
   - create_udfs_and_tables

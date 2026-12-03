@@ -34,9 +34,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t1.a = t2.a, output: all }
       ├─BatchExchange { order: [], dist: HashShard(t1.a) }
-      │ └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t1.a) }
+      │   └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.a) }
-        └─BatchScan { table: t2, columns: [t2.a], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t2.a) }
+          └─BatchScan { table: t2, columns: [t2.a], distribution: SomeShard }
   stream_error: 'Invalid input syntax: column "a" specified more than once'
 - name: column name specified more than once
   sql: |

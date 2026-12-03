@@ -8,16 +8,18 @@
     set batch_simplify_exists_subquery = true;
     create table t (id int primary key, k int, x int not null, y int);
     create table u (id int primary key, k int, ts int, v int);
-- name: off by default - exists with order by and limit 1
+- name: off - exists with order by and limit 1
   before:
   - setup_off
   sql: |
+    set batch_simplify_exists_subquery = false;
     select t.id from t where exists (select 1 from u where u.k = t.k order by u.ts desc limit 1);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchProject { exprs: [u.k] }
         └─BatchGroupTopN { order: [u.ts DESC], limit: 1, offset: 0, group_key: [u.k] }
           └─BatchExchange { order: [], dist: HashShard(u.k) }
@@ -32,9 +34,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: exists with limit 3
   before:
   - setup
@@ -44,9 +48,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: not exists with limit 1
   before:
   - setup
@@ -58,7 +64,8 @@
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
       │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: exists with distinct
   before:
   - setup
@@ -68,9 +75,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: exists with group by without aggregates
   before:
   - setup
@@ -80,9 +89,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: in with distinct
   before:
   - setup
@@ -92,10 +103,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.y = u.v AND t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.y, t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) AND IsNotNull(t.y) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.v, u.k) }
         └─BatchProject { exprs: [u.v, u.k] }
-          └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(u.v) AND IsNotNull(u.k) }
+            └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
 - name: not in with distinct
   before:
   - setup
@@ -110,10 +123,12 @@
       │   │ └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
       │   └─BatchExchange { order: [], dist: HashShard(u.v, u.k) }
       │     └─BatchProject { exprs: [u.v, u.k] }
-      │       └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
+      │       └─BatchFilter { predicate: IsNotNull(u.v) AND IsNotNull(u.k) }
+      │         └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
         └─BatchProject { exprs: [u.v, u.k] }
-          └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(u.k) }
+            └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
 - name: exists with distinct over a limit
   before:
   - setup
@@ -123,9 +138,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: exists with ties
   before:
   - setup
@@ -135,9 +152,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: exists with a non-equi correlated conjunct
   before:
   - setup
@@ -147,23 +166,17 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k AND (u.v > t.y), output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
-        └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.k) }
+          └─BatchScan { table: u, columns: [u.k, u.v], distribution: SomeShard }
 - name: limit 0
   before:
   - setup
   sql: |
     select t.id from t where exists (select 1 from u where u.k = t.k limit 0);
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
-      ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
-      └─BatchGroupTopN { order: [u.k ASC], limit: 0, offset: 0, group_key: [u.k] }
-        └─BatchExchange { order: [], dist: HashShard(u.k) }
-          └─BatchFilter { predicate: IsNotNull(u.k) }
-            └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: offset
   before:
   - setup
@@ -171,9 +184,10 @@
     select t.id from t where exists (select 1 from u where u.k = t.k order by u.ts limit 1 offset 1);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchProject { exprs: [u.k] }
         └─BatchGroupTopN { order: [u.ts ASC], limit: 1, offset: 1, group_key: [u.k] }
           └─BatchExchange { order: [], dist: HashShard(u.k) }
@@ -186,9 +200,10 @@
     select t.id from t where exists (select u.v from u where u.k = t.k group by u.v having count(*) > 1);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
         └─BatchProject { exprs: [u.k] }
           └─BatchFilter { predicate: (count > 1:Int32) }
@@ -203,9 +218,10 @@
     select t.id from t where exists (select count(*) from u where u.k = t.k group by u.v);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(u.k) }
         └─BatchProject { exprs: [u.k] }
           └─BatchHashAgg { group_key: [u.k, u.v], aggs: [] }
@@ -223,7 +239,7 @@
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
       │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchHashAgg { group_key: [t.k], aggs: [] }
-        └─BatchHashJoin { type: LeftOuter, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.k] }
+        └─BatchHashJoin { type: LeftOuter, predicate: t.k = u.k, output: [t.k] }
           ├─BatchHashAgg { group_key: [t.k], aggs: [] }
           │ └─BatchExchange { order: [], dist: HashShard(t.k) }
           │   └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
@@ -237,15 +253,17 @@
     select t.id from t where t.y in (select u.v from u where u.k = t.k order by u.ts limit 1);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.y = u.v AND t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.y = u.v AND t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) AND IsNotNull(t.y) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k, t.y], distribution: UpstreamHashShard(t.id) }
       └─BatchProject { exprs: [u.k, u.v] }
-        └─BatchGroupTopN { order: [u.ts ASC], limit: 1, offset: 0, group_key: [u.k] }
-          └─BatchExchange { order: [], dist: HashShard(u.k) }
-            └─BatchProject { exprs: [u.k, u.v, u.ts] }
-              └─BatchFilter { predicate: IsNotNull(u.k) }
-                └─BatchScan { table: u, columns: [u.k, u.ts, u.v], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(u.v) }
+          └─BatchGroupTopN { order: [u.ts ASC], limit: 1, offset: 0, group_key: [u.k] }
+            └─BatchExchange { order: [], dist: HashShard(u.k) }
+              └─BatchProject { exprs: [u.k, u.v, u.ts] }
+                └─BatchFilter { predicate: IsNotNull(u.k) }
+                  └─BatchScan { table: u, columns: [u.k, u.ts, u.v], distribution: SomeShard }
 - name: filter above a limit
   before:
   - setup
@@ -253,9 +271,10 @@
     select t.id from t where exists (select 1 from (select u.v from u where u.k = t.k order by u.ts desc limit 1) s where s.v > 0);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchProject { exprs: [u.k] }
         └─BatchFilter { predicate: (u.v > 0:Int32) }
           └─BatchGroupTopN { order: [u.ts DESC], limit: 1, offset: 0, group_key: [u.k] }
@@ -273,7 +292,7 @@
     └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
       │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
-      └─BatchGroupTopN { order: [u.k ASC], limit: 1, offset: 0, group_key: [u.k] }
+      └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [u.k] }
         └─BatchExchange { order: [], dist: HashShard(u.k) }
           └─BatchProject { exprs: [u.k] }
             └─BatchProjectSet { select_list: [$0, Unnest(Array($2, $1))] }
@@ -289,17 +308,16 @@
     └─BatchHashJoin { type: LeftOuter, predicate: t.k IS NOT DISTINCT FROM t.k, output: [t.id, $expr1] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
       │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
-      └─BatchProject { exprs: [t.k, (count(1:Int32) >= 1:Int32) as $expr1] }
-        └─BatchHashAgg { group_key: [t.k], aggs: [count(1:Int32)] }
-          └─BatchHashJoin { type: LeftOuter, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.k, 1:Int32] }
-            ├─BatchHashAgg { group_key: [t.k], aggs: [] }
-            │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-            │   └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
-            └─BatchProject { exprs: [u.k, 1:Int32] }
-              └─BatchGroupTopN { order: [u.k ASC], limit: 1, offset: 0, group_key: [u.k] }
-                └─BatchExchange { order: [], dist: HashShard(u.k) }
-                  └─BatchFilter { predicate: IsNotNull(u.k) }
-                    └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+      └─BatchProject { exprs: [t.k, (Case(IsNotNull(1:Int32), 1:Int64, 0:Int64) >= 1:Int32) as $expr1] }
+        └─BatchHashJoin { type: LeftOuter, predicate: t.k = u.k, output: [t.k, 1:Int32] }
+          ├─BatchHashAgg { group_key: [t.k], aggs: [] }
+          │ └─BatchExchange { order: [], dist: HashShard(t.k) }
+          │   └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+          └─BatchProject { exprs: [u.k, 1:Int32] }
+            └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [u.k] }
+              └─BatchExchange { order: [], dist: HashShard(u.k) }
+                └─BatchFilter { predicate: IsNotNull(u.k) }
+                  └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: exists under or
   before:
   - setup
@@ -312,17 +330,16 @@
         └─BatchHashJoin { type: LeftOuter, predicate: t.k IS NOT DISTINCT FROM t.k, output: [t.id, t.x, $expr1] }
           ├─BatchExchange { order: [], dist: HashShard(t.k) }
           │ └─BatchScan { table: t, columns: [t.id, t.k, t.x], distribution: UpstreamHashShard(t.id) }
-          └─BatchProject { exprs: [t.k, (count(1:Int32) >= 1:Int32) as $expr1] }
-            └─BatchHashAgg { group_key: [t.k], aggs: [count(1:Int32)] }
-              └─BatchHashJoin { type: LeftOuter, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.k, 1:Int32] }
-                ├─BatchHashAgg { group_key: [t.k], aggs: [] }
-                │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-                │   └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
-                └─BatchProject { exprs: [u.k, 1:Int32] }
-                  └─BatchGroupTopN { order: [u.k ASC], limit: 1, offset: 0, group_key: [u.k] }
-                    └─BatchExchange { order: [], dist: HashShard(u.k) }
-                      └─BatchFilter { predicate: IsNotNull(u.k) }
-                        └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
+          └─BatchProject { exprs: [t.k, (Case(IsNotNull(1:Int32), 1:Int64, 0:Int64) >= 1:Int32) as $expr1] }
+            └─BatchHashJoin { type: LeftOuter, predicate: t.k = u.k, output: [t.k, 1:Int32] }
+              ├─BatchHashAgg { group_key: [t.k], aggs: [] }
+              │ └─BatchExchange { order: [], dist: HashShard(t.k) }
+              │   └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+              └─BatchProject { exprs: [u.k, 1:Int32] }
+                └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [u.k] }
+                  └─BatchExchange { order: [], dist: HashShard(u.k) }
+                    └─BatchFilter { predicate: IsNotNull(u.k) }
+                      └─BatchScan { table: u, columns: [u.k], distribution: SomeShard }
 - name: uncorrelated exists with a limit
   before:
   - setup

@@ -8,7 +8,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t.b = idx.d, output: all, lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t.b) }
-        └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.b) }
+          └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
 - sql: |
     create table t (a int, b int);
     create table t2 (c int, d int);
@@ -20,7 +21,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t.a = idx2.c AND t.b = idx2.d, output: all, lookup table: idx2 }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t.a) }
-        └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.a) AND IsNotNull(t.b) }
+          └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
 - sql: |
     create table t (a int, b int);
     create table t2 (c int, d int);
@@ -30,7 +32,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t.b = idx.d, output: all, lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t.b) }
-        └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.b) }
+          └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
 - name: test index join predicate reorder
   sql: |
     create table t (a int, b int);
@@ -41,7 +44,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t.a = idx.c AND t.b = idx.d, output: all, lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t.a) }
-        └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.a) AND IsNotNull(t.b) }
+          └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
 - name: test index join prefix lookup
   sql: |
     create table t (a int, b int);
@@ -52,7 +56,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t.a = idx.c, output: all, lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t.a) }
-        └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.a) }
+          └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
 - name: test index join distribution derive
   sql: |
     create table t (a int, b int);
@@ -65,7 +70,8 @@
         └─BatchHashAgg { group_key: [t.a], aggs: [internal_last_seen_value(t2.c), internal_last_seen_value(t2.d)] }
           └─BatchLookupJoin { type: Inner, predicate: t.a = t2.c, output: [t2.c, t2.d, t.a], lookup table: t2 }
             └─BatchExchange { order: [], dist: UpstreamHashShard(t.a) }
-              └─BatchScan { table: t, columns: [t.a], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(t.a) }
+                └─BatchScan { table: t, columns: [t.a], distribution: SomeShard }
 - sql: |
     create table t1 (a int, b int);
     create table t2 (c int, d int);
@@ -75,7 +81,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t1.a = idx.c AND t1.b = idx.d, output: all, lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t1.a) }
-        └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t1.a) AND IsNotNull(t1.b) }
+          └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
 - name: shouldn't be a lookup join
   sql: |
     create table t(a int, b int);
@@ -85,6 +92,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t.b = t.b, output: all }
       ├─BatchExchange { order: [], dist: HashShard(t.b) }
-      │ └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t.b) }
+      │   └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t.b) }
         └─BatchScan { table: t, columns: [t.a, t.b], distribution: SomeShard }

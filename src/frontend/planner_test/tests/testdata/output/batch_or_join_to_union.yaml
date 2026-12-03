@@ -29,15 +29,19 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1, output: [a.id, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: a.id = b.id2 AND IsNotTrue((a.id = b.id1)), output: [a.id, b.y] }
         ├─BatchExchange { order: [], dist: HashShard(a.id) }
-        │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+        │ └─BatchFilter { predicate: IsNotNull(a.id) }
+        │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
         └─BatchExchange { order: [], dist: HashShard(b.id2) }
-          └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.id2) }
+            └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: inner join - another conjunct of both sides
   before:
   - setup
@@ -48,15 +52,19 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1 AND (a.x > b.y), output: [a.id, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: a.id = b.id2 AND (a.x > b.y) AND IsNotTrue((a.id = b.id1)), output: [a.id, b.y] }
         ├─BatchExchange { order: [], dist: HashShard(a.id) }
-        │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+        │ └─BatchFilter { predicate: IsNotNull(a.id) }
+        │   └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
         └─BatchExchange { order: [], dist: HashShard(b.id2) }
-          └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.id2) }
+            └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: inner join - disjuncts of several conjuncts
   before:
   - setup
@@ -67,16 +75,19 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1 AND a.x = b.y, output: [a.id, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id, a.x) }
-    │   │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.x) AND IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1, b.y) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) AND IsNotNull(b.y) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: a.k = b.id2 AND IsNotTrue(((a.id = b.id1) AND (a.x = b.y))), output: [a.id, b.y] }
         ├─BatchExchange { order: [], dist: HashShard(a.k) }
-        │ └─BatchFilter { predicate: (a.x > 0:Int32) }
+        │ └─BatchFilter { predicate: IsNotNull(a.k) AND (a.x > 0:Int32) }
         │   └─BatchScan { table: a, columns: [a.id, a.k, a.x], distribution: UpstreamHashShard(a.id) }
         └─BatchExchange { order: [], dist: HashShard(b.id2) }
-          └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.id2) }
+            └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: inner join - three disjuncts
   before:
   - setup
@@ -87,21 +98,27 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1, output: [a.id, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id2 AND IsNotTrue((a.id = b.id1)), output: [a.id, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id2) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id2) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: a.k = b.y AND IsNotTrue((a.id = b.id1)) AND IsNotTrue((a.id = b.id2)), output: [a.id, b.y] }
         ├─BatchExchange { order: [], dist: HashShard(a.k) }
-        │ └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
+        │ └─BatchFilter { predicate: IsNotNull(a.k) }
+        │   └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
         └─BatchExchange { order: [], dist: HashShard(b.y) }
-          └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.y) }
+            └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: inner join - conditions in the where clause
   before:
   - setup
@@ -112,15 +129,19 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1, output: [a.id, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: a.k = b.id2 AND IsNotTrue((a.id = b.id1)), output: [a.id, b.y] }
         ├─BatchExchange { order: [], dist: HashShard(a.k) }
-        │ └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
+        │ └─BatchFilter { predicate: IsNotNull(a.k) }
+        │   └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
         └─BatchExchange { order: [], dist: HashShard(b.id2) }
-          └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.id2) }
+            └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: inner join - aggregation above
   before:
   - setup
@@ -132,15 +153,19 @@
       ├─BatchExchange { order: [], dist: Single }
       │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1, output: [b.y] }
       │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-      │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+      │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+      │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
       │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-      │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+      │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
       └─BatchExchange { order: [], dist: Single }
         └─BatchHashJoin { type: Inner, predicate: a.id = b.id2 AND IsNotTrue((a.id = b.id1)), output: [b.y] }
           ├─BatchExchange { order: [], dist: HashShard(a.id) }
-          │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+          │ └─BatchFilter { predicate: IsNotNull(a.id) }
+          │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
           └─BatchExchange { order: [], dist: HashShard(b.id2) }
-            └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(b.id2) }
+              └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: left join - inner branches and the rows without match padded
   before:
   - setup
@@ -151,15 +176,19 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id1, output: [a.id, a.x, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.y], distribution: SomeShard }
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: a.id = b.id2 AND IsNotTrue((a.id = b.id1)), output: [a.id, a.x, b.y] }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id2) }
-    │     └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id2) }
+    │       └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchProject { exprs: [a.id, a.x, null:Int32] }
         └─BatchHashJoin { type: LeftAnti, predicate: a.id = b.id2, output: all }
@@ -167,9 +196,11 @@
           │ ├─BatchExchange { order: [], dist: HashShard(a.id) }
           │ │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
           │ └─BatchExchange { order: [], dist: HashShard(b.id1) }
-          │   └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+          │   └─BatchFilter { predicate: IsNotNull(b.id1) }
+          │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(b.id2) }
-            └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(b.id2) }
+              └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
 - name: semi join - exists with an or
   before:
   - setup
@@ -180,18 +211,23 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: LeftSemi, predicate: a.id = b.id1, output: all }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: LeftSemi, predicate: a.id = b.id2, output: all }
         ├─BatchHashJoin { type: LeftAnti, predicate: a.id = b.id1, output: all }
         │ ├─BatchExchange { order: [], dist: HashShard(a.id) }
-        │ │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+        │ │ └─BatchFilter { predicate: IsNotNull(a.id) }
+        │ │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
         │ └─BatchExchange { order: [], dist: HashShard(b.id1) }
-        │   └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+        │   └─BatchFilter { predicate: IsNotNull(b.id1) }
+        │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(b.id2) }
-          └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.id2) }
+            └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
 - name: semi join - three disjuncts
   before:
   - setup
@@ -202,31 +238,40 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: LeftSemi, predicate: a.id = b.id1, output: all }
     │   ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │       └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: LeftSemi, predicate: a.id = b.id2, output: all }
     │   ├─BatchHashJoin { type: LeftAnti, predicate: a.id = b.id1, output: all }
     │   │ ├─BatchExchange { order: [], dist: HashShard(a.id) }
-    │   │ │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+    │   │ │ └─BatchFilter { predicate: IsNotNull(a.id) }
+    │   │ │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
     │   │ └─BatchExchange { order: [], dist: HashShard(b.id1) }
-    │   │   └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+    │   │   └─BatchFilter { predicate: IsNotNull(b.id1) }
+    │   │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
     │   └─BatchExchange { order: [], dist: HashShard(b.id2) }
-    │     └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(b.id2) }
+    │       └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: LeftSemi, predicate: a.k = b.y, output: [a.id] }
         ├─BatchExchange { order: [], dist: HashShard(a.k) }
         │ └─BatchHashJoin { type: LeftAnti, predicate: a.id = b.id2, output: all }
         │   ├─BatchHashJoin { type: LeftAnti, predicate: a.id = b.id1, output: all }
         │   │ ├─BatchExchange { order: [], dist: HashShard(a.id) }
-        │   │ │ └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
+        │   │ │ └─BatchFilter { predicate: IsNotNull(a.k) }
+        │   │ │   └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
         │   │ └─BatchExchange { order: [], dist: HashShard(b.id1) }
-        │   │   └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+        │   │   └─BatchFilter { predicate: IsNotNull(b.id1) }
+        │   │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
         │   └─BatchExchange { order: [], dist: HashShard(b.id2) }
-        │     └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
+        │     └─BatchFilter { predicate: IsNotNull(b.id2) }
+        │       └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(b.y) }
-          └─BatchScan { table: b, columns: [b.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.y) }
+            └─BatchScan { table: b, columns: [b.y], distribution: SomeShard }
 - name: anti join - not exists with an or
   before:
   - setup
@@ -239,9 +284,11 @@
       │ ├─BatchExchange { order: [], dist: HashShard(a.id) }
       │ │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
       │ └─BatchExchange { order: [], dist: HashShard(b.id1) }
-      │   └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(b.id1) }
+      │     └─BatchScan { table: b, columns: [b.id1], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(b.id2) }
-        └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(b.id2) }
+          └─BatchScan { table: b, columns: [b.id2], distribution: SomeShard }
 - name: kept - a disjunct without equality
   before:
   - setup
@@ -284,9 +331,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: a.k = b.y AND ((a.id = b.id1) OR (a.id = b.id2)), output: [a.id, b.y] }
       ├─BatchExchange { order: [], dist: HashShard(a.k) }
-      │ └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
+      │ └─BatchFilter { predicate: IsNotNull(a.k) }
+      │   └─BatchScan { table: a, columns: [a.id, a.k], distribution: UpstreamHashShard(a.id) }
       └─BatchExchange { order: [], dist: HashShard(b.y) }
-        └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(b.y) }
+          └─BatchScan { table: b, columns: [b.id1, b.id2, b.y], distribution: SomeShard }
 - name: kept - a side with a volatile filter is not read twice without a share
   before:
   - setup

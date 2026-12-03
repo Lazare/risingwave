@@ -8,10 +8,11 @@
     set batch_null_safe_eq_to_eq = true;
     create table a (id int primary key, k int, x int not null, y int);
     create table b (id int primary key, k int, y int, kb bigint);
-- name: off by default - join on a not null column is kept
+- name: off - join on a not null column is kept
   before:
   - setup_off
   sql: |
+    set batch_null_safe_eq_to_eq = false;
     select a.id, b.y from a join b on a.x is not distinct from b.k;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
@@ -31,7 +32,8 @@
       ├─BatchExchange { order: [], dist: HashShard(a.x) }
       │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
       └─BatchExchange { order: [], dist: HashShard(b.k) }
-        └─BatchScan { table: b, columns: [b.k, b.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(b.k) }
+          └─BatchScan { table: b, columns: [b.k, b.y], distribution: SomeShard }
 - name: filter with a constant
   before:
   - setup
@@ -64,7 +66,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.y = b.id AND a.y = b.k, output: [a.id, b.y], lookup table: b }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.y) }
-        └─BatchScan { table: a, columns: [a.id, a.y], distribution: UpstreamHashShard(a.id) }
+        └─BatchFilter { predicate: IsNotNull(a.y) }
+          └─BatchScan { table: a, columns: [a.id, a.y], distribution: UpstreamHashShard(a.id) }
 - name: left join condition
   before:
   - setup
@@ -76,7 +79,8 @@
       ├─BatchExchange { order: [], dist: HashShard(a.x) }
       │ └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
       └─BatchExchange { order: [], dist: HashShard(b.k) }
-        └─BatchScan { table: b, columns: [b.k, b.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(b.k) }
+          └─BatchScan { table: b, columns: [b.k, b.y], distribution: SomeShard }
 - name: full join condition
   before:
   - setup
@@ -98,7 +102,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.id = b.id AND a.x = b.k, output: [a.id, b.y], lookup table: b }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
-        └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+        └─BatchFilter { predicate: IsNotNull(a.id) }
+          └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
 - name: exists decorrelated through the domain, the inner key is filtered not null
   before:
   - setup
@@ -108,11 +113,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: a.id = b.k, output: all }
       ├─BatchExchange { order: [], dist: HashShard(a.id) }
-      │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
-      └─BatchGroupTopN { order: [b.k ASC], limit: 1, offset: 0, group_key: [b.k] }
-        └─BatchExchange { order: [], dist: HashShard(b.k) }
-          └─BatchFilter { predicate: IsNotNull(b.k) }
-            └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(a.id) }
+      │   └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
+      └─BatchExchange { order: [], dist: HashShard(b.k) }
+        └─BatchFilter { predicate: IsNotNull(b.k) }
+          └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
 - name: not exists decorrelated through the domain, the inner key is filtered not null
   before:
   - setup
@@ -123,10 +128,9 @@
     └─BatchHashJoin { type: LeftAnti, predicate: a.id = b.k, output: all }
       ├─BatchExchange { order: [], dist: HashShard(a.id) }
       │ └─BatchScan { table: a, columns: [a.id], distribution: UpstreamHashShard(a.id) }
-      └─BatchGroupTopN { order: [b.k ASC], limit: 1, offset: 0, group_key: [b.k] }
-        └─BatchExchange { order: [], dist: HashShard(b.k) }
-          └─BatchFilter { predicate: IsNotNull(b.k) }
-            └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
+      └─BatchExchange { order: [], dist: HashShard(b.k) }
+        └─BatchFilter { predicate: IsNotNull(b.k) }
+          └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
 - name: scalar subquery decorrelated through the domain of a not null column
   before:
   - setup
@@ -155,9 +159,11 @@
     └─BatchHashJoin { type: Inner, predicate: $expr1 = b.kb, output: [a.id, b.y] }
       ├─BatchExchange { order: [], dist: HashShard($expr1) }
       │ └─BatchProject { exprs: [a.id, a.x::Int64 as $expr1] }
-      │   └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+      │   └─BatchFilter { predicate: IsNotNull(a.x::Int64) }
+      │     └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
       └─BatchExchange { order: [], dist: HashShard(b.kb) }
-        └─BatchScan { table: b, columns: [b.y, b.kb], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(b.kb) }
+          └─BatchScan { table: b, columns: [b.y, b.kb], distribution: SomeShard }
 - name: join on a primary key column, which RisingWave does not declare not null
   before:
   - setup
@@ -203,7 +209,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.id = b.id AND (IsNotDistinctFrom(a.x, b.k) OR (b.y > 0:Int32)), output: [a.id, b.y], lookup table: b }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
-        └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+        └─BatchFilter { predicate: IsNotNull(a.id) }
+          └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
 - name: under not
   before:
   - setup
@@ -213,7 +220,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.id = b.id AND Not(IsNotDistinctFrom(a.x, b.k)), output: [a.id, b.y], lookup table: b }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
-        └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+        └─BatchFilter { predicate: IsNotNull(a.id) }
+          └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
 - name: in a projection
   before:
   - setup
@@ -224,7 +232,8 @@
     └─BatchProject { exprs: [IsNotDistinctFrom(a.x, b.k) as $expr1] }
       └─BatchLookupJoin { type: Inner, predicate: a.id = b.id, output: [a.x, b.k], lookup table: b }
         └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
-          └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+          └─BatchFilter { predicate: IsNotNull(a.id) }
+            └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
 - name: under case
   before:
   - setup
@@ -234,7 +243,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.id = b.id AND Case(IsNotDistinctFrom(a.x, b.k), (b.y > 0:Int32), false:Boolean), output: [a.id], lookup table: b }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.id) }
-        └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
+        └─BatchFilter { predicate: IsNotNull(a.id) }
+          └─BatchScan { table: a, columns: [a.id, a.x], distribution: UpstreamHashShard(a.id) }
 - name: an arithmetic expression is not proven non-null
   before:
   - setup

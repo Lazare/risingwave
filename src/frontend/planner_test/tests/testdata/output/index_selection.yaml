@@ -821,9 +821,10 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [(t1.v1 + 1:Int32) as $expr1, (t2.v2 + 2:Int32) as $expr2] }
-      └─BatchLookupJoin { type: Inner, predicate: t1.k1 = t2.k2, output: all, lookup table: t2 }
+      └─BatchLookupJoin { type: Inner, predicate: t1.k1 = t2.k2 AND IsNotNull(t2.k2), output: all, lookup table: t2 }
         └─BatchExchange { order: [], dist: UpstreamHashShard(t1.k1) }
-          └─BatchScan { table: t1, columns: [t1.k1, t1.v1], distribution: UpstreamHashShard(t1.k1) }
+          └─BatchFilter { predicate: IsNotNull(t1.k1) }
+            └─BatchScan { table: t1, columns: [t1.k1, t1.v1], distribution: UpstreamHashShard(t1.k1) }
 - sql: |
     create table t1 (c1 varchar,c2 int,c3 timestamp);
     create table t2 (d1 int,d2 varchar);
@@ -833,9 +834,10 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [t2.d1, t2.d2, idx_t1.c1, idx_t1.c2, idx_t1.c3, $expr1, ($expr1 + '00:10:00':Interval) as $expr2] }
       └─BatchProject { exprs: [t2.d1, t2.d2, idx_t1.c1, idx_t1.c2, idx_t1.c3, TumbleStart(idx_t1.c3, '00:10:00':Interval) as $expr1] }
-        └─BatchLookupJoin { type: Inner, predicate: t2.d1 = idx_t1.c2, output: all, lookup table: idx_t1 }
+        └─BatchLookupJoin { type: Inner, predicate: t2.d1 = idx_t1.c2 AND IsNotNull(idx_t1.c2), output: all, lookup table: idx_t1 }
           └─BatchExchange { order: [], dist: UpstreamHashShard(t2.d1) }
-            └─BatchScan { table: t2, columns: [t2.d1, t2.d2], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(t2.d1) }
+              └─BatchScan { table: t2, columns: [t2.d1, t2.d2], distribution: SomeShard }
 - sql: |
     create table t (j jsonb, v1 int, v2 int);
     create index idx1 on t(j->>'k1');

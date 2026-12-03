@@ -13,7 +13,7 @@
       pg_catalog.pg_type AS t4;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: pg_type.typelem IS NOT DISTINCT FROM pg_type.oid, output: [pg_type.typtype] }
+    └─BatchHashJoin { type: LeftOuter, predicate: pg_type.typelem = pg_type.oid, output: [pg_type.typtype] }
       ├─BatchExchange { order: [], dist: HashShard(pg_type.typelem) }
       │ └─BatchSysScan { table: pg_type, columns: [pg_type.typelem], distribution: Single }
       └─BatchExchange { order: [], dist: HashShard(pg_type.oid) }

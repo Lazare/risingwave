@@ -6,13 +6,16 @@
 - id: setup
   sql: |
     set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
     set streaming_prune_empty_relation = true;
     create table t (id int primary key, k int, k2 int, v int, w int);
     create table u (id int primary key, k int, x int);
-- name: off by default - group by the partition key of row_number() = 1 is kept
+- name: off - group by the partition key of row_number() = 1 is kept
   before:
   - setup_off
   sql: |
+    set streaming_prune_empty_relation = false;
+    set streaming_simplify_on_unique_key = false;
     select k, count(*) as n, max(pw) as mpw from (select k, v, row_number() over (partition by k order by v) as rn,
     lag(w) over (partition by k order by v) as pw from t) s
     where rn = 1 group by k;

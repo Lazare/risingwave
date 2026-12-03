@@ -23,7 +23,8 @@
       │ └─BatchFilter { predicate: (o.region = 'EU':Varchar) }
       │   └─BatchScan { table: o, columns: [o.id, o.region], scan_ranges: [o.id > Int32(1000)], distribution: UpstreamHashShard(o.id) }
       └─BatchExchange { order: [], dist: HashShard(s2.region, s2.order_id) }
-        └─BatchScan { table: s2, columns: [s2.region, s2.order_id, s2.x], distribution: UpstreamHashShard(s2.region, s2.order_id) }
+        └─BatchFilter { predicate: IsNotNull(s2.region) AND IsNotNull(s2.order_id) }
+          └─BatchScan { table: s2, columns: [s2.region, s2.order_id, s2.x], distribution: UpstreamHashShard(s2.region, s2.order_id) }
 - name: the copied filter becomes a range of the primary key of the other side
   before:
   - setup
@@ -90,13 +91,15 @@
       │ └─BatchUnion { all: true }
       │   ├─BatchExchange { order: [], dist: Single }
       │   │ └─BatchProject { exprs: ['A':Varchar, o.id] }
-      │   │   └─BatchScan { table: o, columns: [o.id], distribution: UpstreamHashShard(o.id) }
+      │   │   └─BatchFilter { predicate: IsNotNull(o.id) }
+      │   │     └─BatchScan { table: o, columns: [o.id], distribution: UpstreamHashShard(o.id) }
       │   └─BatchExchange { order: [], dist: Single }
       │     └─BatchProject { exprs: ['B':Varchar, o.id] }
-      │       └─BatchFilter { predicate: (o.amount > 5:Int32) }
+      │       └─BatchFilter { predicate: (o.amount > 5:Int32) AND IsNotNull(o.id) }
       │         └─BatchScan { table: o, columns: [o.id, o.amount], distribution: UpstreamHashShard(o.id) }
       └─BatchExchange { order: [], dist: HashShard(s2.region, s2.order_id) }
-        └─BatchScan { table: s2, columns: [s2.region, s2.order_id, s2.x], scan_ranges: [s2.region = Utf8("A"), s2.region = Utf8("B")], distribution: UpstreamHashShard(s2.region, s2.order_id) }
+        └─BatchFilter { predicate: IsNotNull(s2.order_id) }
+          └─BatchScan { table: s2, columns: [s2.region, s2.order_id, s2.x], scan_ranges: [s2.region = Utf8("A"), s2.region = Utf8("B")], distribution: UpstreamHashShard(s2.region, s2.order_id) }
 - name: left join - copied from the preserved side into the optional side only
   before:
   - setup
@@ -153,10 +156,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: o.k = s.k, output: [o.id, s.sid] }
       ├─BatchExchange { order: [], dist: HashShard(o.k) }
-      │ └─BatchFilter { predicate: (o.k::Varchar = '1.0':Varchar) }
+      │ └─BatchFilter { predicate: IsNotNull(o.k) AND (o.k::Varchar = '1.0':Varchar) }
       │   └─BatchScan { table: o, columns: [o.id, o.k], distribution: UpstreamHashShard(o.id) }
       └─BatchExchange { order: [], dist: HashShard(s.k) }
-        └─BatchScan { table: s, columns: [s.sid, s.k], distribution: UpstreamHashShard(s.sid) }
+        └─BatchFilter { predicate: IsNotNull(s.k) }
+          └─BatchScan { table: s, columns: [s.sid, s.k], distribution: UpstreamHashShard(s.sid) }
 - name: kept - a volatile filter is not copied
   before:
   - setup
@@ -167,10 +171,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: o.id = s.order_id, output: [o.id, s.sid] }
       ├─BatchExchange { order: [], dist: HashShard(o.id) }
-      │ └─BatchFilter { predicate: (o.id::Float64 > (Random * 10:Float64)) }
+      │ └─BatchFilter { predicate: IsNotNull(o.id) AND (o.id::Float64 > (Random * 10:Float64)) }
       │   └─BatchScan { table: o, columns: [o.id], distribution: UpstreamHashShard(o.id) }
       └─BatchExchange { order: [], dist: HashShard(s.order_id) }
-        └─BatchScan { table: s, columns: [s.sid, s.order_id], distribution: UpstreamHashShard(s.sid) }
+        └─BatchFilter { predicate: IsNotNull(s.order_id) }
+          └─BatchScan { table: s, columns: [s.sid, s.order_id], distribution: UpstreamHashShard(s.sid) }
 - name: implied equality - off, the large table is joined first
   before:
   - setup
@@ -184,12 +189,13 @@
     └─BatchHashJoin { type: Inner, predicate: tb.y = ta.x, output: [ta.p, tb.q, tc.r] }
       ├─BatchHashJoin { type: Inner, predicate: tb.y = tc.z, output: [tb.y, tb.q, tc.r] }
       │ ├─BatchExchange { order: [], dist: HashShard(tb.y) }
-      │ │ └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
+      │ │ └─BatchFilter { predicate: IsNotNull(tb.y) }
+      │ │   └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: HashShard(tc.z) }
-      │   └─BatchFilter { predicate: (tc.r = 2:Int32) }
+      │   └─BatchFilter { predicate: (tc.r = 2:Int32) AND IsNotNull(tc.z) }
       │     └─BatchScan { table: tc, columns: [tc.z, tc.r], distribution: UpstreamHashShard(tc.z) }
       └─BatchExchange { order: [], dist: HashShard(ta.x) }
-        └─BatchFilter { predicate: (ta.p = 1:Int32) }
+        └─BatchFilter { predicate: (ta.p = 1:Int32) AND IsNotNull(ta.x) }
           └─BatchScan { table: ta, columns: [ta.x, ta.p], distribution: UpstreamHashShard(ta.x) }
   table_row_counts:
     ta: 1000
@@ -212,10 +218,10 @@
       │   └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
       └─BatchHashJoin { type: Inner, predicate: tc.z = ta.x, output: all }
         ├─BatchExchange { order: [], dist: HashShard(tc.z) }
-        │ └─BatchFilter { predicate: (tc.r = 2:Int32) }
+        │ └─BatchFilter { predicate: (tc.r = 2:Int32) AND IsNotNull(tc.z) }
         │   └─BatchScan { table: tc, columns: [tc.z, tc.r], distribution: UpstreamHashShard(tc.z) }
         └─BatchExchange { order: [], dist: HashShard(ta.x) }
-          └─BatchFilter { predicate: (ta.p = 1:Int32) }
+          └─BatchFilter { predicate: (ta.p = 1:Int32) AND IsNotNull(ta.x) }
             └─BatchScan { table: ta, columns: [ta.x, ta.p], distribution: UpstreamHashShard(ta.x) }
   table_row_counts:
     ta: 1000
@@ -241,11 +247,12 @@
       └─BatchExchange { order: [], dist: HashShard(ta.x, tc.z) }
         └─BatchHashJoin { type: Inner, predicate: td.z = tc.z, output: [td.v, ta.x, ta.p, tc.z, tc.r] }
           ├─BatchExchange { order: [], dist: HashShard(td.z) }
-          │ └─BatchScan { table: td, columns: [td.z, td.v], distribution: SomeShard }
+          │ └─BatchFilter { predicate: IsNotNull(td.z) }
+          │   └─BatchScan { table: td, columns: [td.z, td.v], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(tc.z) }
             └─BatchLookupJoin { type: Inner, predicate: ta.x = tc.z, output: all, lookup table: tc }
               └─BatchExchange { order: [], dist: UpstreamHashShard(ta.x) }
-                └─BatchFilter { predicate: (ta.p = 1:Int32) }
+                └─BatchFilter { predicate: (ta.p = 1:Int32) AND IsNotNull(ta.x) }
                   └─BatchScan { table: ta, columns: [ta.x, ta.p], distribution: UpstreamHashShard(ta.x) }
   table_row_counts:
     ta: 1000
@@ -266,12 +273,14 @@
     └─BatchHashJoin { type: LeftOuter, predicate: tb.y = tc.z, output: [ta.p, tb.q, tc.r] }
       ├─BatchHashJoin { type: Inner, predicate: tb.y = ta.x, output: [ta.p, tb.y, tb.q] }
       │ ├─BatchExchange { order: [], dist: HashShard(tb.y) }
-      │ │ └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
+      │ │ └─BatchFilter { predicate: IsNotNull(tb.y) }
+      │ │   └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: HashShard(ta.x) }
-      │   └─BatchFilter { predicate: (ta.p = 1:Int32) }
+      │   └─BatchFilter { predicate: (ta.p = 1:Int32) AND IsNotNull(ta.x) }
       │     └─BatchScan { table: ta, columns: [ta.x, ta.p], distribution: UpstreamHashShard(ta.x) }
       └─BatchExchange { order: [], dist: HashShard(tc.z) }
-        └─BatchScan { table: tc, columns: [tc.z, tc.r], distribution: UpstreamHashShard(tc.z) }
+        └─BatchFilter { predicate: IsNotNull(tc.z) }
+          └─BatchScan { table: tc, columns: [tc.z, tc.r], distribution: UpstreamHashShard(tc.z) }
   table_row_counts:
     ta: 1000
     tb: 1000000
@@ -289,9 +298,11 @@
       └─BatchExchange { order: [], dist: UpstreamHashShard(tb.y) }
         └─BatchHashJoin { type: Inner, predicate: ta.x = tb.y, output: [ta.p, tb.y, tb.q] }
           ├─BatchExchange { order: [], dist: HashShard(ta.x) }
-          │ └─BatchScan { table: ta, columns: [ta.x, ta.p], distribution: UpstreamHashShard(ta.x) }
+          │ └─BatchFilter { predicate: IsNotNull(ta.x) }
+          │   └─BatchScan { table: ta, columns: [ta.x, ta.p], distribution: UpstreamHashShard(ta.x) }
           └─BatchExchange { order: [], dist: HashShard(tb.y) }
-            └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(tb.y) }
+              └─BatchScan { table: tb, columns: [tb.y, tb.q], distribution: SomeShard }
 - name: an IN list of constant rows is copied onto a primary key (one scan with ranges)
   before:
   - setup
@@ -301,8 +312,4 @@
     select v.x, o.amount from (values (1), (2), (3)) v(x) join o on o.id = v.x;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: *VALUES*_0.column_0 = o.id, output: [*VALUES*_0.column_0, o.amount] }
-      ├─BatchExchange { order: [], dist: HashShard(*VALUES*_0.column_0) }
-      │ └─BatchValues { rows: [[1:Int32], [2:Int32], [3:Int32]] }
-      └─BatchExchange { order: [], dist: HashShard(o.id) }
-        └─BatchScan { table: o, columns: [o.id, o.amount], scan_ranges: [o.id = Int32(1), o.id = Int32(2), o.id = Int32(3)], distribution: UpstreamHashShard(o.id) }
+    └─BatchScan { table: o, columns: [o.id, o.amount], scan_ranges: [o.id = Int32(1), o.id = Int32(2), o.id = Int32(3)], distribution: UpstreamHashShard(o.id) }

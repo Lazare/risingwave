@@ -95,20 +95,16 @@
               └─LogicalProject { exprs: [items.id, items._rw_timestamp, CosineDistance(items.embedding, '[3,1,2]':Vector(3)) as $expr1, items.embedding] }
                 └─LogicalScan { table: items, columns: [items.id, items.embedding, items._rw_timestamp] }
   optimized_logical_plan_for_batch: |-
-    LogicalProject { exprs: [count, items.id] }
-    └─LogicalAgg { group_key: [items.id], aggs: [count] }
-      └─LogicalVectorSearch { distance_type: Cosine, top_n: 5, left: $1, right: '[3,1,2]':Vector(3), output_columns: [items.id:Int32] }
-        └─LogicalScan { table: items, columns: [items.id, items.embedding] }
+    LogicalProject { exprs: [1:Int64, items.id] }
+    └─LogicalVectorSearch { distance_type: Cosine, top_n: 5, left: $1, right: '[3,1,2]':Vector(3), output_columns: [items.id:Int32] }
+      └─LogicalScan { table: items, columns: [items.id, items.embedding] }
   batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [count, items.id] }
-      └─BatchHashAgg { group_key: [items.id], aggs: [count] }
-        └─BatchExchange { order: [], dist: HashShard(items.id) }
-          └─BatchTopN { order: [$expr1 ASC], limit: 5, offset: 0 }
-            └─BatchExchange { order: [], dist: Single }
-              └─BatchTopN { order: [$expr1 ASC], limit: 5, offset: 0 }
-                └─BatchProject { exprs: [items.id, CosineDistance(items.embedding, '[3,1,2]':Vector(3)) as $expr1] }
-                  └─BatchScan { table: items, columns: [items.id, items.embedding], distribution: UpstreamHashShard(items.id) }
+    BatchProject { exprs: [1:Int64, items.id] }
+    └─BatchTopN { order: [$expr1 ASC], limit: 5, offset: 0 }
+      └─BatchExchange { order: [], dist: Single }
+        └─BatchTopN { order: [$expr1 ASC], limit: 5, offset: 0 }
+          └─BatchProject { exprs: [items.id, CosineDistance(items.embedding, '[3,1,2]':Vector(3)) as $expr1] }
+            └─BatchScan { table: items, columns: [items.id, items.embedding], distribution: UpstreamHashShard(items.id) }
 - before:
   - create_table
   sql: |
@@ -313,22 +309,20 @@
                 └─LogicalProject { exprs: [items.id, Neg(InnerProduct(items.embedding, '[3,1,2]':Vector(3))) as $expr1, items.embedding] }
                   └─LogicalScan { table: items, columns: [items.id, items.unindexed, items.name, items.embedding, items._rw_timestamp] }
   optimized_logical_plan_for_batch: |-
-    LogicalProject { exprs: [count, items.id] }
-    └─LogicalAgg { group_key: [items.id], aggs: [count] }
-      └─LogicalFilter { predicate: (L2Distance(items.embedding, '[1,2,3]':Vector(3)) < 2.0:Decimal::Float64) }
-        └─LogicalVectorSearch { distance_type: InnerProduct, top_n: 5, left: $1, right: '[3,1,2]':Vector(3), output_columns: [items.id:Int32, items.embedding:Vector(3)] }
-          └─LogicalScan { table: items, columns: [items.id, items.embedding] }
+    LogicalProject { exprs: [1:Int64, items.id] }
+    └─LogicalFilter { predicate: (L2Distance(items.embedding, '[1,2,3]':Vector(3)) < 2.0:Decimal::Float64) }
+      └─LogicalVectorSearch { distance_type: InnerProduct, top_n: 5, left: $1, right: '[3,1,2]':Vector(3), output_columns: [items.id:Int32, items.embedding:Vector(3)] }
+        └─LogicalScan { table: items, columns: [items.id, items.embedding] }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [count, $expr2] }
-      └─BatchHashAgg { group_key: [$expr2], aggs: [count] }
-        └─BatchFilter { predicate: (L2Distance(items.embedding, '[1,2,3]':Vector(3)) < 2:Float64) }
-          └─BatchLookupJoin { type: Inner, predicate: $expr2 IS NOT DISTINCT FROM items.id, output: [$expr2, items.embedding, $expr3], lookup table: items }
-            └─BatchExchange { order: [], dist: UpstreamHashShard($expr2) }
-              └─BatchProject { exprs: [Field(Unnest($1), 0:Int32) as $expr1, Field(Unnest($1), 1:Int32) as $expr2, Field(Unnest($1), 2:Int32) as $expr3] }
-                └─BatchProjectSet { select_list: [Unnest($1)] }
-                  └─BatchVectorSearch { top_n: 5, distance_type: InnerProduct, index_name: "vector_index", vector: query_vector, lookup_output: [("name", Varchar), ("items.id", Int32)], include_distance: true }
-                    └─BatchValues { rows: [['[3,1,2]':Vector(3)]] }
+    └─BatchProject { exprs: [1:Int64, $expr2] }
+      └─BatchFilter { predicate: (L2Distance(items.embedding, '[1,2,3]':Vector(3)) < 2:Float64) }
+        └─BatchLookupJoin { type: Inner, predicate: $expr2 IS NOT DISTINCT FROM items.id, output: [$expr2, items.embedding, $expr3], lookup table: items }
+          └─BatchExchange { order: [], dist: UpstreamHashShard($expr2) }
+            └─BatchProject { exprs: [Field(Unnest($1), 0:Int32) as $expr1, Field(Unnest($1), 1:Int32) as $expr2, Field(Unnest($1), 2:Int32) as $expr3] }
+              └─BatchProjectSet { select_list: [Unnest($1)] }
+                └─BatchVectorSearch { top_n: 5, distance_type: InnerProduct, index_name: "vector_index", vector: query_vector, lookup_output: [("name", Varchar), ("items.id", Int32)], include_distance: true }
+                  └─BatchValues { rows: [['[3,1,2]':Vector(3)]] }
 - id: explain_create_function_index
   sql: |
     create table items (id int primary key, name string, unindexed timestamptz, embedding vector(3)) append only;

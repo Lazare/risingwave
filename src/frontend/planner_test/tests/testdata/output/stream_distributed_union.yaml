@@ -14,10 +14,11 @@
     create table c (k int, v int);
     create table d (id int primary key, w int);
     create table e (id int primary key, k int, x int);
-- name: off by default - hash aggregation over a union on its key
+- name: off - hash aggregation over a union on its key
   before:
   - setup_off
   sql: |
+    set streaming_distributed_union = false;
     select id, count(*) as cnt, sum(v) as s from (select id, v from a union all select id, v from b) u group by id;
   stream_plan: |-
     StreamMaterialize { columns: [id, cnt, s], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
@@ -31,10 +32,11 @@
             └─StreamExchange { dist: HashShard(b.id, 1:Int32) }
               └─StreamProject { exprs: [b.id, b.v, 1:Int32] }
                 └─StreamTableScan { table: b, columns: [b.id, b.v], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
-- name: off by default - hash join over a union on its key
+- name: off - hash join over a union on its key
   before:
   - setup_off
   sql: |
+    set streaming_distributed_union = false;
     select u.id, u.v, d.w from (select id, v from a union all select id, v from b) u join d on u.id = d.id;
   stream_plan: |-
     StreamMaterialize { columns: [id, v, w, $src(hidden), d.id(hidden)], stream_key: [id, $src], pk_columns: [id, $src], pk_conflict: NoCheck }

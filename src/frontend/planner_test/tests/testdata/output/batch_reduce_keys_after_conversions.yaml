@@ -63,9 +63,11 @@
         └─BatchExchange { order: [], dist: HashShard(d.id) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
-            │ └─BatchScan { table: d, columns: [d.id], distribution: UpstreamHashShard(d.id) }
+            │ └─BatchFilter { predicate: IsNotNull(d.id) }
+            │   └─BatchScan { table: d, columns: [d.id], distribution: UpstreamHashShard(d.id) }
             └─BatchExchange { order: [], dist: Single }
-              └─BatchScan { table: f, columns: [f.dim_id], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+                └─BatchScan { table: f, columns: [f.dim_id], distribution: SomeShard }
 - name: alone - the variable without the reductions on keys changes nothing
   before:
   - setup_only
@@ -74,9 +76,9 @@
     select id, count(*) + 1 as n from o where id = prev group by id;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [t.id, ((count - 1:Int64) + 1:Int32) as $expr1] }
-      └─BatchFilter { predicate: (count > 1:Int64) }
-        └─BatchSortAgg { group_key: [t.id], aggs: [count] }
+    └─BatchProject { exprs: [t.id, 2:Int64] }
+      └─BatchProjectSet { select_list: [$0, GenerateSeries(2:Int64, $1)] }
+        └─BatchProject { exprs: [t.id, 1:Int64] }
           └─BatchFilter { predicate: IsNotNull(t.id) }
             └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
 - name: lag - uniqueness check of a key is empty
@@ -240,9 +242,11 @@
             └─BatchExchange { order: [], dist: HashShard(d.id, d.name) }
               └─BatchUnion { all: true }
                 ├─BatchExchange { order: [], dist: Single }
-                │ └─BatchScan { table: d, columns: [d.id, d.name], distribution: UpstreamHashShard(d.id) }
+                │ └─BatchFilter { predicate: IsNotNull(d.id) }
+                │   └─BatchScan { table: d, columns: [d.id, d.name], distribution: UpstreamHashShard(d.id) }
                 └─BatchExchange { order: [], dist: Single }
-                  └─BatchScan { table: f, columns: [f.dim_id, f.label], distribution: SomeShard }
+                  └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+                    └─BatchScan { table: f, columns: [f.dim_id, f.label], distribution: SomeShard }
 - name: kept - left join to a union all
   before:
   - setup
@@ -256,9 +260,11 @@
       └─BatchExchange { order: [], dist: HashShard(d.id) }
         └─BatchUnion { all: true }
           ├─BatchExchange { order: [], dist: Single }
-          │ └─BatchScan { table: d, columns: [d.id], distribution: UpstreamHashShard(d.id) }
+          │ └─BatchFilter { predicate: IsNotNull(d.id) }
+          │   └─BatchScan { table: d, columns: [d.id], distribution: UpstreamHashShard(d.id) }
           └─BatchExchange { order: [], dist: Single }
-            └─BatchScan { table: f, columns: [f.dim_id], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+              └─BatchScan { table: f, columns: [f.dim_id], distribution: SomeShard }
 - name: distinct - distinct count of a key per group
   before:
   - setup
@@ -318,7 +324,8 @@
       └─BatchProject { exprs: [ev.k] }
         └─BatchGroupTopN { order: [ev.prio DESC], limit: 2, offset: 0, group_key: [ev.k] }
           └─BatchExchange { order: [], dist: HashShard(ev.k) }
-            └─BatchScan { table: ev, columns: [ev.k, ev.prio], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(ev.k) }
+              └─BatchScan { table: ev, columns: [ev.k, ev.prio], distribution: SomeShard }
 - name: kept - left join to the latest row per key, its status read
   before:
   - setup_topn
@@ -334,7 +341,8 @@
       └─BatchProject { exprs: [ev.k, ev.status] }
         └─BatchGroupTopN { order: [ev.prio DESC], limit: 1, offset: 0, group_key: [ev.k] }
           └─BatchExchange { order: [], dist: HashShard(ev.k) }
-            └─BatchScan { table: ev, columns: [ev.k, ev.status, ev.prio], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(ev.k) }
+              └─BatchScan { table: ev, columns: [ev.k, ev.status, ev.prio], distribution: SomeShard }
 - name: rounds - aggregation over a key removed, then the left join above it
   before:
   - setup
@@ -361,6 +369,8 @@
         └─BatchExchange { order: [], dist: HashShard(d.id) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
-            │ └─BatchScan { table: d, columns: [d.id], distribution: UpstreamHashShard(d.id) }
+            │ └─BatchFilter { predicate: IsNotNull(d.id) }
+            │   └─BatchScan { table: d, columns: [d.id], distribution: UpstreamHashShard(d.id) }
             └─BatchExchange { order: [], dist: Single }
-              └─BatchScan { table: f, columns: [f.dim_id], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+                └─BatchScan { table: f, columns: [f.dim_id], distribution: SomeShard }

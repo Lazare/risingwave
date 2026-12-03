@@ -348,18 +348,13 @@
       ├─BatchExchange { order: [], dist: HashShard(t1.a) }
       │ └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t1.a) }
-        └─BatchProject { exprs: [t1.a] }
-          └─BatchGroupTopN { order: [t1.a DESC], limit: 90, offset: 0, group_key: [t1.a] }
-            └─BatchProject { exprs: [t1.a, t1.a] }
-              └─BatchHashAgg { group_key: [t1.a], aggs: [] }
-                └─BatchExchange { order: [], dist: HashShard(t1.a) }
-                  └─BatchNestedLoopJoin { type: Inner, predicate: true, output: all }
-                    ├─BatchExchange { order: [], dist: Single }
-                    │ └─BatchHashAgg { group_key: [t1.a], aggs: [] }
-                    │   └─BatchExchange { order: [], dist: HashShard(t1.a) }
-                    │     └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
-                    └─BatchExchange { order: [], dist: Single }
-                      └─BatchScan { table: t2, columns: [], distribution: SomeShard }
+        └─BatchNestedLoopJoin { type: Inner, predicate: true, output: all }
+          ├─BatchExchange { order: [], dist: Single }
+          │ └─BatchHashAgg { group_key: [t1.a], aggs: [] }
+          │   └─BatchExchange { order: [], dist: HashShard(t1.a) }
+          │     └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
+          └─BatchExchange { order: [], dist: Single }
+            └─BatchScan { table: t2, columns: [], distribution: SomeShard }
 - sql: |
     create table b (b1 varchar);
     select * from  b cross join repeat(b1, 2);
@@ -375,13 +370,9 @@
       └─BatchHashJoin { type: Inner, predicate: b.b1 IS NOT DISTINCT FROM b.b1, output: all }
         ├─BatchExchange { order: [], dist: HashShard(b.b1) }
         │ └─BatchScan { table: b, columns: [b.b1], distribution: SomeShard }
-        └─BatchExchange { order: [], dist: HashShard(b.b1) }
-          └─BatchNestedLoopJoin { type: Inner, predicate: true, output: all }
-            ├─BatchExchange { order: [], dist: Single }
-            │ └─BatchHashAgg { group_key: [b.b1], aggs: [] }
-            │   └─BatchExchange { order: [], dist: HashShard(b.b1) }
-            │     └─BatchScan { table: b, columns: [b.b1], distribution: SomeShard }
-            └─BatchValues { rows: [[]] }
+        └─BatchHashAgg { group_key: [b.b1], aggs: [] }
+          └─BatchExchange { order: [], dist: HashShard(b.b1) }
+            └─BatchScan { table: b, columns: [b.b1], distribution: SomeShard }
 - sql: |
     create table t (a int);
     create table dl(c1 int, c2 int);

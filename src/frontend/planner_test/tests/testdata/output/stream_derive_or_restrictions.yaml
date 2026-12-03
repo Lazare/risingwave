@@ -9,10 +9,11 @@
     create table a (id int primary key, k int, x int, s varchar, ts timestamptz);
     create table b (id int primary key, k int, y int, z int);
     create table c (id int primary key, k int, w int);
-- name: off by default - the or stays in the join
+- name: off - the or stays in the join
   before:
   - setup_off
   sql: |
+    set streaming_derive_or_restrictions = false;
     select a.id, b.y from a join b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4);
   optimized_logical_plan_for_stream: |-
     LogicalJoin { type: Inner, on: (a.k = b.k) AND (((a.x = 1:Int32) AND (b.y = 2:Int32)) OR ((a.x = 3:Int32) AND (b.y = 4:Int32))), output: [a.id, b.y] }

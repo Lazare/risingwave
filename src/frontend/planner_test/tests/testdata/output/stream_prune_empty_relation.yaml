@@ -11,29 +11,26 @@
   sql: |
     create table t (v1 int, v2 int, v3 varchar, b boolean, f double, ts timestamp);
     create table s (k int, w int);
-- name: off by default - contradictory filter is kept
+- name: off - contradictory filter is kept
   before:
   - setup_off
   sql: |
+    set streaming_prune_empty_relation = false;
     select * from t where v1 = 1 and v1 = 2;
   stream_plan: |-
     StreamMaterialize { columns: [v1, v2, v3, b, f, ts, t._row_id(hidden)], stream_key: [t._row_id], pk_columns: [t._row_id], pk_conflict: NoCheck }
     └─StreamFilter { predicate: (t.v1 = 1:Int32) AND (t.v1 = 2:Int32) }
       └─StreamTableScan { table: t, columns: [t.v1, t.v2, t.v3, t.b, t.f, t.ts, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
-- name: off by default - outer join with a contradictory side is kept
+- name: off - outer join with a contradictory side is kept
   before:
   - setup_off
   sql: |
+    set streaming_prune_empty_relation = false;
     select t.v1, s.w from t left join (select * from s where w is null and w = 1) s on t.v1 = s.k;
   stream_plan: |-
-    StreamMaterialize { columns: [v1, w, t._row_id(hidden), s._row_id(hidden)], stream_key: [t._row_id, s._row_id, v1], pk_columns: [t._row_id, s._row_id, v1], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(t.v1, t._row_id, s._row_id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.v1 = s.k, output: [t.v1, s.w, t._row_id, s._row_id] }
-        ├─StreamExchange { dist: HashShard(t.v1) }
-        │ └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
-        └─StreamExchange { dist: HashShard(s.k) }
-          └─StreamFilter { predicate: IsNull(s.w) AND (s.w = 1:Int32) }
-            └─StreamTableScan { table: s, columns: [s.k, s.w, s._row_id], stream_scan_type: SnapshotBackfill, stream_key: [s._row_id], pk: [_row_id], dist: UpstreamHashShard(s._row_id) }
+    StreamMaterialize { columns: [v1, w, t._row_id(hidden)], stream_key: [t._row_id], pk_columns: [t._row_id], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [t.v1, null:Int32, t._row_id] }
+      └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
 - name: constant false conjunct
   before:
   - setup
@@ -195,12 +192,7 @@
     select * from t where ts > now() - interval '1 hour' and v1 is null and v1 = 3;
   stream_plan: |-
     StreamMaterialize { columns: [v1, v2, v3, b, f, ts, _row_id(hidden)], stream_key: [_row_id], pk_columns: [_row_id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.v1, t.v2, t.v3, t.b, t.f, t.ts, _row_id] }
-      └─StreamDynamicFilter { predicate: ($expr10011 > $expr1), output_watermarks: [[$expr10011]], output: [t.v1, t.v2, t.v3, t.b, t.f, t.ts, $expr10011, _row_id], cleaned_by_watermark: true }
-        ├─StreamValues { rows: [] }
-        └─StreamExchange { dist: Broadcast }
-          └─StreamProject { exprs: [SubtractWithTimeZone(now, '01:00:00':Interval, 'UTC':Varchar) as $expr1], output_watermarks: [[$expr1]], noop_update_hint: true }
-            └─StreamNow { output: [now] }
+    └─StreamValues { rows: [] }
 - name: contradiction split between a subquery and the outer filter
   before:
   - setup
@@ -797,14 +789,12 @@
   sql: |
     select t.v1, t.v2 from t left join s on t.v1 = s.k where s.k is null;
   stream_plan: |-
-    StreamMaterialize { columns: [v1, v2, t._row_id(hidden), s._row_id(hidden)], stream_key: [t._row_id, s._row_id, v1], pk_columns: [t._row_id, s._row_id, v1], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [t.v1, t.v2, t._row_id, s._row_id] }
-      └─StreamFilter { predicate: IsNull(s.k) }
-        └─StreamHashJoin { type: LeftOuter, predicate: t.v1 = s.k, output: [t.v1, t.v2, s.k, t._row_id, s._row_id] }
-          ├─StreamExchange { dist: HashShard(t.v1) }
-          │ └─StreamTableScan { table: t, columns: [t.v1, t.v2, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
-          └─StreamExchange { dist: HashShard(s.k) }
-            └─StreamTableScan { table: s, columns: [s.k, s._row_id], stream_scan_type: SnapshotBackfill, stream_key: [s._row_id], pk: [_row_id], dist: UpstreamHashShard(s._row_id) }
+    StreamMaterialize { columns: [v1, v2, t._row_id(hidden)], stream_key: [t._row_id, v1], pk_columns: [t._row_id, v1], pk_conflict: NoCheck }
+    └─StreamHashJoin { type: LeftAnti, predicate: t.v1 = s.k, output: all }
+      ├─StreamExchange { dist: HashShard(t.v1) }
+      │ └─StreamTableScan { table: t, columns: [t.v1, t.v2, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
+      └─StreamExchange { dist: HashShard(s.k) }
+        └─StreamTableScan { table: s, columns: [s.k, s._row_id], stream_scan_type: SnapshotBackfill, stream_key: [s._row_id], pk: [_row_id], dist: UpstreamHashShard(s._row_id) }
 - name: kept - is null on a sum
   before:
   - setup
@@ -884,13 +874,13 @@
   sql: |
     select t.v1, nn.a from t left join nn on t.v1 = nn.b where nn.a is null;
   stream_plan: |-
-    StreamMaterialize { columns: [v1, a, t._row_id(hidden), nn._row_id(hidden)], stream_key: [t._row_id, nn._row_id, v1], pk_columns: [t._row_id, nn._row_id, v1], pk_conflict: NoCheck }
-    └─StreamFilter { predicate: IsNull(nn.a) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.v1 = nn.b, output: [t.v1, nn.a, t._row_id, nn._row_id] }
+    StreamMaterialize { columns: [v1, a, t._row_id(hidden)], stream_key: [t._row_id, v1], pk_columns: [t._row_id, v1], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [t.v1, null:Int32, t._row_id] }
+      └─StreamHashJoin { type: LeftAnti, predicate: t.v1 = nn.b, output: all }
         ├─StreamExchange { dist: HashShard(t.v1) }
         │ └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
         └─StreamExchange { dist: HashShard(nn.b) }
-          └─StreamTableScan { table: nn, columns: [nn.a, nn.b, nn._row_id], stream_scan_type: SnapshotBackfill, stream_key: [nn._row_id], pk: [_row_id], dist: UpstreamHashShard(nn._row_id) }
+          └─StreamTableScan { table: nn, columns: [nn.b, nn._row_id], stream_scan_type: SnapshotBackfill, stream_key: [nn._row_id], pk: [_row_id], dist: UpstreamHashShard(nn._row_id) }
 - name: kept - not null column of a table with a generated column
   before:
   - setup
@@ -994,26 +984,19 @@
   sql: |
     select t.v1, c.x from t join (values (1), (2)) as c(x) on t.v1 = c.x;
   stream_plan: |-
-    StreamMaterialize { columns: [v1, x, t._row_id(hidden), _row_id(hidden)], stream_key: [t._row_id, _row_id, v1], pk_columns: [t._row_id, _row_id, v1], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(t.v1, t._row_id, _row_id) }
-      └─StreamHashJoin { type: Inner, predicate: t.v1 = *VALUES*_0.column_0, output: [t.v1, *VALUES*_0.column_0, t._row_id, _row_id] }
-        ├─StreamExchange { dist: HashShard(t.v1) }
-        │ └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
-        └─StreamExchange { dist: HashShard(*VALUES*_0.column_0) }
-          └─StreamValues { rows: [[1:Int32, 0:Int64], [2:Int32, 1:Int64]] }
+    StreamMaterialize { columns: [v1, x, t._row_id(hidden)], stream_key: [t._row_id], pk_columns: [t._row_id], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [t.v1, t.v1, t._row_id] }
+      └─StreamFilter { predicate: In(t.v1, 1:Int32, 2:Int32) }
+        └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
 - name: kept - left join with a constant row
   before:
   - setup
   sql: |
     select t.v1, c.x from t left join (values (1)) as c(x) on t.v1 = c.x;
   stream_plan: |-
-    StreamMaterialize { columns: [v1, x, t._row_id(hidden), _row_id(hidden)], stream_key: [t._row_id, _row_id, v1], pk_columns: [t._row_id, _row_id, v1], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(t.v1, t._row_id, _row_id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.v1 = *VALUES*_0.column_0, output: [t.v1, *VALUES*_0.column_0, t._row_id, _row_id] }
-        ├─StreamExchange { dist: HashShard(t.v1) }
-        │ └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
-        └─StreamExchange { dist: HashShard(*VALUES*_0.column_0) }
-          └─StreamValues { rows: [[1:Int32, 0:Int64]] }
+    StreamMaterialize { columns: [v1, x, t._row_id(hidden)], stream_key: [t._row_id], pk_columns: [t._row_id], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [t.v1, Case((t.v1 = 1:Int32), 1:Int32) as $expr1, t._row_id] }
+      └─StreamTableScan { table: t, columns: [t.v1, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
 - name: last_value of a constant, packed by the planner with another last_value
   before:
   - setup
@@ -1088,13 +1071,13 @@
     select k from (select k, last_value(op order by ts) as op from ops group by k) z where op = 'set';
   optimized_logical_plan_for_stream: |-
     LogicalProject { exprs: [t.v1] }
-    └─LogicalFilter { predicate: (last_value('set':Varchar order_by(t.ts ASC)) = 'set':Varchar) }
-      └─LogicalAgg { group_key: [t.v1], aggs: [last_value('set':Varchar order_by(t.ts ASC))] }
-        └─LogicalUnion { all: true }
-          ├─LogicalProject { exprs: ['set':Varchar, t.v1, t.ts] }
-          │ └─LogicalScan { table: t, columns: [t.v1, t.ts] }
-          └─LogicalProject { exprs: ['delete':Varchar, t.v1, t.ts] }
-            └─LogicalScan { table: t, output_columns: [t.v1, t.ts], required_columns: [t.v1, t.ts, t.b], predicate: t.b }
+    └─LogicalFilter { predicate: (last_value($expr1 order_by(t.ts ASC)) = 'set':Varchar) }
+      └─LogicalAgg { group_key: [t.v1], aggs: [last_value($expr1 order_by(t.ts ASC))] }
+        └─LogicalProject { exprs: [Case((flag = 0:Int64), 'set':Varchar, 'delete':Varchar) as $expr1, t.v1, t.ts] }
+          └─LogicalFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), t.b) }
+            └─LogicalProject { exprs: [t.v1, t.b, t.ts, flag] }
+              └─LogicalExpand { column_subsets: [[t.v1, t.b, t.ts], [t.v1, t.b, t.ts]] }
+                └─LogicalScan { table: t, columns: [t.v1, t.b, t.ts] }
 - name: aggregate of a constant on the optional side of a left join stays nullable
   before:
   - setup

@@ -17,15 +17,17 @@
   sql: |
     set batch_push_filters_below_group_topn = true;
     set streaming_push_filters_below_group_topn = true;
-- name: off by default
+- name: off
   before:
   - tables
   sql: |
+    set streaming_push_filters_below_group_topn = false;
+    set batch_push_filters_below_group_topn = false;
     select k, ts from vv where k like 'a%';
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchFilter { predicate: (ev.k >= 'a':Varchar) AND (ev.k < 'b':Varchar) }
-      └─BatchGroupTopN { order: [ev.k ASC, ev.ts DESC], limit: 1, offset: 0, group_key: [ev.k] }
+      └─BatchGroupTopN { order: [ev.ts DESC], limit: 1, offset: 0, group_key: [ev.k] }
         └─BatchExchange { order: [], dist: HashShard(ev.k) }
           └─BatchScan { table: ev, columns: [ev.k, ev.ts], distribution: SomeShard }
   stream_plan: |-
@@ -43,7 +45,7 @@
     select k, ts from vv where k like 'a%';
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchGroupTopN { order: [ev.k ASC, ev.ts DESC], limit: 1, offset: 0, group_key: [ev.k] }
+    └─BatchGroupTopN { order: [ev.ts DESC], limit: 1, offset: 0, group_key: [ev.k] }
       └─BatchExchange { order: [], dist: HashShard(ev.k) }
         └─BatchFilter { predicate: (ev.k >= 'a':Varchar) AND (ev.k < 'b':Varchar) }
           └─BatchScan { table: ev, columns: [ev.k, ev.ts], distribution: SomeShard }
@@ -63,7 +65,7 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts), JsonbAccessStr(last_value(ea.doc order_by(ea.ts ASC)), 'c':Varchar) as $expr1] }
-      └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
         └─BatchExchange { order: [], dist: HashShard(ea.k) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
@@ -80,20 +82,17 @@
     StreamMaterialize { columns: [k, ts, c], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [ea.k, max(ea.ts), JsonbAccessStr(last_value(ea.doc order_by(ea.ts ASC)), 'c':Varchar) as $expr1], noop_update_hint: true }
       └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-        └─StreamExchange { dist: HashShard(ea.k) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-            │ └─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), 0:Int32] }
-            │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), count] }
-            │     └─StreamExchange { dist: HashShard(ea.k) }
-            │       └─StreamFilter { predicate: Like(ConcatOp('p:':Varchar, ea.k::Varchar), 'p:1%':Varchar) }
-            │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-            └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-              └─StreamProject { exprs: [eb.k, last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), 1:Int32] }
-                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
-                  └─StreamExchange { dist: HashShard(eb.k) }
-                    └─StreamFilter { predicate: Like(ConcatOp('p:':Varchar, eb.k::Varchar), 'p:1%':Varchar) }
-                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+        └─StreamUnion { all: true }
+          ├─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), 0:Int32] }
+          │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), count] }
+          │   └─StreamExchange { dist: HashShard(ea.k) }
+          │     └─StreamFilter { predicate: Like(ConcatOp('p:':Varchar, ea.k::Varchar), 'p:1%':Varchar) }
+          │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+          └─StreamProject { exprs: [eb.k, last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), 1:Int32] }
+            └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
+              └─StreamExchange { dist: HashShard(eb.k) }
+                └─StreamFilter { predicate: Like(ConcatOp('p:':Varchar, eb.k::Varchar), 'p:1%':Varchar) }
+                  └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: only the conjuncts on the group key move
   before:
   - tables
@@ -103,38 +102,35 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchFilter { predicate: (max(ea.ts) > 3:Int32) }
-      └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
         └─BatchExchange { order: [], dist: HashShard(ea.k) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
             │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
             │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-            │     └─BatchFilter { predicate: (ea.k > 2:Int32) AND IsNotNull(ea.k) }
+            │     └─BatchFilter { predicate: (ea.k > 2:Int32) }
             │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
             └─BatchExchange { order: [], dist: Single }
               └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
                 └─BatchExchange { order: [], dist: HashShard(eb.k) }
-                  └─BatchFilter { predicate: (eb.k > 2:Int32) AND IsNotNull(eb.k) }
+                  └─BatchFilter { predicate: (eb.k > 2:Int32) }
                     └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [k, ts], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamFilter { predicate: (max(ea.ts) > 3:Int32) }
       └─StreamProject { exprs: [ea.k, max(ea.ts)] }
         └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-          └─StreamExchange { dist: HashShard(ea.k) }
-            └─StreamUnion { all: true }
-              ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-              │ └─StreamProject { exprs: [ea.k, max(ea.ts), 0:Int32] }
-              │   └─StreamHashAgg { group_key: [ea.k], aggs: [max(ea.ts), count] }
-              │     └─StreamExchange { dist: HashShard(ea.k) }
-              │       └─StreamFilter { predicate: (ea.k > 2:Int32) AND IsNotNull(ea.k) }
-              │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-              └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                └─StreamProject { exprs: [eb.k, max(eb.ts), 1:Int32] }
-                  └─StreamHashAgg { group_key: [eb.k], aggs: [max(eb.ts), count] }
-                    └─StreamExchange { dist: HashShard(eb.k) }
-                      └─StreamFilter { predicate: (eb.k > 2:Int32) AND IsNotNull(eb.k) }
-                        └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+          └─StreamUnion { all: true }
+            ├─StreamProject { exprs: [ea.k, max(ea.ts), 0:Int32] }
+            │ └─StreamHashAgg { group_key: [ea.k], aggs: [max(ea.ts), count] }
+            │   └─StreamExchange { dist: HashShard(ea.k) }
+            │     └─StreamFilter { predicate: (ea.k > 2:Int32) }
+            │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+            └─StreamProject { exprs: [eb.k, max(eb.ts), 1:Int32] }
+              └─StreamHashAgg { group_key: [eb.k], aggs: [max(eb.ts), count] }
+                └─StreamExchange { dist: HashShard(eb.k) }
+                  └─StreamFilter { predicate: (eb.k > 2:Int32) }
+                    └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a NULL group key
   before:
   - tables
@@ -143,7 +139,7 @@
     select k, ts from vu where k is null;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+    └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
       └─BatchExchange { order: [], dist: HashShard(ea.k) }
         └─BatchUnion { all: true }
           ├─BatchExchange { order: [], dist: Single }
@@ -160,20 +156,17 @@
     StreamMaterialize { columns: [k, ts], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [ea.k, max(ea.ts)] }
       └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-        └─StreamExchange { dist: HashShard(ea.k) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-            │ └─StreamProject { exprs: [ea.k, max(ea.ts), 0:Int32] }
-            │   └─StreamHashAgg { group_key: [ea.k], aggs: [max(ea.ts), count] }
-            │     └─StreamExchange { dist: HashShard(ea.k) }
-            │       └─StreamFilter { predicate: IsNull(ea.k) }
-            │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-            └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-              └─StreamProject { exprs: [eb.k, max(eb.ts), 1:Int32] }
-                └─StreamHashAgg { group_key: [eb.k], aggs: [max(eb.ts), count] }
-                  └─StreamExchange { dist: HashShard(eb.k) }
-                    └─StreamFilter { predicate: IsNull(eb.k) }
-                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+        └─StreamUnion { all: true }
+          ├─StreamProject { exprs: [ea.k, max(ea.ts), 0:Int32] }
+          │ └─StreamHashAgg { group_key: [ea.k], aggs: [max(ea.ts), count] }
+          │   └─StreamExchange { dist: HashShard(ea.k) }
+          │     └─StreamFilter { predicate: IsNull(ea.k) }
+          │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+          └─StreamProject { exprs: [eb.k, max(eb.ts), 1:Int32] }
+            └─StreamHashAgg { group_key: [eb.k], aggs: [max(eb.ts), count] }
+              └─StreamExchange { dist: HashShard(eb.k) }
+                └─StreamFilter { predicate: IsNull(eb.k) }
+                  └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: row_number per partition
   before:
   - tables
@@ -205,7 +198,7 @@
       where k + g > 3;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchGroupTopN { order: [ea.k ASC, ea.g ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k, ea.g] }
+    └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k, ea.g] }
       └─BatchExchange { order: [], dist: HashShard(ea.k, ea.g) }
         └─BatchProject { exprs: [ea.k, ea.g, ea.ts] }
           └─BatchFilter { predicate: ((ea.k + ea.g) > 3:Int32) }
@@ -245,7 +238,7 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ev.k = ev.k, output: [ev.k, ev.id] }
-      ├─BatchGroupTopN { order: [ev.k ASC, ev.ts DESC], limit: 1, offset: 0, group_key: [ev.k] }
+      ├─BatchGroupTopN { order: [ev.ts DESC], limit: 1, offset: 0, group_key: [ev.k] }
       │ └─BatchExchange { order: [], dist: HashShard(ev.k) }
       │   └─BatchFilter { predicate: (ev.k = 'x':Varchar) }
       │     └─BatchScan { table: ev, columns: [ev.k, ev.ts], distribution: SomeShard }
@@ -295,7 +288,7 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchFilter { predicate: (max(ea.ts) > 10:Int32) }
-      └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
         └─BatchExchange { order: [], dist: HashShard(ea.k) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
@@ -311,18 +304,15 @@
     └─StreamFilter { predicate: (max(ea.ts) > 10:Int32) }
       └─StreamProject { exprs: [ea.k, max(ea.ts)] }
         └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-          └─StreamExchange { dist: HashShard(ea.k) }
-            └─StreamUnion { all: true }
-              ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-              │ └─StreamProject { exprs: [ea.k, max(ea.ts), 0:Int32] }
-              │   └─StreamHashAgg { group_key: [ea.k], aggs: [max(ea.ts), count] }
-              │     └─StreamExchange { dist: HashShard(ea.k) }
-              │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-              └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                └─StreamProject { exprs: [eb.k, max(eb.ts), 1:Int32] }
-                  └─StreamHashAgg { group_key: [eb.k], aggs: [max(eb.ts), count] }
-                    └─StreamExchange { dist: HashShard(eb.k) }
-                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+          └─StreamUnion { all: true }
+            ├─StreamProject { exprs: [ea.k, max(ea.ts), 0:Int32] }
+            │ └─StreamHashAgg { group_key: [ea.k], aggs: [max(ea.ts), count] }
+            │   └─StreamExchange { dist: HashShard(ea.k) }
+            │     └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+            └─StreamProject { exprs: [eb.k, max(eb.ts), 1:Int32] }
+              └─StreamHashAgg { group_key: [eb.k], aggs: [max(eb.ts), count] }
+                └─StreamExchange { dist: HashShard(eb.k) }
+                  └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: kept - a group key whose equal values may differ (numeric)
   before:
   - tables
@@ -332,7 +322,7 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchFilter { predicate: (en.k::Varchar = '1.00':Varchar) }
-      └─BatchGroupTopN { order: [en.k ASC, en.ts DESC], limit: 1, offset: 0, group_key: [en.k] }
+      └─BatchGroupTopN { order: [en.ts DESC], limit: 1, offset: 0, group_key: [en.k] }
         └─BatchExchange { order: [], dist: HashShard(en.k) }
           └─BatchScan { table: en, columns: [en.k, en.ts], distribution: SomeShard }
   stream_plan: |-
@@ -351,7 +341,7 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchFilter { predicate: (ea.k::Float64 > (Random * 10:Float64)) }
-      └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
         └─BatchExchange { order: [], dist: HashShard(ea.k) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }

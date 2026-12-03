@@ -21,10 +21,11 @@
 - id: setup_off
   sql: |
     create table t (k int primary key, a int, b int, x varchar, y varchar, flag boolean, ts timestamptz);
-- name: off by default - each branch scans the table
+- name: off - each branch scans the table
   before:
   - setup_off
   sql: |
+    set streaming_merge_union_scans = false;
     select a, x from t where a > 0
     union all
     select b, y from t where b > 0;
@@ -322,22 +323,16 @@
   optimized_logical_plan_for_stream: |-
     LogicalProject { exprs: [h.k, $expr1] }
     └─LogicalTopN { order: [$expr2 DESC], limit: 1, offset: 0, group_key: [h.k] }
-      └─LogicalProject { exprs: [h.k, Case((flag = 0:Int64), 'low':Varchar, 'high':Varchar) as $expr1, Case((flag = 0:Int64), 1:Int32, 2:Int32) as $expr2] }
-        └─LogicalFilter { predicate: Case((flag = 0:Int64), (h.a > 0:Int32), (flag = 1:Int64), (h.a > 10:Int32)) }
-          └─LogicalProject { exprs: [h.k, h.a, flag] }
-            └─LogicalExpand { column_subsets: [[h.k, h.a], [h.k, h.a]] }
-              └─LogicalScan { table: h, columns: [h.k, h.a], predicate: ((h.a > 0:Int32) OR (h.a > 10:Int32)) }
+      └─LogicalProject { exprs: [h.k, Case((h.a > 10:Int32), 'high':Varchar, (h.a > 0:Int32), 'low':Varchar) as $expr1, Case((h.a > 10:Int32), 2:Int32, (h.a > 0:Int32), 1:Int32) as $expr2] }
+        └─LogicalScan { table: h, columns: [h.k, h.a], predicate: ((h.a > 10:Int32) OR (h.a > 0:Int32)) }
   stream_plan: |-
     StreamMaterialize { columns: [k, st], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [h.k, $expr1] }
       └─StreamGroupTopN { order: [$expr2 DESC], limit: 1, offset: 0, group_key: [h.k] }
         └─StreamExchange { dist: HashShard(h.k) }
-          └─StreamProject { exprs: [h.k, Case((flag = 0:Int64), 'low':Varchar, 'high':Varchar) as $expr1, Case((flag = 0:Int64), 1:Int32, 2:Int32) as $expr2, h.r, flag] }
-            └─StreamFilter { predicate: Case((flag = 0:Int64), (h.a > 0:Int32), (flag = 1:Int64), (h.a > 10:Int32)) }
-              └─StreamProject { exprs: [h.k, h.a, flag, h.r] }
-                └─StreamExpand { column_subsets: [[h.k, h.a], [h.k, h.a]] }
-                  └─StreamFilter { predicate: ((h.a > 0:Int32) OR (h.a > 10:Int32)) }
-                    └─StreamTableScan { table: h, columns: [h.k, h.a, h.r], stream_scan_type: SnapshotBackfill, stream_key: [h.r], pk: [r], dist: UpstreamHashShard(h.r) }
+          └─StreamProject { exprs: [h.k, Case((h.a > 10:Int32), 'high':Varchar, (h.a > 0:Int32), 'low':Varchar) as $expr1, Case((h.a > 10:Int32), 2:Int32, (h.a > 0:Int32), 1:Int32) as $expr2, h.r] }
+            └─StreamFilter { predicate: ((h.a > 10:Int32) OR (h.a > 0:Int32)) }
+              └─StreamTableScan { table: h, columns: [h.k, h.a, h.r], stream_scan_type: SnapshotBackfill, stream_key: [h.r], pk: [r], dist: UpstreamHashShard(h.r) }
 - name: a branch with a temporal filter, the other two are merged, the table is shared
   before:
   - setup_share

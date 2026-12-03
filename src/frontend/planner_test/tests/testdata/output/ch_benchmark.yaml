@@ -90,50 +90,55 @@
     │ │ ├─LogicalProject { exprs: [item.i_id, item.i_name, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr2] }
     │ │ │ └─LogicalJoin { type: Inner, on: (item.i_id = stock.s_i_id) AND (stock.s_quantity = min(stock.s_quantity)), output: [item.i_id, item.i_name, stock.s_i_id, stock.s_w_id] }
     │ │ │   ├─LogicalJoin { type: Inner, on: (item.i_id = stock.s_i_id), output: all }
-    │ │ │   │ ├─LogicalScan { table: item, output_columns: [item.i_id, item.i_name], required_columns: [item.i_id, item.i_name, item.i_data], predicate: Like(item.i_data, '%b':Varchar) }
-    │ │ │   │ └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity] }
-    │ │ │   └─LogicalAgg { group_key: [stock.s_i_id], aggs: [min(stock.s_quantity)] }
-    │ │ │     └─LogicalJoin { type: Inner, on: (supplier.s_suppkey = $expr1), output: [stock.s_i_id, stock.s_quantity] }
-    │ │ │       ├─LogicalJoin { type: Inner, on: (nation.n_regionkey = region.r_regionkey), output: [supplier.s_suppkey] }
-    │ │ │       │ ├─LogicalJoin { type: Inner, on: (supplier.s_nationkey = nation.n_nationkey), output: [supplier.s_suppkey, nation.n_regionkey] }
-    │ │ │       │ │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
-    │ │ │       │ │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_regionkey] }
-    │ │ │       │ └─LogicalScan { table: region, output_columns: [region.r_regionkey], required_columns: [region.r_regionkey, region.r_name], predicate: (region.r_name >= 'EUROP':Varchar) AND (region.r_name < 'EUROQ':Varchar) }
-    │ │ │       └─LogicalProject { exprs: [stock.s_i_id, stock.s_quantity, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-    │ │ │         └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity] }
-    │ │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey, supplier.s_phone, supplier.s_comment] }
-    │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name, nation.n_regionkey] }
+    │ │ │   │ ├─LogicalScan { table: item, output_columns: [item.i_id, item.i_name], required_columns: [item.i_id, item.i_name, item.i_data], predicate: IsNotNull(item.i_id) AND Like(item.i_data, '%b':Varchar) }
+    │ │ │   │ └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_quantity) AND IsNotNull(stock.s_i_id) }
+    │ │ │   └─LogicalFilter { predicate: IsNotNull(min(stock.s_quantity)) }
+    │ │ │     └─LogicalAgg { group_key: [stock.s_i_id], aggs: [min(stock.s_quantity)] }
+    │ │ │       └─LogicalJoin { type: Inner, on: (supplier.s_suppkey = $expr1), output: [stock.s_i_id, stock.s_quantity] }
+    │ │ │         ├─LogicalJoin { type: Inner, on: (nation.n_regionkey = region.r_regionkey), output: [supplier.s_suppkey] }
+    │ │ │         │ ├─LogicalJoin { type: Inner, on: (supplier.s_nationkey = nation.n_nationkey), output: [supplier.s_suppkey, nation.n_regionkey] }
+    │ │ │         │ │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], predicate: IsNotNull(supplier.s_suppkey) AND IsNotNull(supplier.s_nationkey) }
+    │ │ │         │ │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_regionkey], predicate: IsNotNull(nation.n_regionkey) }
+    │ │ │         │ └─LogicalScan { table: region, output_columns: [region.r_regionkey], required_columns: [region.r_regionkey, region.r_name], predicate: (region.r_name >= 'EUROP':Varchar) AND (region.r_name < 'EUROQ':Varchar) }
+    │ │ │         └─LogicalProject { exprs: [stock.s_i_id, stock.s_quantity, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
+    │ │ │           └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], predicate: IsNotNull(stock.s_i_id) AND IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
+    │ │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey, supplier.s_phone, supplier.s_comment], predicate: IsNotNull(supplier.s_nationkey) }
+    │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name, nation.n_regionkey], predicate: IsNotNull(nation.n_regionkey) }
     └─LogicalScan { table: region, output_columns: [region.r_regionkey], required_columns: [region.r_regionkey, region.r_name], predicate: (region.r_name >= 'EUROP':Varchar) AND (region.r_name < 'EUROQ':Varchar) }
   batch_plan: |-
     BatchExchange { order: [nation.n_name ASC, supplier.s_name ASC, item.i_id ASC], dist: Single }
     └─BatchSort { order: [nation.n_name ASC, supplier.s_name ASC, item.i_id ASC] }
       └─BatchLookupJoin { type: Inner, predicate: nation.n_regionkey = region.r_regionkey AND (region.r_name >= 'EUROP':Varchar) AND (region.r_name < 'EUROQ':Varchar), output: [supplier.s_suppkey, supplier.s_name, nation.n_name, item.i_id, item.i_name, supplier.s_address, supplier.s_phone, supplier.s_comment], lookup table: region }
         └─BatchExchange { order: [], dist: UpstreamHashShard(nation.n_regionkey) }
-          └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [item.i_id, item.i_name, supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, supplier.s_comment, nation.n_name, nation.n_regionkey], lookup table: nation }
+          └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND IsNotNull(nation.n_regionkey), output: [item.i_id, item.i_name, supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, supplier.s_comment, nation.n_name, nation.n_regionkey], lookup table: nation }
             └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-              └─BatchLookupJoin { type: Inner, predicate: $expr2 = supplier.s_suppkey, output: [item.i_id, item.i_name, supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey, supplier.s_phone, supplier.s_comment], lookup table: supplier }
+              └─BatchLookupJoin { type: Inner, predicate: $expr2 = supplier.s_suppkey AND IsNotNull(supplier.s_nationkey), output: [item.i_id, item.i_name, supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey, supplier.s_phone, supplier.s_comment], lookup table: supplier }
                 └─BatchExchange { order: [], dist: UpstreamHashShard($expr2) }
                   └─BatchProject { exprs: [item.i_id, item.i_name, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr2] }
                     └─BatchHashJoin { type: Inner, predicate: item.i_id = stock.s_i_id AND stock.s_quantity = min(stock.s_quantity), output: [item.i_id, item.i_name, stock.s_i_id, stock.s_w_id] }
                       ├─BatchHashJoin { type: Inner, predicate: item.i_id = stock.s_i_id, output: all }
                       │ ├─BatchExchange { order: [], dist: HashShard(item.i_id) }
                       │ │ └─BatchProject { exprs: [item.i_id, item.i_name] }
-                      │ │   └─BatchFilter { predicate: Like(item.i_data, '%b':Varchar) }
+                      │ │   └─BatchFilter { predicate: Like(item.i_data, '%b':Varchar) AND IsNotNull(item.i_id) }
                       │ │     └─BatchScan { table: item, columns: [item.i_id, item.i_name, item.i_data], distribution: UpstreamHashShard(item.i_id) }
                       │ └─BatchExchange { order: [], dist: HashShard(stock.s_i_id) }
-                      │   └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
-                      └─BatchHashAgg { group_key: [stock.s_i_id], aggs: [min(stock.s_quantity)] }
-                        └─BatchExchange { order: [], dist: HashShard(stock.s_i_id) }
-                          └─BatchHashJoin { type: Inner, predicate: supplier.s_suppkey = $expr1, output: [stock.s_i_id, stock.s_quantity] }
-                            ├─BatchExchange { order: [], dist: HashShard(supplier.s_suppkey) }
-                            │ └─BatchLookupJoin { type: Inner, predicate: nation.n_regionkey = region.r_regionkey AND (region.r_name >= 'EUROP':Varchar) AND (region.r_name < 'EUROQ':Varchar), output: [supplier.s_suppkey], lookup table: region }
-                            │   └─BatchExchange { order: [], dist: UpstreamHashShard(nation.n_regionkey) }
-                            │     └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [supplier.s_suppkey, nation.n_regionkey], lookup table: nation }
-                            │       └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-                            │         └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
-                            └─BatchExchange { order: [], dist: HashShard($expr1) }
-                              └─BatchProject { exprs: [stock.s_i_id, stock.s_quantity, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-                                └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+                      │   └─BatchFilter { predicate: IsNotNull(stock.s_i_id) AND IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_quantity) }
+                      │     └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+                      └─BatchFilter { predicate: IsNotNull(min(stock.s_quantity)) }
+                        └─BatchHashAgg { group_key: [stock.s_i_id], aggs: [min(stock.s_quantity)] }
+                          └─BatchExchange { order: [], dist: HashShard(stock.s_i_id) }
+                            └─BatchHashJoin { type: Inner, predicate: supplier.s_suppkey = $expr1, output: [stock.s_i_id, stock.s_quantity] }
+                              ├─BatchExchange { order: [], dist: HashShard(supplier.s_suppkey) }
+                              │ └─BatchLookupJoin { type: Inner, predicate: nation.n_regionkey = region.r_regionkey AND (region.r_name >= 'EUROP':Varchar) AND (region.r_name < 'EUROQ':Varchar), output: [supplier.s_suppkey], lookup table: region }
+                              │   └─BatchExchange { order: [], dist: UpstreamHashShard(nation.n_regionkey) }
+                              │     └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND IsNotNull(nation.n_regionkey), output: [supplier.s_suppkey, nation.n_regionkey], lookup table: nation }
+                              │       └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
+                              │         └─BatchFilter { predicate: IsNotNull(supplier.s_nationkey) AND IsNotNull(supplier.s_suppkey) }
+                              │           └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
+                              └─BatchExchange { order: [], dist: HashShard($expr1) }
+                                └─BatchProject { exprs: [stock.s_i_id, stock.s_quantity, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
+                                  └─BatchFilter { predicate: IsNotNull(stock.s_i_id) AND IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
+                                    └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
   stream_plan: |-
     StreamMaterialize { columns: [s_suppkey, s_name, n_name, i_id, i_name, s_address, s_phone, s_comment, stock.s_i_id(hidden), stock.s_w_id(hidden), min(stock.s_quantity)(hidden), $expr2(hidden), region.r_regionkey(hidden), supplier.s_nationkey(hidden)], stream_key: [stock.s_i_id, stock.s_w_id, min(stock.s_quantity), region.r_regionkey, supplier.s_nationkey, $expr2], pk_columns: [n_name, s_name, i_id, stock.s_i_id, stock.s_w_id, min(stock.s_quantity), region.r_regionkey, supplier.s_nationkey, $expr2], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(stock.s_i_id, stock.s_w_id, min(stock.s_quantity), $expr2, region.r_regionkey, supplier.s_nationkey) }
@@ -388,10 +393,10 @@
       └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_o_id = orders.o_id), output: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, orders.o_entry_d, order_line.ol_amount] }
         ├─LogicalJoin { type: Inner, on: (new_order.no_w_id = orders.o_w_id) AND (new_order.no_d_id = orders.o_d_id) AND (new_order.no_o_id = orders.o_id), output: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
         │ ├─LogicalJoin { type: Inner, on: (customer.c_id = orders.o_c_id) AND (customer.c_w_id = orders.o_w_id) AND (customer.c_d_id = orders.o_d_id), output: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
-        │ │ ├─LogicalScan { table: customer, output_columns: [customer.c_id, customer.c_d_id, customer.c_w_id], required_columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], predicate: (customer.c_state >= 'a':Varchar) AND (customer.c_state < 'b':Varchar) }
-        │ │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: (orders.o_entry_d > '2007-01-02 00:00:00':Timestamp) }
+        │ │ ├─LogicalScan { table: customer, output_columns: [customer.c_id, customer.c_d_id, customer.c_w_id], required_columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], predicate: IsNotNull(customer.c_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_w_id) AND (customer.c_state >= 'a':Varchar) AND (customer.c_state < 'b':Varchar) }
+        │ │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: IsNotNull(orders.o_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_c_id) AND (orders.o_entry_d > '2007-01-02 00:00:00':Timestamp) }
         │ └─LogicalScan { table: new_order, columns: [new_order.no_o_id, new_order.no_d_id, new_order.no_w_id] }
-        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount] }
+        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) }
   batch_plan: |-
     BatchExchange { order: [sum(order_line.ol_amount) DESC, orders.o_entry_d ASC], dist: Single }
     └─BatchProject { exprs: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, sum(order_line.ol_amount), orders.o_entry_d] }
@@ -405,13 +410,14 @@
               │     └─BatchHashJoin { type: Inner, predicate: customer.c_id = orders.o_c_id AND customer.c_w_id = orders.o_w_id AND customer.c_d_id = orders.o_d_id, output: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
               │       ├─BatchExchange { order: [], dist: HashShard(customer.c_d_id, customer.c_w_id, customer.c_id) }
               │       │ └─BatchProject { exprs: [customer.c_id, customer.c_d_id, customer.c_w_id] }
-              │       │   └─BatchFilter { predicate: (customer.c_state >= 'a':Varchar) AND (customer.c_state < 'b':Varchar) }
+              │       │   └─BatchFilter { predicate: (customer.c_state >= 'a':Varchar) AND (customer.c_state < 'b':Varchar) AND IsNotNull(customer.c_w_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_id) }
               │       │     └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
               │       └─BatchExchange { order: [], dist: HashShard(orders.o_d_id, orders.o_w_id, orders.o_c_id) }
-              │         └─BatchFilter { predicate: (orders.o_entry_d > '2007-01-02 00:00:00':Timestamp) }
+              │         └─BatchFilter { predicate: IsNotNull(orders.o_c_id) AND (orders.o_entry_d > '2007-01-02 00:00:00':Timestamp) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_id) }
               │           └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
               └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id) }
-                └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                  └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [ol_o_id, ol_w_id, ol_d_id, revenue, o_entry_d], stream_key: [o_entry_d, ol_o_id, ol_d_id, ol_w_id], pk_columns: [revenue, o_entry_d, ol_o_id, ol_d_id, ol_w_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, Case((count(order_line.ol_amount) = 0:Int64), null:Decimal, sum(order_line.ol_amount)) as $expr1, orders.o_entry_d] }
@@ -533,9 +539,9 @@
   optimized_logical_plan_for_batch: |-
     LogicalAgg { group_key: [orders.o_ol_cnt], aggs: [count] }
     └─LogicalJoin { type: LeftSemi, on: (orders.o_id = order_line.ol_o_id) AND (orders.o_w_id = order_line.ol_w_id) AND (orders.o_d_id = order_line.ol_d_id) AND (order_line.ol_delivery_d >= orders.o_entry_d), output: [orders.o_ol_cnt] }
-      ├─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_ol_cnt], predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d < '2032-01-02 00:00:00':Timestamp) }
+      ├─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_ol_cnt], predicate: IsNotNull(orders.o_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d < '2032-01-02 00:00:00':Timestamp) }
       └─LogicalProject { exprs: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_delivery_d] }
-        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d] }
+        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) }
   batch_plan: |-
     BatchExchange { order: [orders.o_ol_cnt ASC], dist: Single }
     └─BatchSort { order: [orders.o_ol_cnt ASC] }
@@ -543,11 +549,12 @@
         └─BatchExchange { order: [], dist: HashShard(orders.o_ol_cnt) }
           └─BatchHashJoin { type: LeftSemi, predicate: orders.o_id = order_line.ol_o_id AND orders.o_w_id = order_line.ol_w_id AND orders.o_d_id = order_line.ol_d_id AND (order_line.ol_delivery_d >= orders.o_entry_d), output: [orders.o_ol_cnt] }
             ├─BatchExchange { order: [], dist: HashShard(orders.o_id, orders.o_w_id, orders.o_d_id) }
-            │ └─BatchFilter { predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d < '2032-01-02 00:00:00':Timestamp) }
+            │ └─BatchFilter { predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d < '2032-01-02 00:00:00':Timestamp) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_id) }
             │   └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_ol_cnt], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
             └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id) }
               └─BatchProject { exprs: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_delivery_d] }
-                └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                  └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [o_ol_cnt, order_count], stream_key: [o_ol_cnt], pk_columns: [o_ol_cnt], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [orders.o_ol_cnt], aggs: [count] }
@@ -632,12 +639,12 @@
       │ │ │ └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = stock.s_w_id) AND (order_line.ol_i_id = stock.s_i_id), output: [customer.c_state, order_line.ol_amount, stock.s_i_id, stock.s_w_id] }
       │ │ │   ├─LogicalJoin { type: Inner, on: (order_line.ol_o_id = orders.o_id) AND (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id), output: [customer.c_state, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount] }
       │ │ │   │ ├─LogicalJoin { type: Inner, on: (customer.c_id = orders.o_c_id) AND (customer.c_w_id = orders.o_w_id) AND (customer.c_d_id = orders.o_d_id), output: [customer.c_state, orders.o_id, orders.o_d_id, orders.o_w_id] }
-      │ │ │   │ │ ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state] }
-      │ │ │   │ │ └─LogicalScan { table: orders, output_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id], required_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) }
-      │ │ │   │ └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount] }
-      │ │ │   └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id] }
+      │ │ │   │ │ ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], predicate: IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64) AND IsNotNull(customer.c_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_w_id) }
+      │ │ │   │ │ └─LogicalScan { table: orders, output_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id], required_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: IsNotNull(orders.o_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_c_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) }
+      │ │ │   │ └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount], predicate: IsNotNull(((order_line.ol_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) }
+      │ │ │   └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
       │ │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
-      │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name, nation.n_regionkey] }
+      │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name, nation.n_regionkey], predicate: IsNotNull(nation.n_regionkey) }
       └─LogicalScan { table: region, output_columns: [region.r_regionkey], required_columns: [region.r_regionkey, region.r_name], predicate: (region.r_name = 'EUROPE':Varchar) }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
@@ -645,24 +652,26 @@
       └─BatchExchange { order: [], dist: HashShard(nation.n_name) }
         └─BatchLookupJoin { type: Inner, predicate: nation.n_regionkey = region.r_regionkey AND (region.r_name = 'EUROPE':Varchar), output: [nation.n_name, order_line.ol_amount], lookup table: region }
           └─BatchExchange { order: [], dist: UpstreamHashShard(nation.n_regionkey) }
-            └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [order_line.ol_amount, nation.n_name, nation.n_regionkey], lookup table: nation }
+            └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND IsNotNull(nation.n_regionkey), output: [order_line.ol_amount, nation.n_name, nation.n_regionkey], lookup table: nation }
               └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
                 └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey AND $expr2 = supplier.s_nationkey, output: [order_line.ol_amount, supplier.s_nationkey], lookup table: supplier }
                   └─BatchExchange { order: [], dist: UpstreamHashShard($expr1) }
                     └─BatchProject { exprs: [order_line.ol_amount, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1, (Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64 as $expr2] }
-                      └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = stock.s_w_id AND order_line.ol_i_id = stock.s_i_id, output: [customer.c_state, order_line.ol_amount, stock.s_i_id, stock.s_w_id], lookup table: stock }
+                      └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = stock.s_w_id AND order_line.ol_i_id = stock.s_i_id AND IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64), output: [customer.c_state, order_line.ol_amount, stock.s_i_id, stock.s_w_id], lookup table: stock }
                         └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_i_id) }
                           └─BatchHashJoin { type: Inner, predicate: orders.o_id = order_line.ol_o_id AND orders.o_w_id = order_line.ol_w_id AND orders.o_d_id = order_line.ol_d_id, output: [customer.c_state, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount] }
                             ├─BatchExchange { order: [], dist: HashShard(orders.o_id, orders.o_d_id, orders.o_w_id) }
                             │ └─BatchHashJoin { type: Inner, predicate: customer.c_id = orders.o_c_id AND customer.c_w_id = orders.o_w_id AND customer.c_d_id = orders.o_d_id, output: [customer.c_state, orders.o_id, orders.o_d_id, orders.o_w_id] }
                             │   ├─BatchExchange { order: [], dist: HashShard(customer.c_d_id, customer.c_w_id, customer.c_id) }
-                            │   │ └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
+                            │   │ └─BatchFilter { predicate: IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64) AND IsNotNull(customer.c_w_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_id) }
+                            │   │   └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
                             │   └─BatchExchange { order: [], dist: HashShard(orders.o_d_id, orders.o_w_id, orders.o_c_id) }
                             │     └─BatchProject { exprs: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id] }
-                            │       └─BatchFilter { predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) }
+                            │       └─BatchFilter { predicate: IsNotNull(orders.o_c_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_id) }
                             │         └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
                             └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id) }
-                              └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount], distribution: SomeShard }
+                              └─BatchFilter { predicate: IsNotNull(((order_line.ol_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                                └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [n_name, revenue], stream_key: [n_name], pk_columns: [n_name], pk_conflict: NoCheck }
     └─StreamProject { exprs: [nation.n_name, Case((count(order_line.ol_amount) = 0:Int64), null:Decimal, sum(order_line.ol_amount)) as $expr3] }
@@ -931,37 +940,38 @@
         │   │ │ └─LogicalJoin { type: Inner, on: (customer.c_id = orders.o_c_id) AND (customer.c_w_id = orders.o_w_id) AND (customer.c_d_id = orders.o_d_id), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_entry_d, customer.c_state] }
         │   │ │   ├─LogicalJoin { type: Inner, on: (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_o_id = orders.o_id), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d] }
         │   │ │   │ ├─LogicalJoin { type: Inner, on: (order_line.ol_supply_w_id = stock.s_w_id) AND (order_line.ol_i_id = stock.s_i_id), output: [stock.s_i_id, stock.s_w_id, order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount] }
-        │   │ │   │ │ ├─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id] }
-        │   │ │   │ │ └─LogicalScan { table: order_line, output_columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], required_columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount, order_line.ol_delivery_d], predicate: (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d <= '2032-01-02 00:00:00':Timestamp) }
-        │   │ │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d] }
-        │   │ │   └─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state] }
-        │   │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
-        │   └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name] }
-        └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name] }
+        │   │ │   │ │ ├─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_i_id) AND IsNotNull(stock.s_w_id) }
+        │   │ │   │ │ └─LogicalScan { table: order_line, output_columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], required_columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount, order_line.ol_delivery_d], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(((order_line.ol_supply_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_supply_w_id) AND (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d <= '2032-01-02 00:00:00':Timestamp) }
+        │   │ │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: IsNotNull(orders.o_c_id) }
+        │   │ │   └─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], predicate: IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64) }
+        │   │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], predicate: IsNotNull(supplier.s_nationkey) }
+        │   └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name], predicate: In(nation.n_name, 'JAPAN':Varchar, 'CHINA':Varchar) }
+        └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name], predicate: In(nation.n_name, 'CHINA':Varchar, 'JAPAN':Varchar) }
   batch_plan: |-
     BatchExchange { order: [supplier.s_nationkey ASC, $expr3 ASC, $expr4 ASC], dist: Single }
     └─BatchSort { order: [supplier.s_nationkey ASC, $expr3 ASC, $expr4 ASC] }
       └─BatchHashAgg { group_key: [supplier.s_nationkey, $expr3, $expr4], aggs: [sum(order_line.ol_amount)] }
         └─BatchExchange { order: [], dist: HashShard(supplier.s_nationkey, $expr3, $expr4) }
           └─BatchProject { exprs: [supplier.s_nationkey, Substr(customer.c_state, 1:Int32, 1:Int32) as $expr3, Extract('YEAR':Varchar, orders.o_entry_d) as $expr4, order_line.ol_amount] }
-            └─BatchLookupJoin { type: Inner, predicate: $expr2 = nation.n_nationkey AND (((nation.n_name = 'JAPAN':Varchar) AND (nation.n_name = 'CHINA':Varchar)) OR ((nation.n_name = 'CHINA':Varchar) AND (nation.n_name = 'JAPAN':Varchar))), output: [supplier.s_nationkey, order_line.ol_amount, orders.o_entry_d, customer.c_state], lookup table: nation }
+            └─BatchLookupJoin { type: Inner, predicate: $expr2 = nation.n_nationkey AND (((nation.n_name = 'JAPAN':Varchar) AND (nation.n_name = 'CHINA':Varchar)) OR ((nation.n_name = 'CHINA':Varchar) AND (nation.n_name = 'JAPAN':Varchar))) AND In(nation.n_name, 'CHINA':Varchar, 'JAPAN':Varchar), output: [supplier.s_nationkey, order_line.ol_amount, orders.o_entry_d, customer.c_state], lookup table: nation }
               └─BatchExchange { order: [], dist: UpstreamHashShard($expr2) }
                 └─BatchProject { exprs: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey, nation.n_name, (Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64 as $expr2] }
-                  └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey, nation.n_name], lookup table: nation }
+                  └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND In(nation.n_name, 'JAPAN':Varchar, 'CHINA':Varchar), output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey, nation.n_name], lookup table: nation }
                     └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-                      └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey, output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey], lookup table: supplier }
+                      └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey AND IsNotNull(supplier.s_nationkey), output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey], lookup table: supplier }
                         └─BatchExchange { order: [], dist: UpstreamHashShard($expr1) }
                           └─BatchProject { exprs: [order_line.ol_amount, orders.o_entry_d, customer.c_state, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-                            └─BatchLookupJoin { type: Inner, predicate: orders.o_w_id = customer.c_w_id AND orders.o_d_id = customer.c_d_id AND orders.o_c_id = customer.c_id, output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_entry_d, customer.c_state], lookup table: customer }
+                            └─BatchLookupJoin { type: Inner, predicate: orders.o_w_id = customer.c_w_id AND orders.o_d_id = customer.c_d_id AND orders.o_c_id = customer.c_id AND IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_entry_d, customer.c_state], lookup table: customer }
                               └─BatchExchange { order: [], dist: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_c_id) }
-                                └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = orders.o_w_id AND order_line.ol_d_id = orders.o_d_id AND order_line.ol_o_id = orders.o_id, output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], lookup table: orders }
+                                └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = orders.o_w_id AND order_line.ol_d_id = orders.o_d_id AND order_line.ol_o_id = orders.o_id AND IsNotNull(orders.o_c_id), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], lookup table: orders }
                                   └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id) }
                                     └─BatchHashJoin { type: Inner, predicate: stock.s_w_id = order_line.ol_supply_w_id AND stock.s_i_id = order_line.ol_i_id, output: [stock.s_i_id, stock.s_w_id, order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount] }
                                       ├─BatchExchange { order: [], dist: HashShard(stock.s_i_id, stock.s_w_id) }
-                                      │ └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+                                      │ └─BatchFilter { predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_w_id) AND IsNotNull(stock.s_i_id) }
+                                      │   └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
                                       └─BatchExchange { order: [], dist: HashShard(order_line.ol_i_id, order_line.ol_supply_w_id) }
                                         └─BatchProject { exprs: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount] }
-                                          └─BatchFilter { predicate: (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d <= '2032-01-02 00:00:00':Timestamp) }
+                                          └─BatchFilter { predicate: IsNotNull(((order_line.ol_supply_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_supply_w_id) AND (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d <= '2032-01-02 00:00:00':Timestamp) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
                                             └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount, order_line.ol_delivery_d], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [supp_nation, cust_nation, l_year, revenue], stream_key: [supp_nation, cust_nation, l_year], pk_columns: [supp_nation, cust_nation, l_year], pk_conflict: NoCheck }
@@ -992,13 +1002,15 @@
                 │     │         └─StreamExchange { dist: HashShard(customer.c_d_id, customer.c_w_id, customer.c_id) }
                 │     │           └─StreamTableScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], stream_scan_type: SnapshotBackfill, stream_key: [customer.c_w_id, customer.c_d_id, customer.c_id], pk: [c_w_id, c_d_id, c_id], dist: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
                 │     └─StreamExchange { dist: HashShard(nation.n_nationkey) }
-                │       └─StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) }
+                │       └─StreamFilter { predicate: In(nation.n_name, 'CHINA':Varchar, 'JAPAN':Varchar) }
+                │         └─StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) }
                 └─StreamExchange { dist: HashShard(supplier.s_suppkey) }
                   └─StreamHashJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [supplier.s_suppkey, supplier.s_nationkey, nation.n_name, nation.n_nationkey] }
                     ├─StreamExchange { dist: HashShard(supplier.s_nationkey) }
                     │ └─StreamTableScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], stream_scan_type: SnapshotBackfill, stream_key: [supplier.s_suppkey], pk: [s_suppkey], dist: UpstreamHashShard(supplier.s_suppkey) }
                     └─StreamExchange { dist: HashShard(nation.n_nationkey) }
-                      └─StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) }
+                      └─StreamFilter { predicate: In(nation.n_name, 'JAPAN':Varchar, 'CHINA':Varchar) }
+                        └─StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [supp_nation, cust_nation, l_year, revenue], stream_key: [supp_nation, cust_nation, l_year], pk_columns: [supp_nation, cust_nation, l_year], pk_conflict: NoCheck }
@@ -1061,9 +1073,10 @@
     └── BatchPlanNode
 
     Fragment 10
-    StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) } { tables: [ StreamScan: 25 ] }
-    ├── Upstream
-    └── BatchPlanNode
+    StreamFilter { predicate: In(nation.n_name, 'CHINA':Varchar, 'JAPAN':Varchar) }
+    └── StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) } { tables: [ StreamScan: 25 ] }
+        ├── Upstream
+        └── BatchPlanNode
 
     Fragment 11
     StreamHashJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [supplier.s_suppkey, supplier.s_nationkey, nation.n_name, nation.n_nationkey] } { tables: [ HashJoinLeft: 26, HashJoinDegreeLeft: 27, HashJoinRight: 28, HashJoinDegreeRight: 29 ] }
@@ -1076,9 +1089,10 @@
     └── BatchPlanNode
 
     Fragment 13
-    StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) } { tables: [ StreamScan: 31 ] }
-    ├── Upstream
-    └── BatchPlanNode
+    StreamFilter { predicate: In(nation.n_name, 'JAPAN':Varchar, 'CHINA':Varchar) }
+    └── StreamTableScan { table: nation, columns: [nation.n_nationkey, nation.n_name], stream_scan_type: SnapshotBackfill, stream_key: [nation.n_nationkey], pk: [n_nationkey], dist: UpstreamHashShard(nation.n_nationkey) } { tables: [ StreamScan: 31 ] }
+        ├── Upstream
+        └── BatchPlanNode
 
     Table 0 { columns: [ supplier_s_nationkey, $expr3, $expr4, sum(order_line_ol_amount), count(order_line_ol_amount), count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC ], value indices: [ 3, 4, 5 ], distribution key: [ 0, 1, 2 ], read pk prefix len hint: 3 }
 
@@ -1187,13 +1201,13 @@
           │ │   │ │   │ ├─LogicalJoin { type: Inner, on: (order_line.ol_i_id = stock.s_i_id) AND (order_line.ol_supply_w_id = stock.s_w_id) AND (item.i_id = order_line.ol_i_id), output: [stock.s_i_id, stock.s_w_id, order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount] }
           │ │   │ │   │ │ ├─LogicalJoin { type: Inner, on: (item.i_id = stock.s_i_id), output: all }
           │ │   │ │   │ │ │ ├─LogicalScan { table: item, columns: [item.i_id], predicate: (item.i_id < 1000:Int32) }
-          │ │   │ │   │ │ │ └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: (stock.s_i_id < 1000:Int32) }
-          │ │   │ │   │ │ └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_i_id < 1000:Int32) }
-          │ │   │ │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d <= '2032-01-02 00:00:00':Timestamp) }
-          │ │   │ │   └─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state] }
-          │ │   │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
+          │ │   │ │   │ │ │ └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_w_id) AND (stock.s_i_id < 1000:Int32) }
+          │ │   │ │   │ │ └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(((order_line.ol_supply_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_supply_w_id) AND IsNotNull(order_line.ol_i_id) AND (order_line.ol_i_id < 1000:Int32) }
+          │ │   │ │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: IsNotNull(orders.o_c_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d <= '2032-01-02 00:00:00':Timestamp) }
+          │ │   │ │   └─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state], predicate: IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64) }
+          │ │   │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], predicate: IsNotNull(supplier.s_nationkey) }
           │ │   └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name] }
-          │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_regionkey] }
+          │ └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_regionkey], predicate: IsNotNull(nation.n_regionkey) }
           └─LogicalScan { table: region, output_columns: [region.r_regionkey], required_columns: [region.r_regionkey, region.r_name], predicate: (region.r_name = 'ASIA':Varchar) }
   batch_plan: |-
     BatchExchange { order: [$expr3 ASC], dist: Single }
@@ -1204,17 +1218,17 @@
             └─BatchProject { exprs: [Extract('YEAR':Varchar, orders.o_entry_d) as $expr3, Case((nation.n_name = 'INDIA':Varchar), order_line.ol_amount, 0:Decimal) as $expr4, order_line.ol_amount] }
               └─BatchLookupJoin { type: Inner, predicate: nation.n_regionkey = region.r_regionkey AND (region.r_name = 'ASIA':Varchar), output: [order_line.ol_amount, orders.o_entry_d, nation.n_name], lookup table: region }
                 └─BatchExchange { order: [], dist: UpstreamHashShard(nation.n_regionkey) }
-                  └─BatchLookupJoin { type: Inner, predicate: $expr2 = nation.n_nationkey, output: [order_line.ol_amount, orders.o_entry_d, nation.n_name, nation.n_regionkey], lookup table: nation }
+                  └─BatchLookupJoin { type: Inner, predicate: $expr2 = nation.n_nationkey AND IsNotNull(nation.n_regionkey), output: [order_line.ol_amount, orders.o_entry_d, nation.n_name, nation.n_regionkey], lookup table: nation }
                     └─BatchExchange { order: [], dist: UpstreamHashShard($expr2) }
                       └─BatchProject { exprs: [order_line.ol_amount, orders.o_entry_d, nation.n_name, (Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64 as $expr2] }
                         └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, nation.n_name], lookup table: nation }
                           └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-                            └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey, output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey], lookup table: supplier }
+                            └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey AND IsNotNull(supplier.s_nationkey), output: [order_line.ol_amount, orders.o_entry_d, customer.c_state, supplier.s_nationkey], lookup table: supplier }
                               └─BatchExchange { order: [], dist: UpstreamHashShard($expr1) }
                                 └─BatchProject { exprs: [order_line.ol_amount, orders.o_entry_d, customer.c_state, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-                                  └─BatchLookupJoin { type: Inner, predicate: orders.o_w_id = customer.c_w_id AND orders.o_d_id = customer.c_d_id AND orders.o_c_id = customer.c_id, output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_entry_d, customer.c_state], lookup table: customer }
+                                  └─BatchLookupJoin { type: Inner, predicate: orders.o_w_id = customer.c_w_id AND orders.o_d_id = customer.c_d_id AND orders.o_c_id = customer.c_id AND IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_entry_d, customer.c_state], lookup table: customer }
                                     └─BatchExchange { order: [], dist: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_c_id) }
-                                      └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = orders.o_w_id AND order_line.ol_d_id = orders.o_d_id AND order_line.ol_o_id = orders.o_id AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d <= '2032-01-02 00:00:00':Timestamp), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], lookup table: orders }
+                                      └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = orders.o_w_id AND order_line.ol_d_id = orders.o_d_id AND order_line.ol_o_id = orders.o_id AND IsNotNull(orders.o_c_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND (orders.o_entry_d <= '2032-01-02 00:00:00':Timestamp), output: [stock.s_i_id, stock.s_w_id, order_line.ol_amount, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], lookup table: orders }
                                         └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id) }
                                           └─BatchHashJoin { type: Inner, predicate: stock.s_i_id = order_line.ol_i_id AND stock.s_w_id = order_line.ol_supply_w_id AND item.i_id = order_line.ol_i_id, output: [stock.s_i_id, stock.s_w_id, order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount] }
                                             ├─BatchExchange { order: [], dist: HashShard(item.i_id, stock.s_w_id) }
@@ -1222,10 +1236,10 @@
                                             │   ├─BatchExchange { order: [], dist: HashShard(item.i_id) }
                                             │   │ └─BatchScan { table: item, columns: [item.i_id], scan_ranges: [item.i_id < Int32(1000)], distribution: UpstreamHashShard(item.i_id) }
                                             │   └─BatchExchange { order: [], dist: HashShard(stock.s_i_id) }
-                                            │     └─BatchFilter { predicate: (stock.s_i_id < 1000:Int32) }
+                                            │     └─BatchFilter { predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_w_id) AND (stock.s_i_id < 1000:Int32) }
                                             │       └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
                                             └─BatchExchange { order: [], dist: HashShard(order_line.ol_i_id, order_line.ol_supply_w_id) }
-                                              └─BatchFilter { predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_i_id < 1000:Int32) }
+                                              └─BatchFilter { predicate: IsNotNull(((order_line.ol_supply_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_supply_w_id) AND IsNotNull(order_line.ol_i_id) AND (order_line.ol_i_id < 1000:Int32) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
                                                 └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [l_year, mkt_share], stream_key: [l_year], pk_columns: [l_year], pk_conflict: NoCheck }
@@ -1258,7 +1272,7 @@
               │     │         │     └─StreamFilter { predicate: (stock.s_i_id < 1000:Int32) }
               │     │         │       └─StreamTableScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], stream_scan_type: SnapshotBackfill, stream_key: [stock.s_w_id, stock.s_i_id], pk: [s_w_id, s_i_id], dist: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
               │     │         └─StreamExchange { dist: HashShard(order_line.ol_i_id, order_line.ol_supply_w_id) }
-              │     │           └─StreamFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_i_id) AND (order_line.ol_i_id < 1000:Int32) }
+              │     │           └─StreamFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND (order_line.ol_i_id < 1000:Int32) }
               │     │             └─StreamTableScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount, order_line.ol_number], stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
               │     └─StreamExchange { dist: HashShard(supplier.s_suppkey) }
               │       └─StreamHashJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [supplier.s_suppkey, nation.n_name, supplier.s_nationkey, nation.n_nationkey] }
@@ -1341,7 +1355,7 @@
         └── BatchPlanNode
 
     Fragment 11
-    StreamFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_i_id) AND (order_line.ol_i_id < 1000:Int32) }
+    StreamFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND (order_line.ol_i_id < 1000:Int32) }
     └── StreamTableScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount, order_line.ol_number], stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) } { tables: [ StreamScan: 29 ] }
         ├── Upstream
         └── BatchPlanNode
@@ -1498,11 +1512,11 @@
         │ │ └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_o_id = orders.o_id), output: [order_line.ol_amount, stock.s_i_id, stock.s_w_id, orders.o_entry_d] }
         │ │   ├─LogicalJoin { type: Inner, on: (order_line.ol_i_id = stock.s_i_id) AND (order_line.ol_supply_w_id = stock.s_w_id), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount, stock.s_i_id, stock.s_w_id] }
         │ │   │ ├─LogicalJoin { type: Inner, on: (order_line.ol_i_id = item.i_id), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount] }
-        │ │   │ │ ├─LogicalScan { table: item, output_columns: [item.i_id], required_columns: [item.i_id, item.i_data], predicate: Like(item.i_data, '%BB':Varchar) }
-        │ │   │ │ └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount] }
-        │ │   │ └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id] }
+        │ │   │ │ ├─LogicalScan { table: item, output_columns: [item.i_id], required_columns: [item.i_id, item.i_data], predicate: IsNotNull(item.i_id) AND Like(item.i_data, '%BB':Varchar) }
+        │ │   │ │ └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(((order_line.ol_supply_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_supply_w_id) AND IsNotNull(order_line.ol_i_id) }
+        │ │   │ └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
         │ │   └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
-        │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
+        │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], predicate: IsNotNull(supplier.s_nationkey) }
         └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name] }
   batch_plan: |-
     BatchExchange { order: [nation.n_name ASC, $expr2 DESC], dist: Single }
@@ -1512,20 +1526,21 @@
           └─BatchProject { exprs: [nation.n_name, Extract('YEAR':Varchar, orders.o_entry_d) as $expr2, order_line.ol_amount] }
             └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey, output: [order_line.ol_amount, orders.o_entry_d, nation.n_name], lookup table: nation }
               └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-                └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey, output: [order_line.ol_amount, orders.o_entry_d, supplier.s_nationkey], lookup table: supplier }
+                └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey AND IsNotNull(supplier.s_nationkey), output: [order_line.ol_amount, orders.o_entry_d, supplier.s_nationkey], lookup table: supplier }
                   └─BatchExchange { order: [], dist: UpstreamHashShard($expr1) }
                     └─BatchProject { exprs: [order_line.ol_amount, orders.o_entry_d, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
                       └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = orders.o_w_id AND order_line.ol_d_id = orders.o_d_id AND order_line.ol_o_id = orders.o_id, output: [order_line.ol_amount, stock.s_i_id, stock.s_w_id, orders.o_entry_d], lookup table: orders }
                         └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id) }
-                          └─BatchLookupJoin { type: Inner, predicate: order_line.ol_supply_w_id = stock.s_w_id AND order_line.ol_i_id = stock.s_i_id, output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount, stock.s_i_id, stock.s_w_id], lookup table: stock }
+                          └─BatchLookupJoin { type: Inner, predicate: order_line.ol_supply_w_id = stock.s_w_id AND order_line.ol_i_id = stock.s_i_id AND IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount, stock.s_i_id, stock.s_w_id], lookup table: stock }
                             └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_supply_w_id, order_line.ol_i_id) }
                               └─BatchHashJoin { type: Inner, predicate: item.i_id = order_line.ol_i_id, output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount] }
                                 ├─BatchExchange { order: [], dist: HashShard(item.i_id) }
                                 │ └─BatchProject { exprs: [item.i_id] }
-                                │   └─BatchFilter { predicate: Like(item.i_data, '%BB':Varchar) }
+                                │   └─BatchFilter { predicate: Like(item.i_data, '%BB':Varchar) AND IsNotNull(item.i_id) }
                                 │     └─BatchScan { table: item, columns: [item.i_id, item.i_data], distribution: UpstreamHashShard(item.i_id) }
                                 └─BatchExchange { order: [], dist: HashShard(order_line.ol_i_id) }
-                                  └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], distribution: SomeShard }
+                                  └─BatchFilter { predicate: IsNotNull(((order_line.ol_supply_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_supply_w_id) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                                    └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_supply_w_id, order_line.ol_amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [n_name, l_year, sum_profit], stream_key: [n_name, l_year], pk_columns: [n_name, l_year], pk_conflict: NoCheck }
     └─StreamProject { exprs: [nation.n_name, $expr2, Case((count(order_line.ol_amount) = 0:Int64), null:Decimal, sum(order_line.ol_amount)) as $expr3] }
@@ -1708,9 +1723,9 @@
         ├─LogicalProject { exprs: [customer.c_id, customer.c_last, customer.c_city, customer.c_phone, order_line.ol_amount, (Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64 as $expr1] }
         │ └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_o_id = orders.o_id) AND (orders.o_entry_d <= order_line.ol_delivery_d), output: [customer.c_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone, order_line.ol_amount] }
         │   ├─LogicalJoin { type: Inner, on: (customer.c_id = orders.o_c_id) AND (customer.c_w_id = orders.o_w_id) AND (customer.c_d_id = orders.o_d_id), output: [customer.c_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone, orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
-        │   │ ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone] }
-        │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) }
-        │   └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, order_line.ol_amount] }
+        │   │ ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone], predicate: IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64) AND IsNotNull(customer.c_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_w_id) }
+        │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], predicate: IsNotNull(orders.o_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_c_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) }
+        │   └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, order_line.ol_amount], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) }
         └─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name] }
   batch_plan: |-
     BatchExchange { order: [sum(order_line.ol_amount) DESC], dist: Single }
@@ -1725,12 +1740,14 @@
                     ├─BatchExchange { order: [], dist: HashShard(orders.o_id, orders.o_d_id, orders.o_w_id) }
                     │ └─BatchHashJoin { type: Inner, predicate: customer.c_id = orders.o_c_id AND customer.c_w_id = orders.o_w_id AND customer.c_d_id = orders.o_d_id, output: [customer.c_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone, orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
                     │   ├─BatchExchange { order: [], dist: HashShard(customer.c_d_id, customer.c_w_id, customer.c_id) }
-                    │   │ └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
+                    │   │ └─BatchFilter { predicate: IsNotNull((Ascii(Substr(customer.c_state, 1:Int32, 1:Int32)) - 65:Int32)::Int64) AND IsNotNull(customer.c_w_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_id) }
+                    │   │   └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last, customer.c_city, customer.c_state, customer.c_phone], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
                     │   └─BatchExchange { order: [], dist: HashShard(orders.o_d_id, orders.o_w_id, orders.o_c_id) }
-                    │     └─BatchFilter { predicate: (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) }
+                    │     └─BatchFilter { predicate: IsNotNull(orders.o_c_id) AND (orders.o_entry_d >= '2007-01-02 00:00:00':Timestamp) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_id) }
                     │       └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
                     └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id) }
-                      └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, order_line.ol_amount], distribution: SomeShard }
+                      └─BatchFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                        └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, order_line.ol_amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [c_id, c_last, revenue, c_city, c_phone, n_name], stream_key: [c_id, c_last, c_city, c_phone, n_name], pk_columns: [revenue, c_id, c_last, c_city, c_phone, n_name], pk_conflict: NoCheck }
     └─StreamProject { exprs: [customer.c_id, customer.c_last, Case((count(order_line.ol_amount) = 0:Int64), null:Decimal, sum(order_line.ol_amount)) as $expr2, customer.c_city, customer.c_phone, nation.n_name] }
@@ -1870,18 +1887,18 @@
     │ └─LogicalAgg { group_key: [stock.s_i_id], aggs: [sum(stock.s_order_cnt)] }
     │   └─LogicalJoin { type: Inner, on: (supplier.s_suppkey = $expr1), output: [stock.s_i_id, stock.s_order_cnt] }
     │     ├─LogicalJoin { type: Inner, on: (supplier.s_nationkey = nation.n_nationkey), output: [supplier.s_suppkey] }
-    │     │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
+    │     │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], predicate: IsNotNull(supplier.s_suppkey) AND IsNotNull(supplier.s_nationkey) }
     │     │ └─LogicalScan { table: nation, output_columns: [nation.n_nationkey], required_columns: [nation.n_nationkey, nation.n_name], predicate: (nation.n_name = 'CHINA':Varchar) }
     │     └─LogicalProject { exprs: [stock.s_i_id, stock.s_order_cnt, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-    │       └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt] }
+    │       └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
     └─LogicalProject { exprs: [(sum(stock.s_order_cnt)::Decimal * 0.005:Decimal) as $expr4] }
       └─LogicalAgg { aggs: [sum(stock.s_order_cnt)] }
         └─LogicalJoin { type: Inner, on: (supplier.s_suppkey = $expr3), output: [stock.s_order_cnt] }
           ├─LogicalJoin { type: Inner, on: (supplier.s_nationkey = nation.n_nationkey), output: [supplier.s_suppkey] }
-          │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey] }
+          │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], predicate: IsNotNull(supplier.s_suppkey) AND IsNotNull(supplier.s_nationkey) }
           │ └─LogicalScan { table: nation, output_columns: [nation.n_nationkey], required_columns: [nation.n_nationkey, nation.n_name], predicate: (nation.n_name = 'CHINA':Varchar) }
           └─LogicalProject { exprs: [stock.s_order_cnt, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr3] }
-            └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt] }
+            └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
   batch_plan: |-
     BatchSort { order: [sum(stock.s_order_cnt) DESC] }
     └─BatchNestedLoopJoin { type: Inner, predicate: ($expr2 > $expr4), output: [stock.s_i_id, sum(stock.s_order_cnt)] }
@@ -1893,10 +1910,12 @@
       │         ├─BatchExchange { order: [], dist: HashShard(supplier.s_suppkey) }
       │         │ └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND (nation.n_name = 'CHINA':Varchar), output: [supplier.s_suppkey], lookup table: nation }
       │         │   └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-      │         │     └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
+      │         │     └─BatchFilter { predicate: IsNotNull(supplier.s_nationkey) AND IsNotNull(supplier.s_suppkey) }
+      │         │       └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
       │         └─BatchExchange { order: [], dist: HashShard($expr1) }
       │           └─BatchProject { exprs: [stock.s_i_id, stock.s_order_cnt, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-      │             └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+      │             └─BatchFilter { predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
+      │               └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
       └─BatchProject { exprs: [(sum(sum(stock.s_order_cnt))::Decimal * 0.005:Decimal) as $expr4] }
         └─BatchSimpleAgg { aggs: [sum(sum(stock.s_order_cnt))] }
           └─BatchExchange { order: [], dist: Single }
@@ -1905,10 +1924,12 @@
                 ├─BatchExchange { order: [], dist: HashShard(supplier.s_suppkey) }
                 │ └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND (nation.n_name = 'CHINA':Varchar), output: [supplier.s_suppkey], lookup table: nation }
                 │   └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-                │     └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
+                │     └─BatchFilter { predicate: IsNotNull(supplier.s_nationkey) AND IsNotNull(supplier.s_suppkey) }
+                │       └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
                 └─BatchExchange { order: [], dist: HashShard($expr3) }
                   └─BatchProject { exprs: [stock.s_order_cnt, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr3] }
-                    └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+                    └─BatchFilter { predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
+                      └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_order_cnt], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
   stream_plan: |-
     StreamMaterialize { columns: [s_i_id, ordercount], stream_key: [s_i_id], pk_columns: [ordercount, s_i_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [stock.s_i_id, $expr2] }
@@ -2055,8 +2076,8 @@
     LogicalAgg { group_key: [orders.o_ol_cnt], aggs: [sum($expr1), sum($expr2)] }
     └─LogicalProject { exprs: [orders.o_ol_cnt, Case(((orders.o_carrier_id = 1:Int32) OR (orders.o_carrier_id = 2:Int32)), 1:Int32, 0:Int32) as $expr1, Case(((orders.o_carrier_id <> 1:Int32) AND (orders.o_carrier_id <> 2:Int32)), 1:Int32, 0:Int32) as $expr2] }
       └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_o_id = orders.o_id) AND (orders.o_entry_d <= order_line.ol_delivery_d), output: [orders.o_carrier_id, orders.o_ol_cnt] }
-        ├─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_carrier_id, orders.o_ol_cnt] }
-        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], predicate: (order_line.ol_delivery_d < '2030-01-01 00:00:00':Timestamp) }
+        ├─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_carrier_id, orders.o_ol_cnt], predicate: IsNotNull(orders.o_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) }
+        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) AND (order_line.ol_delivery_d < '2030-01-01 00:00:00':Timestamp) }
   batch_plan: |-
     BatchExchange { order: [orders.o_ol_cnt ASC], dist: Single }
     └─BatchSort { order: [orders.o_ol_cnt ASC] }
@@ -2065,9 +2086,10 @@
           └─BatchProject { exprs: [orders.o_ol_cnt, Case(((orders.o_carrier_id = 1:Int32) OR (orders.o_carrier_id = 2:Int32)), 1:Int32, 0:Int32) as $expr1, Case(((orders.o_carrier_id <> 1:Int32) AND (orders.o_carrier_id <> 2:Int32)), 1:Int32, 0:Int32) as $expr2] }
             └─BatchHashJoin { type: Inner, predicate: orders.o_w_id = order_line.ol_w_id AND orders.o_d_id = order_line.ol_d_id AND orders.o_id = order_line.ol_o_id AND (orders.o_entry_d <= order_line.ol_delivery_d), output: [orders.o_carrier_id, orders.o_ol_cnt] }
               ├─BatchExchange { order: [], dist: HashShard(orders.o_id, orders.o_d_id, orders.o_w_id) }
-              │ └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_carrier_id, orders.o_ol_cnt], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
+              │ └─BatchFilter { predicate: IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_id) }
+              │   └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_carrier_id, orders.o_ol_cnt], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
               └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id) }
-                └─BatchFilter { predicate: (order_line.ol_delivery_d < '2030-01-01 00:00:00':Timestamp) }
+                └─BatchFilter { predicate: (order_line.ol_delivery_d < '2030-01-01 00:00:00':Timestamp) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
                   └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [o_ol_cnt, high_line_count, low_line_count], stream_key: [o_ol_cnt], pk_columns: [o_ol_cnt], pk_conflict: NoCheck }
@@ -2144,7 +2166,7 @@
     └─LogicalAgg { group_key: [customer.c_id], aggs: [count(orders.o_id)] }
       └─LogicalJoin { type: LeftOuter, on: (customer.c_w_id = orders.o_w_id) AND (customer.c_d_id = orders.o_d_id) AND (customer.c_id = orders.o_c_id), output: [customer.c_id, orders.o_id] }
         ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id] }
-        └─LogicalScan { table: orders, output_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id], required_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_carrier_id], predicate: (orders.o_carrier_id > 8:Int32) }
+        └─LogicalScan { table: orders, output_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id], required_columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_carrier_id], predicate: IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_c_id) AND (orders.o_carrier_id > 8:Int32) }
   batch_plan: |-
     BatchExchange { order: [count DESC, count(orders.o_id) DESC], dist: Single }
     └─BatchSort { order: [count DESC, count(orders.o_id) DESC] }
@@ -2157,7 +2179,7 @@
                 │ └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
                 └─BatchExchange { order: [], dist: HashShard(orders.o_d_id, orders.o_w_id, orders.o_c_id) }
                   └─BatchProject { exprs: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id] }
-                    └─BatchFilter { predicate: (orders.o_carrier_id > 8:Int32) }
+                    └─BatchFilter { predicate: IsNotNull(orders.o_c_id) AND (orders.o_carrier_id > 8:Int32) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) }
                       └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_carrier_id], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
   stream_plan: |-
     StreamMaterialize { columns: [c_count, custdist], stream_key: [c_count], pk_columns: [custdist, c_count], pk_conflict: NoCheck }
@@ -2239,7 +2261,7 @@
     └─LogicalAgg { aggs: [sum($expr1), sum(order_line.ol_amount)] }
       └─LogicalProject { exprs: [Case(Like(item.i_data, 'PR%':Varchar), order_line.ol_amount, 0:Int32::Decimal) as $expr1, order_line.ol_amount] }
         └─LogicalJoin { type: Inner, on: (order_line.ol_i_id = item.i_id), output: [order_line.ol_amount, item.i_data] }
-          ├─LogicalScan { table: order_line, output_columns: [order_line.ol_i_id, order_line.ol_amount], required_columns: [order_line.ol_i_id, order_line.ol_amount, order_line.ol_delivery_d], predicate: (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d < '2030-01-02 00:00:00':Timestamp) }
+          ├─LogicalScan { table: order_line, output_columns: [order_line.ol_i_id, order_line.ol_amount], required_columns: [order_line.ol_i_id, order_line.ol_amount, order_line.ol_delivery_d], predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d < '2030-01-02 00:00:00':Timestamp) }
           └─LogicalScan { table: item, columns: [item.i_id, item.i_data] }
   batch_plan: |-
     BatchProject { exprs: [((100.00:Decimal * sum(sum($expr1))) / (1:Decimal + sum(sum(order_line.ol_amount)))) as $expr2] }
@@ -2250,7 +2272,7 @@
             └─BatchLookupJoin { type: Inner, predicate: order_line.ol_i_id = item.i_id, output: [order_line.ol_amount, item.i_data], lookup table: item }
               └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_i_id) }
                 └─BatchProject { exprs: [order_line.ol_i_id, order_line.ol_amount] }
-                  └─BatchFilter { predicate: (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d < '2030-01-02 00:00:00':Timestamp) }
+                  └─BatchFilter { predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_delivery_d >= '2007-01-02 00:00:00':Timestamp) AND (order_line.ol_delivery_d < '2030-01-02 00:00:00':Timestamp) }
                     └─BatchScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_amount, order_line.ol_delivery_d], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [promo_revenue], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
@@ -2328,11 +2350,12 @@
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: (revenue1.total_revenue = max(revenue1.total_revenue)), output: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, revenue1.total_revenue] }
     ├─LogicalJoin { type: Inner, on: (supplier.s_suppkey = $expr1), output: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, revenue1.total_revenue] }
-    │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone] }
+    │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone], predicate: IsNotNull(supplier.s_suppkey) }
     │ └─LogicalProject { exprs: [revenue1.total_revenue, revenue1.supplier_no::Int64 as $expr1] }
-    │   └─LogicalScan { table: revenue1, columns: [revenue1.supplier_no, revenue1.total_revenue] }
-    └─LogicalAgg { aggs: [max(revenue1.total_revenue)] }
-      └─LogicalScan { table: revenue1, columns: [revenue1.total_revenue] }
+    │   └─LogicalScan { table: revenue1, columns: [revenue1.supplier_no, revenue1.total_revenue], predicate: IsNotNull(revenue1.total_revenue) AND IsNotNull(revenue1.supplier_no::Int64) }
+    └─LogicalFilter { predicate: IsNotNull(max(revenue1.total_revenue)) }
+      └─LogicalAgg { aggs: [max(revenue1.total_revenue)] }
+        └─LogicalScan { table: revenue1, columns: [revenue1.total_revenue] }
   stream_plan: |-
     StreamMaterialize { columns: [s_suppkey, s_name, s_address, s_phone, total_revenue, revenue1.supplier_no(hidden)], stream_key: [s_suppkey, revenue1.supplier_no, total_revenue], pk_columns: [s_suppkey, revenue1.supplier_no, total_revenue], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(supplier.s_suppkey, revenue1.total_revenue, revenue1.supplier_no) }
@@ -2464,9 +2487,9 @@
           │ └─LogicalJoin { type: LeftAnti, on: ($expr1 = supplier.s_suppkey), output: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data] }
           │   ├─LogicalProject { exprs: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
           │   │ └─LogicalJoin { type: Inner, on: (item.i_id = stock.s_i_id), output: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data] }
-          │   │   ├─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id] }
+          │   │   ├─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: IsNotNull(stock.s_i_id) }
           │   │   └─LogicalScan { table: item, columns: [item.i_id, item.i_name, item.i_price, item.i_data], predicate: (Not((item.i_data >= 'zz':Varchar)) OR Not((item.i_data < 'z{':Varchar))) }
-          │   └─LogicalScan { table: supplier, output_columns: [supplier.s_suppkey], required_columns: [supplier.s_suppkey, supplier.s_comment], predicate: Like(supplier.s_comment, '%bad%':Varchar) }
+          │   └─LogicalScan { table: supplier, output_columns: [supplier.s_suppkey], required_columns: [supplier.s_suppkey, supplier.s_comment], predicate: IsNotNull(supplier.s_suppkey) AND Like(supplier.s_comment, '%bad%':Varchar) }
           └─LogicalProject { exprs: [Case((count = 0:Int64), 0:Int32, (count filter(IsNull(supplier.s_suppkey)) > 0:Int64), 2:Int32, 1:Int32) as $expr3] }
             └─LogicalAgg { aggs: [count, count filter(IsNull(supplier.s_suppkey))] }
               └─LogicalScan { table: supplier, output_columns: [supplier.s_suppkey], required_columns: [supplier.s_suppkey, supplier.s_comment], predicate: Like(supplier.s_comment, '%bad%':Varchar) }
@@ -2481,12 +2504,13 @@
                 └─BatchNestedLoopJoin { type: Inner, predicate: ($expr2 > $expr3), output: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data] }
                   ├─BatchExchange { order: [], dist: Single }
                   │ └─BatchProject { exprs: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data, Case(IsNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)), 1:Int32, 2:Int32) as $expr2] }
-                  │   └─BatchLookupJoin { type: LeftAnti, predicate: $expr1 = supplier.s_suppkey AND Like(supplier.s_comment, '%bad%':Varchar), output: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data], lookup table: supplier }
+                  │   └─BatchLookupJoin { type: LeftAnti, predicate: $expr1 = supplier.s_suppkey AND IsNotNull(supplier.s_suppkey) AND Like(supplier.s_comment, '%bad%':Varchar), output: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data], lookup table: supplier }
                   │     └─BatchExchange { order: [], dist: UpstreamHashShard($expr1) }
                   │       └─BatchProject { exprs: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
                   │         └─BatchLookupJoin { type: Inner, predicate: stock.s_i_id = item.i_id AND (Not((item.i_data >= 'zz':Varchar)) OR Not((item.i_data < 'z{':Varchar))), output: [stock.s_i_id, stock.s_w_id, item.i_name, item.i_price, item.i_data], lookup table: item }
                   │           └─BatchExchange { order: [], dist: UpstreamHashShard(stock.s_i_id) }
-                  │             └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+                  │             └─BatchFilter { predicate: IsNotNull(stock.s_i_id) }
+                  │               └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
                   └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(supplier.s_suppkey))) > 0:Int64), 2:Int32, 1:Int32) as $expr3] }
                     └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(supplier.s_suppkey)))] }
                       └─BatchExchange { order: [], dist: Single }
@@ -2666,12 +2690,12 @@
     └─LogicalAgg { aggs: [sum(order_line.ol_amount)] }
       └─LogicalJoin { type: Inner, on: (order_line.ol_i_id = item.i_id) AND ($expr1 < $expr2), output: [order_line.ol_amount] }
         ├─LogicalProject { exprs: [order_line.ol_i_id, order_line.ol_amount, order_line.ol_quantity::Decimal as $expr1] }
-        │ └─LogicalScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_amount] }
+        │ └─LogicalScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_amount], predicate: IsNotNull(order_line.ol_i_id) }
         └─LogicalProject { exprs: [item.i_id, Case((count(order_line.ol_quantity) = 0:Int32), null:Decimal, (sum(order_line.ol_quantity)::Decimal / count(order_line.ol_quantity)::Decimal)) as $expr2] }
           └─LogicalAgg { group_key: [item.i_id], aggs: [sum(order_line.ol_quantity), count(order_line.ol_quantity)] }
             └─LogicalJoin { type: Inner, on: (order_line.ol_i_id = item.i_id), output: [item.i_id, order_line.ol_quantity] }
-              ├─LogicalScan { table: item, output_columns: [item.i_id], required_columns: [item.i_id, item.i_data], predicate: Like(item.i_data, '%b':Varchar) }
-              └─LogicalScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity] }
+              ├─LogicalScan { table: item, output_columns: [item.i_id], required_columns: [item.i_id, item.i_data], predicate: IsNotNull(item.i_id) AND Like(item.i_data, '%b':Varchar) }
+              └─LogicalScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity], predicate: IsNotNull(order_line.ol_i_id) }
   batch_plan: |-
     BatchProject { exprs: [(sum(sum(order_line.ol_amount)) / 2.0:Decimal) as $expr3] }
     └─BatchSimpleAgg { aggs: [sum(sum(order_line.ol_amount))] }
@@ -2680,16 +2704,18 @@
           └─BatchHashJoin { type: Inner, predicate: order_line.ol_i_id = item.i_id AND ($expr1 < $expr2), output: [order_line.ol_amount] }
             ├─BatchExchange { order: [], dist: HashShard(order_line.ol_i_id) }
             │ └─BatchProject { exprs: [order_line.ol_i_id, order_line.ol_amount, order_line.ol_quantity::Decimal as $expr1] }
-            │   └─BatchScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_amount], distribution: SomeShard }
+            │   └─BatchFilter { predicate: IsNotNull(order_line.ol_i_id) }
+            │     └─BatchScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_amount], distribution: SomeShard }
             └─BatchProject { exprs: [item.i_id, Case((count(order_line.ol_quantity) = 0:Int32), null:Decimal, (sum(order_line.ol_quantity)::Decimal / count(order_line.ol_quantity)::Decimal)) as $expr2] }
               └─BatchHashAgg { group_key: [item.i_id], aggs: [sum(order_line.ol_quantity), count(order_line.ol_quantity)] }
                 └─BatchHashJoin { type: Inner, predicate: item.i_id = order_line.ol_i_id, output: [item.i_id, order_line.ol_quantity] }
                   ├─BatchExchange { order: [], dist: HashShard(item.i_id) }
                   │ └─BatchProject { exprs: [item.i_id] }
-                  │   └─BatchFilter { predicate: Like(item.i_data, '%b':Varchar) }
+                  │   └─BatchFilter { predicate: Like(item.i_data, '%b':Varchar) AND IsNotNull(item.i_id) }
                   │     └─BatchScan { table: item, columns: [item.i_id, item.i_data], distribution: UpstreamHashShard(item.i_id) }
                   └─BatchExchange { order: [], dist: HashShard(order_line.ol_i_id) }
-                    └─BatchScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity], distribution: SomeShard }
+                    └─BatchFilter { predicate: IsNotNull(order_line.ol_i_id) }
+                      └─BatchScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [avg_yearly], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
     └─StreamProject { exprs: [(Case((sum0(count(order_line.ol_amount)) = 0:Int64), null:Decimal, sum(sum(order_line.ol_amount))) / 2.0:Decimal) as $expr3] }
@@ -2801,9 +2827,9 @@
       └─LogicalAgg { group_key: [orders.o_id, orders.o_w_id, orders.o_d_id, customer.c_id, customer.c_last, orders.o_entry_d, orders.o_ol_cnt], aggs: [sum(order_line.ol_amount)] }
         └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_o_id = orders.o_id), output: [orders.o_id, orders.o_w_id, orders.o_d_id, customer.c_id, customer.c_last, orders.o_entry_d, orders.o_ol_cnt, order_line.ol_amount] }
           ├─LogicalJoin { type: Inner, on: (customer.c_id = orders.o_c_id) AND (customer.c_w_id = orders.o_w_id) AND (customer.c_d_id = orders.o_d_id), output: [customer.c_id, customer.c_last, orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_ol_cnt] }
-          │ ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last] }
-          │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d, orders.o_ol_cnt] }
-          └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount] }
+          │ ├─LogicalScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last], predicate: IsNotNull(customer.c_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_w_id) }
+          │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d, orders.o_ol_cnt], predicate: IsNotNull(orders.o_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_c_id) }
+          └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) }
   batch_plan: |-
     BatchExchange { order: [sum(order_line.ol_amount) DESC, orders.o_entry_d ASC], dist: Single }
     └─BatchProject { exprs: [customer.c_last, customer.c_id, orders.o_entry_d, orders.o_ol_cnt, sum(order_line.ol_amount)] }
@@ -2814,11 +2840,14 @@
               ├─BatchExchange { order: [], dist: HashShard(orders.o_id, orders.o_d_id, orders.o_w_id) }
               │ └─BatchHashJoin { type: Inner, predicate: customer.c_id = orders.o_c_id AND customer.c_w_id = orders.o_w_id AND customer.c_d_id = orders.o_d_id, output: [customer.c_id, customer.c_last, orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d, orders.o_ol_cnt] }
               │   ├─BatchExchange { order: [], dist: HashShard(customer.c_d_id, customer.c_w_id, customer.c_id) }
-              │   │ └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
+              │   │ └─BatchFilter { predicate: IsNotNull(customer.c_w_id) AND IsNotNull(customer.c_d_id) AND IsNotNull(customer.c_id) }
+              │   │   └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_last], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
               │   └─BatchExchange { order: [], dist: HashShard(orders.o_d_id, orders.o_w_id, orders.o_c_id) }
-              │     └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d, orders.o_ol_cnt], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
+              │     └─BatchFilter { predicate: IsNotNull(orders.o_c_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) AND IsNotNull(orders.o_id) }
+              │       └─BatchScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_c_id, orders.o_entry_d, orders.o_ol_cnt], distribution: UpstreamHashShard(orders.o_w_id, orders.o_d_id, orders.o_id) }
               └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id) }
-                └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                  └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [c_last, o_id, o_entry_d, o_ol_cnt, sum, orders.o_id(hidden), orders.o_d_id(hidden), orders.o_w_id(hidden)], stream_key: [o_id, c_last, orders.o_id, orders.o_d_id, orders.o_w_id, o_entry_d, o_ol_cnt], pk_columns: [sum, o_entry_d, o_id, c_last, orders.o_id, orders.o_d_id, orders.o_w_id, o_ol_cnt], pk_conflict: NoCheck }
     └─StreamProject { exprs: [customer.c_last, customer.c_id, orders.o_entry_d, orders.o_ol_cnt, $expr1, orders.o_id, orders.o_d_id, orders.o_w_id] }
@@ -2908,7 +2937,7 @@
   optimized_logical_plan_for_batch: |-
     LogicalAgg { aggs: [sum(order_line.ol_amount)] }
     └─LogicalJoin { type: Inner, on: (order_line.ol_i_id = item.i_id) AND (((Like(item.i_data, '%a':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 3:Int32)) OR (Like(item.i_data, '%b':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 4:Int32))) OR (Like(item.i_data, '%c':Varchar) AND In(order_line.ol_w_id, 1:Int32, 5:Int32, 3:Int32))), output: [order_line.ol_amount] }
-      ├─LogicalScan { table: order_line, output_columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount], required_columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_quantity], predicate: (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+      ├─LogicalScan { table: order_line, output_columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount], required_columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_quantity], predicate: IsNotNull(order_line.ol_i_id) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 3:Int32, 4:Int32, 5:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
       └─LogicalScan { table: item, output_columns: [item.i_id, item.i_data], required_columns: [item.i_id, item.i_data, item.i_price], predicate: (item.i_price >= 1:Int32::Decimal) AND (item.i_price <= 400000:Int32::Decimal) }
   batch_plan: |-
     BatchSimpleAgg { aggs: [sum(sum(order_line.ol_amount))] }
@@ -2917,21 +2946,39 @@
         └─BatchLookupJoin { type: Inner, predicate: order_line.ol_i_id = item.i_id AND (((Like(item.i_data, '%a':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 3:Int32)) OR (Like(item.i_data, '%b':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 4:Int32))) OR (Like(item.i_data, '%c':Varchar) AND In(order_line.ol_w_id, 1:Int32, 5:Int32, 3:Int32))) AND (item.i_price >= 1:Decimal) AND (item.i_price <= 400000:Decimal), output: [order_line.ol_amount], lookup table: item }
           └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_i_id) }
             └─BatchProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount] }
-              └─BatchFilter { predicate: (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
-                └─BatchScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_quantity], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+                └─BatchScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_quantity], scan_ranges: [order_line.ol_w_id = Int32(1), order_line.ol_w_id = Int32(2), order_line.ol_w_id = Int32(3), order_line.ol_w_id = Int32(4), order_line.ol_w_id = Int32(5)], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [revenue], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
     └─StreamProject { exprs: [Case((sum0(count(order_line.ol_amount)) = 0:Int64), null:Decimal, sum(sum(order_line.ol_amount))) as $expr1] }
       └─StreamSimpleAgg [append_only] { aggs: [sum(sum(order_line.ol_amount)), sum0(count(order_line.ol_amount)), count] }
         └─StreamExchange { dist: Single }
           └─StreamStatelessSimpleAgg { aggs: [sum(order_line.ol_amount), count(order_line.ol_amount)] }
-            └─StreamProject { exprs: [order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_i_id, item.i_id] }
+            └─StreamProject { exprs: [order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, $src, order_line.ol_i_id, item.i_id] }
               └─StreamFilter { predicate: (((Like(item.i_data, '%a':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 3:Int32)) OR (Like(item.i_data, '%b':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 4:Int32))) OR (Like(item.i_data, '%c':Varchar) AND In(order_line.ol_w_id, 1:Int32, 5:Int32, 3:Int32))) }
                 └─StreamHashJoin { type: Inner, predicate: order_line.ol_i_id = item.i_id, output: all }
                   ├─StreamExchange { dist: HashShard(order_line.ol_i_id) }
-                  │ └─StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number] }
-                  │   └─StreamFilter { predicate: (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
-                  │     └─StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+                  │ └─StreamUnion { all: true }
+                  │   ├─StreamExchange { dist: HashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 0:Int32) }
+                  │   │ └─StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 0:Int32] }
+                  │   │   └─StreamFilter { predicate: (order_line.ol_w_id = 1:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+                  │   │     └─StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(1)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+                  │   ├─StreamExchange { dist: HashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 1:Int32) }
+                  │   │ └─StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 1:Int32] }
+                  │   │   └─StreamFilter { predicate: (order_line.ol_w_id = 2:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+                  │   │     └─StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(2)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+                  │   ├─StreamExchange { dist: HashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 2:Int32) }
+                  │   │ └─StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 2:Int32] }
+                  │   │   └─StreamFilter { predicate: (order_line.ol_w_id = 3:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+                  │   │     └─StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(3)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+                  │   ├─StreamExchange { dist: HashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 3:Int32) }
+                  │   │ └─StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 3:Int32] }
+                  │   │   └─StreamFilter { predicate: (order_line.ol_w_id = 4:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+                  │   │     └─StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(4)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+                  │   └─StreamExchange { dist: HashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 4:Int32) }
+                  │     └─StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 4:Int32] }
+                  │       └─StreamFilter { predicate: (order_line.ol_w_id = 5:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+                  │         └─StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(5)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
                   └─StreamExchange { dist: HashShard(item.i_id) }
                     └─StreamProject { exprs: [item.i_id, item.i_data] }
                       └─StreamFilter { predicate: (item.i_price >= 1:Decimal) AND (item.i_price <= 400000:Decimal) }
@@ -2946,32 +2993,72 @@
 
     Fragment 1
     StreamStatelessSimpleAgg { aggs: [sum(order_line.ol_amount), count(order_line.ol_amount)] }
-    └── StreamProject { exprs: [order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_i_id, item.i_id] }
+    └── StreamProject { exprs: [order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, $src, order_line.ol_i_id, item.i_id] }
         └── StreamFilter { predicate: (((Like(item.i_data, '%a':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 3:Int32)) OR (Like(item.i_data, '%b':Varchar) AND In(order_line.ol_w_id, 1:Int32, 2:Int32, 4:Int32))) OR (Like(item.i_data, '%c':Varchar) AND In(order_line.ol_w_id, 1:Int32, 5:Int32, 3:Int32))) }
             └── StreamHashJoin { type: Inner, predicate: order_line.ol_i_id = item.i_id, output: all } { tables: [ HashJoinLeft: 1, HashJoinDegreeLeft: 2, HashJoinRight: 3, HashJoinDegreeRight: 4 ] }
                 ├── StreamExchange Hash([1]) from 2
-                └── StreamExchange Hash([0]) from 3
+                └── StreamExchange Hash([0]) from 8
 
     Fragment 2
-    StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number] }
-    └── StreamFilter { predicate: (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
-        └── StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+    StreamUnion { all: true }
+    ├── StreamExchange Hash([3, 4, 5, 6, 7]) from 3
+    ├── StreamExchange Hash([3, 4, 5, 6, 7]) from 4
+    ├── StreamExchange Hash([3, 4, 5, 6, 7]) from 5
+    ├── StreamExchange Hash([3, 4, 5, 6, 7]) from 6
+    └── StreamExchange Hash([3, 4, 5, 6, 7]) from 7
+
+    Fragment 3
+    StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 0:Int32] }
+    └── StreamFilter { predicate: (order_line.ol_w_id = 1:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+        └── StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(1)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
             ├── tables: [ StreamScan: 5 ]
             ├── Upstream
             └── BatchPlanNode
 
-    Fragment 3
+    Fragment 4
+    StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 1:Int32] }
+    └── StreamFilter { predicate: (order_line.ol_w_id = 2:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+        └── StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(2)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+            ├── tables: [ StreamScan: 6 ]
+            ├── Upstream
+            └── BatchPlanNode
+
+    Fragment 5
+    StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 2:Int32] }
+    └── StreamFilter { predicate: (order_line.ol_w_id = 3:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+        └── StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(3)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+            ├── tables: [ StreamScan: 7 ]
+            ├── Upstream
+            └── BatchPlanNode
+
+    Fragment 6
+    StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 3:Int32] }
+    └── StreamFilter { predicate: (order_line.ol_w_id = 4:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+        └── StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(4)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+            ├── tables: [ StreamScan: 8 ]
+            ├── Upstream
+            └── BatchPlanNode
+
+    Fragment 7
+    StreamProject { exprs: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, 4:Int32] }
+    └── StreamFilter { predicate: (order_line.ol_w_id = 5:Int32) AND (order_line.ol_quantity >= 1:Int32) AND (order_line.ol_quantity <= 10:Int32) }
+        └── StreamTableScan { table: order_line, columns: [order_line.ol_w_id, order_line.ol_i_id, order_line.ol_amount, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number, order_line.ol_quantity], pk_scan_range: ol_w_id = Some(Int32(5)), stream_scan_type: SnapshotBackfill, stream_key: [order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number], pk: [ol_w_id, ol_d_id, ol_o_id, ol_number], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id, order_line.ol_number) }
+            ├── tables: [ StreamScan: 9 ]
+            ├── Upstream
+            └── BatchPlanNode
+
+    Fragment 8
     StreamProject { exprs: [item.i_id, item.i_data] }
     └── StreamFilter { predicate: (item.i_price >= 1:Decimal) AND (item.i_price <= 400000:Decimal) }
-        └── StreamTableScan { table: item, columns: [item.i_id, item.i_data, item.i_price], stream_scan_type: SnapshotBackfill, stream_key: [item.i_id], pk: [i_id], dist: UpstreamHashShard(item.i_id) } { tables: [ StreamScan: 6 ] }
+        └── StreamTableScan { table: item, columns: [item.i_id, item.i_data, item.i_price], stream_scan_type: SnapshotBackfill, stream_key: [item.i_id], pk: [i_id], dist: UpstreamHashShard(item.i_id) } { tables: [ StreamScan: 10 ] }
             ├── Upstream
             └── BatchPlanNode
 
     Table 0 { columns: [ sum(sum(order_line_ol_amount)), sum0(count(order_line_ol_amount)), count, _rw_timestamp ], primary key: [], value indices: [ 0, 1, 2 ], distribution key: [], read pk prefix len hint: 0 }
 
-    Table 1 { columns: [ order_line_ol_w_id, order_line_ol_i_id, order_line_ol_amount, order_line_ol_d_id, order_line_ol_o_id, order_line_ol_number, _rw_timestamp ], primary key: [ $1 ASC, $0 ASC, $3 ASC, $4 ASC, $5 ASC ], value indices: [ 0, 1, 2, 3, 4, 5 ], distribution key: [ 1 ], read pk prefix len hint: 1 }
+    Table 1 { columns: [ order_line_ol_w_id, order_line_ol_i_id, order_line_ol_amount, order_line_ol_w_id_0, order_line_ol_d_id, order_line_ol_o_id, order_line_ol_number, $src, _rw_timestamp ], primary key: [ $1 ASC, $3 ASC, $4 ASC, $5 ASC, $6 ASC, $7 ASC ], value indices: [ 0, 1, 2, 3, 4, 5, 6, 7 ], distribution key: [ 1 ], read pk prefix len hint: 1 }
 
-    Table 2 { columns: [ order_line_ol_i_id, order_line_ol_w_id, order_line_ol_d_id, order_line_ol_o_id, order_line_ol_number, _degree, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC, $3 ASC, $4 ASC ], value indices: [ 5 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
+    Table 2 { columns: [ order_line_ol_i_id, order_line_ol_w_id, order_line_ol_d_id, order_line_ol_o_id, order_line_ol_number, $src, _degree, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC, $3 ASC, $4 ASC, $5 ASC ], value indices: [ 6 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
 
     Table 3 { columns: [ item_i_id, item_i_data, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 0, 1 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
 
@@ -2979,7 +3066,15 @@
 
     Table 5 { columns: [ vnode, epoch, row_count, is_epoch_finished, ol_w_id, ol_d_id, ol_o_id, ol_number, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6, 7 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
 
-    Table 6 { columns: [ vnode, epoch, row_count, is_epoch_finished, i_id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+    Table 6 { columns: [ vnode, epoch, row_count, is_epoch_finished, ol_w_id, ol_d_id, ol_o_id, ol_number, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6, 7 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+
+    Table 7 { columns: [ vnode, epoch, row_count, is_epoch_finished, ol_w_id, ol_d_id, ol_o_id, ol_number, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6, 7 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+
+    Table 8 { columns: [ vnode, epoch, row_count, is_epoch_finished, ol_w_id, ol_d_id, ol_o_id, ol_number, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6, 7 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+
+    Table 9 { columns: [ vnode, epoch, row_count, is_epoch_finished, ol_w_id, ol_d_id, ol_o_id, ol_number, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6, 7 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+
+    Table 10 { columns: [ vnode, epoch, row_count, is_epoch_finished, i_id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
 
     Table 4294967294 { columns: [ revenue, _rw_timestamp ], primary key: [], value indices: [ 0 ], distribution key: [], read pk prefix len hint: 0 }
 
@@ -3009,16 +3104,16 @@
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: LeftSemi, on: (supplier.s_suppkey = $expr1), output: [supplier.s_name, supplier.s_address] }
     ├─LogicalJoin { type: Inner, on: (supplier.s_nationkey = nation.n_nationkey), output: [supplier.s_suppkey, supplier.s_name, supplier.s_address] }
-    │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey] }
+    │ ├─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey], predicate: IsNotNull(supplier.s_suppkey) AND IsNotNull(supplier.s_nationkey) }
     │ └─LogicalScan { table: nation, output_columns: [nation.n_nationkey], required_columns: [nation.n_nationkey, nation.n_name], predicate: (nation.n_name = 'CHINA':Varchar) }
     └─LogicalProject { exprs: [((stock.s_i_id * stock.s_w_id) % 10000:Int32)::Int64 as $expr1] }
       └─LogicalFilter { predicate: ((2:Int32 * stock.s_quantity) > sum(order_line.ol_quantity)) }
         └─LogicalAgg { group_key: [stock.s_i_id, stock.s_w_id, stock.s_quantity], aggs: [sum(order_line.ol_quantity)] }
           └─LogicalJoin { type: LeftSemi, on: (stock.s_i_id = item.i_id), output: all }
             ├─LogicalJoin { type: Inner, on: (order_line.ol_i_id = stock.s_i_id), output: [stock.s_i_id, stock.s_w_id, stock.s_quantity, order_line.ol_quantity] }
-            │ ├─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity] }
-            │ └─LogicalScan { table: order_line, output_columns: [order_line.ol_i_id, order_line.ol_quantity], required_columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_delivery_d], predicate: (order_line.ol_delivery_d > '2010-05-23 12:00:00':Timestamp) }
-            └─LogicalScan { table: item, output_columns: [item.i_id], required_columns: [item.i_id, item.i_data], predicate: (item.i_data >= 'co':Varchar) AND (item.i_data < 'cp':Varchar) }
+            │ ├─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], predicate: IsNotNull(((stock.s_i_id * stock.s_w_id) % 10000:Int32)::Int64) AND IsNotNull(stock.s_i_id) }
+            │ └─LogicalScan { table: order_line, output_columns: [order_line.ol_i_id, order_line.ol_quantity], required_columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_delivery_d], predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_delivery_d > '2010-05-23 12:00:00':Timestamp) }
+            └─LogicalScan { table: item, output_columns: [item.i_id], required_columns: [item.i_id, item.i_data], predicate: IsNotNull(item.i_id) AND (item.i_data >= 'co':Varchar) AND (item.i_data < 'cp':Varchar) }
   batch_plan: |-
     BatchExchange { order: [supplier.s_name ASC], dist: Single }
     └─BatchSort { order: [supplier.s_name ASC] }
@@ -3026,19 +3121,21 @@
         ├─BatchExchange { order: [], dist: HashShard(supplier.s_suppkey) }
         │ └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND (nation.n_name = 'CHINA':Varchar), output: [supplier.s_suppkey, supplier.s_name, supplier.s_address], lookup table: nation }
         │   └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-        │     └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
+        │     └─BatchFilter { predicate: IsNotNull(supplier.s_nationkey) AND IsNotNull(supplier.s_suppkey) }
+        │       └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_nationkey], distribution: UpstreamHashShard(supplier.s_suppkey) }
         └─BatchExchange { order: [], dist: HashShard($expr1) }
           └─BatchProject { exprs: [((stock.s_i_id * stock.s_w_id) % 10000:Int32)::Int64 as $expr1] }
             └─BatchFilter { predicate: ((2:Int32 * stock.s_quantity) > sum(order_line.ol_quantity)) }
               └─BatchHashAgg { group_key: [stock.s_i_id, stock.s_w_id, stock.s_quantity], aggs: [sum(order_line.ol_quantity)] }
-                └─BatchLookupJoin { type: LeftSemi, predicate: stock.s_i_id = item.i_id AND (item.i_data >= 'co':Varchar) AND (item.i_data < 'cp':Varchar), output: all, lookup table: item }
+                └─BatchLookupJoin { type: LeftSemi, predicate: stock.s_i_id = item.i_id AND IsNotNull(item.i_id) AND (item.i_data >= 'co':Varchar) AND (item.i_data < 'cp':Varchar), output: all, lookup table: item }
                   └─BatchExchange { order: [], dist: UpstreamHashShard(stock.s_i_id) }
                     └─BatchHashJoin { type: Inner, predicate: stock.s_i_id = order_line.ol_i_id, output: [stock.s_i_id, stock.s_w_id, stock.s_quantity, order_line.ol_quantity] }
                       ├─BatchExchange { order: [], dist: HashShard(stock.s_i_id) }
-                      │ └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
+                      │ └─BatchFilter { predicate: IsNotNull(stock.s_i_id) AND IsNotNull(((stock.s_i_id * stock.s_w_id) % 10000:Int32)::Int64) }
+                      │   └─BatchScan { table: stock, columns: [stock.s_i_id, stock.s_w_id, stock.s_quantity], distribution: UpstreamHashShard(stock.s_w_id, stock.s_i_id) }
                       └─BatchExchange { order: [], dist: HashShard(order_line.ol_i_id) }
                         └─BatchProject { exprs: [order_line.ol_i_id, order_line.ol_quantity] }
-                          └─BatchFilter { predicate: (order_line.ol_delivery_d > '2010-05-23 12:00:00':Timestamp) }
+                          └─BatchFilter { predicate: IsNotNull(order_line.ol_i_id) AND (order_line.ol_delivery_d > '2010-05-23 12:00:00':Timestamp) }
                             └─BatchScan { table: order_line, columns: [order_line.ol_i_id, order_line.ol_quantity, order_line.ol_delivery_d], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [s_name, s_address, supplier.s_suppkey(hidden), supplier.s_nationkey(hidden)], stream_key: [supplier.s_suppkey, supplier.s_nationkey], pk_columns: [s_name, supplier.s_suppkey, supplier.s_nationkey], pk_conflict: NoCheck }
@@ -3207,13 +3304,13 @@
       │ │ ├─LogicalProject { exprs: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
       │ │ │ └─LogicalJoin { type: Inner, on: (order_line.ol_w_id = stock.s_w_id) AND (order_line.ol_i_id = stock.s_i_id), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, stock.s_i_id, stock.s_w_id] }
       │ │ │   ├─LogicalJoin { type: Inner, on: (order_line.ol_o_id = orders.o_id) AND (order_line.ol_w_id = orders.o_w_id) AND (order_line.ol_d_id = orders.o_d_id) AND (order_line.ol_delivery_d > orders.o_entry_d), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_delivery_d] }
-      │ │ │   │ ├─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_delivery_d] }
+      │ │ │   │ ├─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_delivery_d], predicate: IsNotNull(((order_line.ol_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_w_id) }
       │ │ │   │ └─LogicalScan { table: orders, columns: [orders.o_id, orders.o_d_id, orders.o_w_id, orders.o_entry_d] }
-      │ │ │   └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id] }
-      │ │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_nationkey] }
+      │ │ │   └─LogicalScan { table: stock, columns: [stock.s_i_id, stock.s_w_id], predicate: IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64) }
+      │ │ └─LogicalScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_nationkey], predicate: IsNotNull(supplier.s_nationkey) }
       │ └─LogicalScan { table: nation, output_columns: [nation.n_nationkey], required_columns: [nation.n_nationkey, nation.n_name], predicate: (nation.n_name = 'CHINA':Varchar) }
       └─LogicalProject { exprs: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_delivery_d] }
-        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d] }
+        └─LogicalScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], predicate: IsNotNull(order_line.ol_o_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) }
   batch_plan: |-
     BatchExchange { order: [count DESC, supplier.s_name ASC], dist: Single }
     └─BatchSort { order: [count DESC, supplier.s_name ASC] }
@@ -3223,17 +3320,19 @@
             ├─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id) }
             │ └─BatchLookupJoin { type: Inner, predicate: supplier.s_nationkey = nation.n_nationkey AND (nation.n_name = 'CHINA':Varchar), output: [supplier.s_name, order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], lookup table: nation }
             │   └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_nationkey) }
-            │     └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey, output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, supplier.s_name, supplier.s_nationkey], lookup table: supplier }
+            │     └─BatchLookupJoin { type: Inner, predicate: $expr1 = supplier.s_suppkey AND IsNotNull(supplier.s_nationkey), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, supplier.s_name, supplier.s_nationkey], lookup table: supplier }
             │       └─BatchExchange { order: [], dist: UpstreamHashShard($expr1) }
             │         └─BatchProject { exprs: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, ((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64 as $expr1] }
-            │           └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = stock.s_w_id AND order_line.ol_i_id = stock.s_i_id, output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, stock.s_i_id, stock.s_w_id], lookup table: stock }
+            │           └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = stock.s_w_id AND order_line.ol_i_id = stock.s_i_id AND IsNotNull(((stock.s_w_id * stock.s_i_id) % 10000:Int32)::Int64), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d, stock.s_i_id, stock.s_w_id], lookup table: stock }
             │             └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_i_id) }
             │               └─BatchLookupJoin { type: Inner, predicate: order_line.ol_w_id = orders.o_w_id AND order_line.ol_d_id = orders.o_d_id AND order_line.ol_o_id = orders.o_id AND (order_line.ol_delivery_d > orders.o_entry_d), output: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_delivery_d], lookup table: orders }
             │                 └─BatchExchange { order: [], dist: UpstreamHashShard(order_line.ol_w_id, order_line.ol_d_id, order_line.ol_o_id) }
-            │                   └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_delivery_d], distribution: SomeShard }
+            │                   └─BatchFilter { predicate: IsNotNull(((order_line.ol_w_id * order_line.ol_i_id) % 10000:Int32)::Int64) AND IsNotNull(order_line.ol_i_id) AND IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+            │                     └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_i_id, order_line.ol_delivery_d], distribution: SomeShard }
             └─BatchExchange { order: [], dist: HashShard(order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id) }
               └─BatchProject { exprs: [order_line.ol_o_id, order_line.ol_w_id, order_line.ol_d_id, order_line.ol_delivery_d] }
-                └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(order_line.ol_w_id) AND IsNotNull(order_line.ol_d_id) AND IsNotNull(order_line.ol_o_id) }
+                  └─BatchScan { table: order_line, columns: [order_line.ol_o_id, order_line.ol_d_id, order_line.ol_w_id, order_line.ol_delivery_d], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [s_name, numwait], stream_key: [s_name], pk_columns: [numwait, s_name], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [supplier.s_name], aggs: [count] }
@@ -3420,7 +3519,7 @@
         ├─LogicalJoin { type: LeftAnti, on: (orders.o_c_id = customer.c_id) AND (orders.o_w_id = customer.c_w_id) AND (orders.o_d_id = customer.c_d_id), output: [customer.c_state, customer.c_balance] }
         │ ├─LogicalScan { table: customer, output_columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state, customer.c_balance], required_columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state, customer.c_balance, customer.c_phone], predicate: In(Substr(customer.c_phone, 1:Int32, 1:Int32), '1':Varchar, '2':Varchar, '3':Varchar, '4':Varchar, '5':Varchar, '6':Varchar, '7':Varchar) }
         │ └─LogicalProject { exprs: [orders.o_c_id, orders.o_w_id, orders.o_d_id] }
-        │   └─LogicalScan { table: orders, columns: [orders.o_d_id, orders.o_w_id, orders.o_c_id] }
+        │   └─LogicalScan { table: orders, columns: [orders.o_d_id, orders.o_w_id, orders.o_c_id], predicate: IsNotNull(orders.o_c_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) }
         └─LogicalProject { exprs: [Case((count(customer.c_balance) = 0:Int32), null:Decimal, (sum(customer.c_balance) / count(customer.c_balance)::Decimal)) as $expr1] }
           └─LogicalAgg { aggs: [sum(customer.c_balance), count(customer.c_balance)] }
             └─LogicalScan { table: customer, output_columns: [customer.c_balance], required_columns: [customer.c_balance, customer.c_phone], predicate: (customer.c_balance > 0.00:Decimal) AND In(Substr(customer.c_phone, 1:Int32, 1:Int32), '1':Varchar, '2':Varchar, '3':Varchar, '4':Varchar, '5':Varchar, '6':Varchar, '7':Varchar) }
@@ -3439,7 +3538,8 @@
               │   │     └─BatchScan { table: customer, columns: [customer.c_id, customer.c_d_id, customer.c_w_id, customer.c_state, customer.c_balance, customer.c_phone], distribution: UpstreamHashShard(customer.c_w_id, customer.c_d_id, customer.c_id) }
               │   └─BatchExchange { order: [], dist: HashShard(orders.o_c_id, orders.o_w_id, orders.o_d_id) }
               │     └─BatchProject { exprs: [orders.o_c_id, orders.o_w_id, orders.o_d_id] }
-              │       └─BatchScan { table: orders, columns: [orders.o_d_id, orders.o_w_id, orders.o_c_id], distribution: SomeShard }
+              │       └─BatchFilter { predicate: IsNotNull(orders.o_c_id) AND IsNotNull(orders.o_w_id) AND IsNotNull(orders.o_d_id) }
+              │         └─BatchScan { table: orders, columns: [orders.o_d_id, orders.o_w_id, orders.o_c_id], distribution: SomeShard }
               └─BatchProject { exprs: [Case((sum0(count(customer.c_balance)) = 0:Int32), null:Decimal, (sum(sum(customer.c_balance)) / sum0(count(customer.c_balance))::Decimal)) as $expr1] }
                 └─BatchSimpleAgg { aggs: [sum(sum(customer.c_balance)), sum0(count(customer.c_balance))] }
                   └─BatchExchange { order: [], dist: Single }

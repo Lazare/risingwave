@@ -6,10 +6,11 @@
 - id: setup_off
   sql: |
     create table t (id int primary key, x int, y int, p int, s varchar, d decimal, f double precision);
-- name: off by default
+- name: off
   before:
   - setup_off
   sql: |
+    set batch_rewrite_lag_duplicates = false;
     with ordered as (select x, lag(x) over (partition by true order by x) as prev from t where x is not null),
     duplicates as (select * from ordered where x = prev)
     select x as unique_field, count(*) + 1 as n_records from duplicates group by x;

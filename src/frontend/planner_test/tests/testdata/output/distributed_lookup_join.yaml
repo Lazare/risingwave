@@ -9,7 +9,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t1.a = idx.a AND t1.b = idx.b AND t1.c = idx.c, output: [t1.c, t1.b, t1.a], lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t1.a) }
-        └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t1.a) AND IsNotNull(t1.b) AND IsNotNull(t1.c) }
+          └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
 - id: fix https://github.com/risingwavelabs/risingwave/issues/10721
   sql: |
     create table t1 (a int, b int , c int);
@@ -20,7 +21,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t1.b = idx.b AND t1.a = idx.a AND t1.c = idx.c, output: [t1.c, t1.b, t1.a], lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t1.b) }
-        └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t1.a) AND IsNotNull(t1.b) AND IsNotNull(t1.c) }
+          └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
 - id: fix https://github.com/risingwavelabs/risingwave/issues/10721
   sql: |
     create table t1 (a int, b int , c int);
@@ -31,7 +33,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t1.c = idx.c AND t1.b = idx.b AND t1.a = idx.a, output: [t1.c, t1.b, t1.a], lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t1.c, t1.b) }
-        └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t1.a) AND IsNotNull(t1.b) AND IsNotNull(t1.c) }
+          └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
 - id: fix https://github.com/risingwavelabs/risingwave/issues/10721
   sql: |
     create table t1 (a int, b int , c int);
@@ -42,7 +45,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t1.c = idx.c AND t1.b = idx.b AND t1.a = idx.a, output: [t1.c, t1.b, t1.a], lookup table: idx }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t1.c, t1.b, t1.a) }
-        └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t1.a) AND IsNotNull(t1.b) AND IsNotNull(t1.c) }
+          └─BatchScan { table: t1, columns: [t1.a, t1.b, t1.c], distribution: SomeShard }
 - id: lookup join on a lookup table with singleton distribution
   sql: |
     create table t1 (a int, b int);
@@ -52,11 +56,13 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: t1.a = mv1.a, output: all, lookup table: mv1 }
       └─BatchExchange { order: [], dist: Single }
-        └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t1.a) }
+          └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
   batch_local_plan: |-
     BatchLookupJoin { type: Inner, predicate: t1.a = mv1.a, output: all, lookup table: mv1 }
     └─BatchExchange { order: [], dist: Single }
-      └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
+      └─BatchFilter { predicate: IsNotNull(t1.a) }
+        └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
 - id: no lookup join on a singleton lookup table if the join key is not a prefix of its primary key
   sql: |
     create table t1 (a int, b int);
@@ -66,6 +72,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t1.b = mv1.b, output: all }
       ├─BatchExchange { order: [], dist: HashShard(t1.b) }
-      │ └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t1.b) }
+      │   └─BatchScan { table: t1, columns: [t1.a, t1.b], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(mv1.b) }
-        └─BatchScan { table: mv1, columns: [mv1.a, mv1.b], distribution: Single }
+        └─BatchFilter { predicate: IsNotNull(mv1.b) }
+          └─BatchScan { table: mv1, columns: [mv1.a, mv1.b], distribution: Single }

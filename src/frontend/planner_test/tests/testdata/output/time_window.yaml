@@ -235,9 +235,8 @@
       └─LogicalShare { id: 1 }
         └─LogicalValues { rows: [['2020-01-01 12:00:00':Timestamp]], schema: Schema { fields: [*VALUES*_0.column_0:Timestamp] } }
   batch_plan: |-
-    BatchProject { exprs: [*VALUES*_0.column_0, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
-    └─BatchProject { exprs: [*VALUES*_0.column_0, TumbleStart(*VALUES*_0.column_0, '00:00:10':Interval) as $expr1] }
-      └─BatchValues { rows: [['2020-01-01 12:00:00':Timestamp]] }
+    BatchProject { exprs: [*VALUES*_0.column_0, '2020-01-01 12:00:00':Timestamp, '2020-01-01 12:00:10':Timestamp] }
+    └─BatchValues { rows: [['2020-01-01 12:00:00':Timestamp]] }
 - sql: |
     create table t1 ( c1 varchar, c2 int, c3 timestamp);
     create table t2 ( d1 int, d2 varchar, d3 timestamp);
@@ -254,15 +253,16 @@
     LogicalHopWindow { time_col: t1.c3, slide: 00:10:00, size: 00:20:00, output: all }
     └─LogicalFilter { predicate: IsNotNull(t1.c3) }
       └─LogicalJoin { type: Inner, on: (t2.d1 = t1.c2), output: all }
-        ├─LogicalScan { table: t2, columns: [t2.d1, t2.d2, t2.d3] }
-        └─LogicalScan { table: t1, columns: [t1.c1, t1.c2, t1.c3], predicate: IsNotNull(t1.c3) }
+        ├─LogicalScan { table: t2, columns: [t2.d1, t2.d2, t2.d3], predicate: IsNotNull(t2.d1) }
+        └─LogicalScan { table: t1, columns: [t1.c1, t1.c2, t1.c3], predicate: IsNotNull(t1.c2) AND IsNotNull(t1.c3) }
   batch_plan: |-
     BatchHopWindow { time_col: idx_t1.c3, slide: 00:10:00, size: 00:20:00, output: all }
     └─BatchExchange { order: [], dist: Single }
       └─BatchFilter { predicate: IsNotNull(idx_t1.c3) }
-        └─BatchLookupJoin { type: Inner, predicate: t2.d1 = idx_t1.c2 AND IsNotNull(idx_t1.c3), output: all, lookup table: idx_t1 }
+        └─BatchLookupJoin { type: Inner, predicate: t2.d1 = idx_t1.c2 AND IsNotNull(idx_t1.c2) AND IsNotNull(idx_t1.c3), output: all, lookup table: idx_t1 }
           └─BatchExchange { order: [], dist: UpstreamHashShard(t2.d1) }
-            └─BatchScan { table: t2, columns: [t2.d1, t2.d2, t2.d3], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(t2.d1) }
+              └─BatchScan { table: t2, columns: [t2.d1, t2.d2, t2.d3], distribution: SomeShard }
 - sql: |
     create table t1 ( c1 varchar, c2 int, c3 timestamp);
     create table t2 ( d1 int, d2 varchar, d3 timestamp);
@@ -283,17 +283,17 @@
       └─LogicalHopWindow { time_col: t2.d3, slide: 00:10:00, size: 00:20:00, output: all }
         └─LogicalFilter { predicate: IsNotNull(t2.d3) }
           └─LogicalJoin { type: Inner, on: (t2.d1 = t1.c2), output: all }
-            ├─LogicalScan { table: t2, columns: [t2.d1, t2.d2, t2.d3], predicate: IsNotNull(t2.d3) }
-            └─LogicalScan { table: t1, columns: [t1.c1, t1.c2, t1.c3], predicate: IsNotNull(t1.c3) }
+            ├─LogicalScan { table: t2, columns: [t2.d1, t2.d2, t2.d3], predicate: IsNotNull(t2.d1) AND IsNotNull(t2.d3) }
+            └─LogicalScan { table: t1, columns: [t1.c1, t1.c2, t1.c3], predicate: IsNotNull(t1.c2) AND IsNotNull(t1.c3) }
   batch_plan: |-
     BatchHopWindow { time_col: idx_t1.c3, slide: 00:10:00, size: 00:20:00, output: [t2.d1, t2.d2, t2.d3, window_start, window_end, idx_t1.c1, idx_t1.c2, idx_t1.c3, window_start, window_end] }
     └─BatchExchange { order: [], dist: Single }
       └─BatchFilter { predicate: IsNotNull(idx_t1.c3) }
         └─BatchHopWindow { time_col: t2.d3, slide: 00:10:00, size: 00:20:00, output: all }
           └─BatchFilter { predicate: IsNotNull(t2.d3) }
-            └─BatchLookupJoin { type: Inner, predicate: t2.d1 = idx_t1.c2 AND IsNotNull(idx_t1.c3), output: all, lookup table: idx_t1 }
+            └─BatchLookupJoin { type: Inner, predicate: t2.d1 = idx_t1.c2 AND IsNotNull(idx_t1.c2) AND IsNotNull(idx_t1.c3), output: all, lookup table: idx_t1 }
               └─BatchExchange { order: [], dist: UpstreamHashShard(t2.d1) }
-                └─BatchFilter { predicate: IsNotNull(t2.d3) }
+                └─BatchFilter { predicate: IsNotNull(t2.d1) AND IsNotNull(t2.d3) }
                   └─BatchScan { table: t2, columns: [t2.d1, t2.d2, t2.d3], distribution: SomeShard }
 - sql: |
     CREATE TABLE auction (id BIGINT, item_name CHARACTER VARYING, description CHARACTER VARYING, initial_bid BIGINT, reserve BIGINT, date_time TIMESTAMP, expires TIMESTAMP, seller BIGINT, category BIGINT, extra CHARACTER VARYING, PRIMARY KEY (id));
@@ -319,6 +319,6 @@
         └─LogicalFilter { predicate: IsNotNull(alltypes2.c11) }
           └─LogicalJoin { type: Inner, on: (auction.seller::Decimal > (((((((((In(62:Int16, -32768:Int16) OR (62:Int16 = alltypes2.c2)) OR (62:Int16 = alltypes2.c2)) OR (62:Int16 = alltypes2.c2)) OR (62:Int16 = Neg(alltypes2.c2))) OR (62:Int16 = alltypes2.c2)) OR (62:Int16 = alltypes2.c2)) OR (62:Int16 = alltypes2.c2))::Int32 | nation.n_nationkey)::Decimal + alltypes2.c7)), output: all }
             ├─LogicalJoin { type: Inner, on: (nation.n_name = auction.item_name), output: [nation.n_nationkey, auction.item_name, auction.description, auction.expires, auction.seller, auction.category] }
-            │ ├─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name] }
-            │ └─LogicalScan { table: auction, columns: [auction.item_name, auction.description, auction.expires, auction.seller, auction.category] }
+            │ ├─LogicalScan { table: nation, columns: [nation.n_nationkey, nation.n_name], predicate: IsNotNull(nation.n_name) }
+            │ └─LogicalScan { table: auction, columns: [auction.item_name, auction.description, auction.expires, auction.seller, auction.category], predicate: IsNotNull(auction.item_name) }
             └─LogicalScan { table: alltypes2, columns: [alltypes2.c1, alltypes2.c2, alltypes2.c6, alltypes2.c7, alltypes2.c9, alltypes2.c11, alltypes2.c15], predicate: IsNotNull(alltypes2.c11) }

@@ -53,19 +53,23 @@
       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), tk.sid], lookup table: tk }
         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
           └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), att.tid] }
-            ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+            ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
             │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
             │   └─BatchUnion { all: true }
             │     ├─BatchExchange { order: [], dist: Single }
             │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts)] }
             │     │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-            │     │     └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+            │     │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+            │     │       └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
             │     └─BatchExchange { order: [], dist: Single }
             │       └─BatchHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts)] }
             │         └─BatchExchange { order: [], dist: HashShard(eb.k) }
-            │           └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
+            │           └─BatchFilter { predicate: IsNotNull(eb.k) }
+            │             └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
             └─BatchExchange { order: [], dist: HashShard(att.id) }
-              └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+              └─BatchProject { exprs: [att.id, att.tid] }
+                └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                  └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: off by default - the join rule alone leaves a join with a side that is not unique
   before:
   - tables
@@ -78,19 +82,23 @@
       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), tk.sid], lookup table: tk }
         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
           └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), att.tid] }
-            ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+            ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
             │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
             │   └─BatchUnion { all: true }
             │     ├─BatchExchange { order: [], dist: Single }
             │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts)] }
             │     │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-            │     │     └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+            │     │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+            │     │       └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
             │     └─BatchExchange { order: [], dist: Single }
             │       └─BatchHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts)] }
             │         └─BatchExchange { order: [], dist: HashShard(eb.k) }
-            │           └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
+            │           └─BatchFilter { predicate: IsNotNull(eb.k) }
+            │             └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
             └─BatchExchange { order: [], dist: HashShard(att.id) }
-              └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+              └─BatchProject { exprs: [att.id, att.tid] }
+                └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                  └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: top-n per group over a union of aggregations, joined with a join that is not unique on the key
   before:
   - tables
@@ -105,17 +113,17 @@
       │ │ └─LogicalUnion { all: true }
       │ │   ├─LogicalAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts)] }
       │ │   │ └─LogicalJoin { type: LeftSemi, on: (ea.k = att.id), output: [ea.k, ea.doc, ea.ts] }
-      │ │   │   ├─LogicalScan { table: ea, columns: [ea.k, ea.ts, ea.doc] }
+      │ │   │   ├─LogicalScan { table: ea, columns: [ea.k, ea.ts, ea.doc], predicate: IsNotNull(ea.k) }
       │ │   │   └─LogicalJoin { type: Inner, on: (att.tid = tk.tid), output: [att.id] }
-      │ │   │     ├─LogicalScan { table: att, output_columns: [att.id, att.tid], required_columns: [att.id, att.tid, att.rid], predicate: (att.rid < 1000:Int32) }
+      │ │   │     ├─LogicalScan { table: att, output_columns: [att.id, att.tid], required_columns: [att.id, att.tid, att.rid], predicate: IsNotNull(att.id) AND IsNotNull(att.tid) AND (att.rid < 1000:Int32) }
       │ │   │     └─LogicalScan { table: tk, columns: [tk.tid] }
       │ │   └─LogicalAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts)] }
       │ │     └─LogicalJoin { type: LeftSemi, on: (eb.k = att.id), output: [eb.k, eb.doc, eb.ts] }
-      │ │       ├─LogicalScan { table: eb, columns: [eb.k, eb.ts, eb.doc] }
+      │ │       ├─LogicalScan { table: eb, columns: [eb.k, eb.ts, eb.doc], predicate: IsNotNull(eb.k) }
       │ │       └─LogicalJoin { type: Inner, on: (att.tid = tk.tid), output: [att.id] }
-      │ │         ├─LogicalScan { table: att, output_columns: [att.id, att.tid], required_columns: [att.id, att.tid, att.rid], predicate: (att.rid < 1000:Int32) }
+      │ │         ├─LogicalScan { table: att, output_columns: [att.id, att.tid], required_columns: [att.id, att.tid, att.rid], predicate: IsNotNull(att.id) AND IsNotNull(att.tid) AND (att.rid < 1000:Int32) }
       │ │         └─LogicalScan { table: tk, columns: [tk.tid] }
-      │ └─LogicalScan { table: att, columns: [att.rid, att.id, att.tid], predicate: (att.rid < 1000:Int32) }
+      │ └─LogicalScan { table: att, columns: [att.rid, att.id, att.tid], predicate: IsNotNull(att.tid) AND IsNotNull(att.id) AND (att.rid < 1000:Int32) }
       └─LogicalScan { table: tk, columns: [tk.tid, tk.sid] }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
@@ -123,29 +131,36 @@
       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), att.rid, tk.sid], lookup table: tk }
         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
           └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), att.rid, att.tid] }
-            ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+            ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
             │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
             │   └─BatchUnion { all: true }
             │     ├─BatchExchange { order: [], dist: Single }
             │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts)] }
             │     │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: [ea.k, ea.doc, ea.ts] }
             │     │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-            │     │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+            │     │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+            │     │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
             │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
             │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
             │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-            │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            │     │           └─BatchProject { exprs: [att.id, att.tid] }
+            │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+            │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
             │     └─BatchExchange { order: [], dist: Single }
             │       └─BatchHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts)] }
             │         └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: [eb.k, eb.doc, eb.ts] }
             │           ├─BatchExchange { order: [], dist: HashShard(eb.k) }
-            │           │ └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
+            │           │ └─BatchFilter { predicate: IsNotNull(eb.k) }
+            │           │   └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
             │           └─BatchExchange { order: [], dist: HashShard(att.id) }
             │             └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
             │               └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-            │                 └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            │                 └─BatchProject { exprs: [att.id, att.tid] }
+            │                   └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+            │                     └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
             └─BatchExchange { order: [], dist: HashShard(att.id) }
-              └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: top-n per group on the right side of the join
   before:
   - tables
@@ -157,16 +172,20 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.rid, ea.ts], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [ea.ts, att.rid, att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │   ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │   │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │   │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │   │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │   └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │         └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │         └─BatchProject { exprs: [att.id, att.tid] }
+          │           └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │             └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
+            └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+              └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: aggregation joined with a filtered table that is not unique on the key
   before:
   - tables
@@ -180,14 +199,15 @@
         ├─BatchHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC))] }
         │ └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: [ea.k, ea.doc, ea.ts] }
         │   ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-        │   │ └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+        │   │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+        │   │   └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
         │   └─BatchExchange { order: [], dist: HashShard(att.id) }
         │     └─BatchProject { exprs: [att.id] }
-        │       └─BatchFilter { predicate: In(att.tid, 1:Int32, 2:Int32) }
+        │       └─BatchFilter { predicate: IsNotNull(att.id) AND In(att.tid, 1:Int32, 2:Int32) }
         │         └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(att.id) }
           └─BatchProject { exprs: [att.rid, att.id] }
-            └─BatchFilter { predicate: In(att.tid, 1:Int32, 2:Int32) }
+            └─BatchFilter { predicate: IsNotNull(att.id) AND In(att.tid, 1:Int32, 2:Int32) }
               └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], distribution: UpstreamHashShard(att.rid) }
 - name: deduplication
   before:
@@ -203,13 +223,17 @@
           ├─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │   ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │   │ └─BatchScan { table: ea, columns: [ea.k], distribution: SomeShard }
+          │   │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │   │   └─BatchScan { table: ea, columns: [ea.k], distribution: SomeShard }
           │   └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │         └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │         └─BatchProject { exprs: [att.id, att.tid] }
+          │           └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │             └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
+            └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+              └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: window partitioned by the key
   before:
   - tables
@@ -223,22 +247,24 @@
       ├─BatchHashJoin { type: Inner, predicate: ea.k IS NOT DISTINCT FROM ea.k, output: [ea.k, ea.ts, count] }
       │ ├─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
       │ │ ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │ │ │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+      │ │ │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │ │ │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
       │ │ └─BatchExchange { order: [], dist: HashShard(att.id) }
       │ │   └─BatchProject { exprs: [att.id] }
-      │ │     └─BatchFilter { predicate: (att.tid = 1:Int32) }
+      │ │     └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
       │ │       └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
       │ └─BatchHashAgg { group_key: [ea.k], aggs: [count] }
       │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
       │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+      │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
       │     └─BatchExchange { order: [], dist: HashShard(att.id) }
       │       └─BatchProject { exprs: [att.id] }
-      │         └─BatchFilter { predicate: (att.tid = 1:Int32) }
+      │         └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
       │           └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
         └─BatchProject { exprs: [att.id] }
-          └─BatchFilter { predicate: (att.tid = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
             └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
 - name: an equality on a column that is not a group column - the copy compares the key only
   before:
@@ -250,30 +276,33 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ea.k = att.id AND max(ea.ts) = $expr1, output: [ea.k, max(ea.ts)] }
       ├─BatchExchange { order: [], dist: HashShard(ea.k, max(ea.ts)) }
-      │ └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-      │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │     └─BatchUnion { all: true }
-      │       ├─BatchExchange { order: [], dist: Single }
-      │       │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
-      │       │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
-      │       │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │       │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
-      │       │     └─BatchExchange { order: [], dist: HashShard(att.id) }
-      │       │       └─BatchProject { exprs: [att.id] }
-      │       │         └─BatchFilter { predicate: (att.tid = 1:Int32) }
-      │       │           └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
-      │       └─BatchExchange { order: [], dist: Single }
-      │         └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
-      │           └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: all }
-      │             ├─BatchExchange { order: [], dist: HashShard(eb.k) }
-      │             │ └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
-      │             └─BatchExchange { order: [], dist: HashShard(att.id) }
-      │               └─BatchProject { exprs: [att.id] }
-      │                 └─BatchFilter { predicate: (att.tid = 1:Int32) }
-      │                   └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(max(ea.ts)) }
+      │   └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      │     └─BatchExchange { order: [], dist: HashShard(ea.k) }
+      │       └─BatchUnion { all: true }
+      │         ├─BatchExchange { order: [], dist: Single }
+      │         │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
+      │         │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
+      │         │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
+      │         │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │         │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+      │         │     └─BatchExchange { order: [], dist: HashShard(att.id) }
+      │         │       └─BatchProject { exprs: [att.id] }
+      │         │         └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
+      │         │           └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
+      │         └─BatchExchange { order: [], dist: Single }
+      │           └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
+      │             └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: all }
+      │               ├─BatchExchange { order: [], dist: HashShard(eb.k) }
+      │               │ └─BatchFilter { predicate: IsNotNull(eb.k) }
+      │               │   └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+      │               └─BatchExchange { order: [], dist: HashShard(att.id) }
+      │                 └─BatchProject { exprs: [att.id] }
+      │                   └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
+      │                     └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id, $expr1) }
         └─BatchProject { exprs: [att.id, att.rid::Int64 as $expr1] }
-          └─BatchFilter { predicate: (att.tid = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) AND IsNotNull(att.rid::Int64) }
             └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], distribution: UpstreamHashShard(att.rid) }
 - name: a condition that is not an equality between the sides stays in the join above
   before:
@@ -284,30 +313,32 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ea.k = att.id AND (max(ea.ts) > $expr1), output: [ea.k, max(ea.ts)] }
-      ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
       │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
       │   └─BatchUnion { all: true }
       │     ├─BatchExchange { order: [], dist: Single }
       │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
       │     │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
       │     │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │     │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+      │     │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │     │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
       │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
       │     │       └─BatchProject { exprs: [att.id] }
-      │     │         └─BatchFilter { predicate: (att.tid = 1:Int32) }
+      │     │         └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
       │     │           └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
       │     └─BatchExchange { order: [], dist: Single }
       │       └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
       │         └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: all }
       │           ├─BatchExchange { order: [], dist: HashShard(eb.k) }
-      │           │ └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+      │           │ └─BatchFilter { predicate: IsNotNull(eb.k) }
+      │           │   └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
       │           └─BatchExchange { order: [], dist: HashShard(att.id) }
       │             └─BatchProject { exprs: [att.id] }
-      │               └─BatchFilter { predicate: (att.tid = 1:Int32) }
+      │               └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
       │                 └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
         └─BatchProject { exprs: [att.id, att.rid::Int64 as $expr1] }
-          └─BatchFilter { predicate: (att.tid = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
             └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], distribution: UpstreamHashShard(att.rid) }
 - name: aggregation on two columns, the join compares both
   before:
@@ -323,11 +354,16 @@
         ├─BatchHashAgg { group_key: [ea.k, ea.g], aggs: [last_value(ea.doc order_by(ea.ts ASC))] }
         │ └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id AND ea.g = att.tid, output: [ea.k, ea.g, ea.doc, ea.ts] }
         │   ├─BatchExchange { order: [], dist: HashShard(ea.k, ea.g) }
-        │   │ └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.g], distribution: SomeShard }
+        │   │ └─BatchFilter { predicate: IsNotNull(ea.k) AND IsNotNull(ea.g) }
+        │   │   └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.g], distribution: SomeShard }
         │   └─BatchExchange { order: [], dist: HashShard(att.id, att.tid) }
-        │     └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid > Int32(10)], distribution: SomeShard }
+        │     └─BatchProject { exprs: [att.id, att.tid] }
+        │       └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+        │         └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid > Int32(10)], distribution: UpstreamHashShard(att.rid) }
         └─BatchExchange { order: [], dist: HashShard(att.id, att.tid) }
-          └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid > Int32(10)], distribution: SomeShard }
+          └─BatchProject { exprs: [att.id, att.tid] }
+            └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+              └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid > Int32(10)], distribution: UpstreamHashShard(att.rid) }
 - name: with the join rule too, a side that is not unique gets the copy
   before:
   - tables
@@ -339,29 +375,37 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, max(ea.ts)], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [max(ea.ts), att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
           │   └─BatchUnion { all: true }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
           │     │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │     │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │     │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │     │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │     │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │     │           └─BatchProject { exprs: [att.id, att.tid] }
+          │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           │     └─BatchExchange { order: [], dist: Single }
           │       └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
           │         └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: all }
           │           ├─BatchExchange { order: [], dist: HashShard(eb.k) }
-          │           │ └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │           │ └─BatchFilter { predicate: IsNotNull(eb.k) }
+          │           │   └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           │           └─BatchExchange { order: [], dist: HashShard(att.id) }
           │             └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │               └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │                 └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │                 └─BatchProject { exprs: [att.id, att.tid] }
+          │                   └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │                     └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: a cheap restricted other side (one restricted scan) gets the copy
   before:
   - tables
@@ -371,17 +415,18 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: e.k = t.u, output: [e.k, e.v] }
-      ├─BatchGroupTopN { order: [e.k ASC, e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
+      ├─BatchGroupTopN { order: [e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
       │ └─BatchHashJoin { type: LeftSemi, predicate: e.k = t.u, output: [e.k, e.v, e.ts] }
       │   ├─BatchExchange { order: [], dist: HashShard(e.k) }
-      │   │ └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
+      │   │ └─BatchFilter { predicate: IsNotNull(e.k) }
+      │   │   └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
       │   └─BatchExchange { order: [], dist: HashShard(t.u) }
       │     └─BatchProject { exprs: [t.u] }
-      │       └─BatchFilter { predicate: (t.kind = 'x':Varchar) }
+      │       └─BatchFilter { predicate: IsNotNull(t.u) AND (t.kind = 'x':Varchar) }
       │         └─BatchScan { table: t, columns: [t.u, t.kind], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t.u) }
         └─BatchProject { exprs: [t.u] }
-          └─BatchFilter { predicate: (t.kind = 'x':Varchar) }
+          └─BatchFilter { predicate: IsNotNull(t.u) AND (t.kind = 'x':Varchar) }
             └─BatchScan { table: t, columns: [t.u, t.kind], distribution: SomeShard }
 - name: a top-n over a union of three aggregations - every branch reaches an aggregation, one identical copy below each
   before:
@@ -394,38 +439,49 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, max(ea.ts)], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [max(ea.ts), att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
           │   └─BatchUnion { all: true }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
           │     │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │     │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │     │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │     │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │     │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │     │           └─BatchProject { exprs: [att.id, att.tid] }
+          │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
           │     │   └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: all }
           │     │     ├─BatchExchange { order: [], dist: HashShard(eb.k) }
-          │     │     │ └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │     │     │ └─BatchFilter { predicate: IsNotNull(eb.k) }
+          │     │     │   └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │     │           └─BatchProject { exprs: [att.id, att.tid] }
+          │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           │     └─BatchExchange { order: [], dist: Single }
           │       └─BatchHashAgg { group_key: [ec.k], aggs: [max(ec.ts)] }
           │         └─BatchHashJoin { type: LeftSemi, predicate: ec.k = att.id, output: all }
           │           ├─BatchExchange { order: [], dist: HashShard(ec.k) }
-          │           │ └─BatchScan { table: ec, columns: [ec.k, ec.ts], distribution: SomeShard }
+          │           │ └─BatchFilter { predicate: IsNotNull(ec.k) }
+          │           │   └─BatchScan { table: ec, columns: [ec.k, ec.ts], distribution: SomeShard }
           │           └─BatchExchange { order: [], dist: HashShard(att.id) }
           │             └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │               └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │                 └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │                 └─BatchProject { exprs: [att.id, att.tid] }
+          │                   └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │                     └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: the same with batch_share_identical_subplans
   before:
   - tables
@@ -438,38 +494,49 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, max(ea.ts)], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [max(ea.ts), att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
           │   └─BatchUnion { all: true }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
           │     │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │     │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │     │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │     │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │     │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │     │           └─BatchProject { exprs: [att.id, att.tid] }
+          │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
           │     │   └─BatchHashJoin { type: LeftSemi, predicate: eb.k = att.id, output: all }
           │     │     ├─BatchExchange { order: [], dist: HashShard(eb.k) }
-          │     │     │ └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │     │     │ └─BatchFilter { predicate: IsNotNull(eb.k) }
+          │     │     │   └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │     │           └─BatchProject { exprs: [att.id, att.tid] }
+          │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           │     └─BatchExchange { order: [], dist: Single }
           │       └─BatchHashAgg { group_key: [ec.k], aggs: [max(ec.ts)] }
           │         └─BatchHashJoin { type: LeftSemi, predicate: ec.k = att.id, output: all }
           │           ├─BatchExchange { order: [], dist: HashShard(ec.k) }
-          │           │ └─BatchScan { table: ec, columns: [ec.k, ec.ts], distribution: SomeShard }
+          │           │ └─BatchFilter { predicate: IsNotNull(ec.k) }
+          │           │   └─BatchScan { table: ec, columns: [ec.k, ec.ts], distribution: SomeShard }
           │           └─BatchExchange { order: [], dist: HashShard(att.id) }
           │             └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │               └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │                 └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │                 └─BatchProject { exprs: [att.id, att.tid] }
+          │                   └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │                     └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: a top-n over a union where one branch only reaches an aggregation - a copy below that aggregation only
   before:
   - tables
@@ -481,22 +548,28 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, max(ea.ts)], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [max(ea.ts), att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
           │   └─BatchUnion { all: true }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
           │     │   └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │     │     ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │     │     │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │     │     │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │     │     │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │     │     └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     │       └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │     │         └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │     │           └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │     │           └─BatchProject { exprs: [att.id, att.tid] }
+          │     │             └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │     │               └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           │     └─BatchExchange { order: [], dist: Single }
-          │       └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │       └─BatchFilter { predicate: IsNotNull(eb.k) }
+          │         └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: a top-n over a union where no branch reaches a per-group operator - one copy on the union
   before:
   - tables
@@ -508,20 +581,26 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, ea.ts], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [ea.ts, att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │   ├─BatchExchange { order: [], dist: HashShard(ea.k) }
           │   │ └─BatchUnion { all: true }
           │   │   ├─BatchExchange { order: [], dist: Single }
-          │   │   │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │   │   │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │   │   │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │   │   └─BatchExchange { order: [], dist: Single }
-          │   │     └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │   │     └─BatchFilter { predicate: IsNotNull(eb.k) }
+          │   │       └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           │   └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │         └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │         └─BatchProject { exprs: [att.id, att.tid] }
+          │           └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │             └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: without estimates of the join, statistics of the other side only - a side that reads few rows gets the copy
   before:
   - tables
@@ -533,16 +612,21 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, ea.ts], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [ea.ts, att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchHashJoin { type: LeftSemi, predicate: ea.k = att.id, output: all }
           │   ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │   │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │   │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │   │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │   └─BatchExchange { order: [], dist: HashShard(att.id) }
           │     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.id], lookup table: tk }
           │       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-          │         └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+          │         └─BatchProject { exprs: [att.id, att.tid] }
+          │           └─BatchFilter { predicate: IsNotNull(att.id) AND IsNotNull(att.tid) }
+          │             └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
   table_row_counts:
     att: 5000
     tk: 100
@@ -557,11 +641,14 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [tk.sid, ea.ts], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [ea.ts, att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │   └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: SomeShard }
+            └─BatchProject { exprs: [att.id, att.tid] }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                └─BatchScan { table: att, columns: [att.id, att.tid, att.rid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
   table_row_counts:
     att: 100000
     tk: 100
@@ -575,11 +662,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u AND (d.state <> 'x':Varchar), output: [d.w, ea.ts], lookup table: d }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-        └─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchProject { exprs: [ea.k, ea.ts] }
               └─BatchProjectSet { select_list: [$0, $1, JsonbArrayElements($2)] }
-                └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(ea.k) }
+                  └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
   table_row_counts:
     d: 3000000
     ea: 1000000
@@ -593,11 +681,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u AND (d.state = 'open':Varchar), output: [d.w, ea.ts], lookup table: d }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-        └─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
-            └─BatchLookupJoin { type: LeftSemi, predicate: ea.k = d.u AND (d.state = 'open':Varchar), output: all, lookup table: d }
+            └─BatchLookupJoin { type: LeftSemi, predicate: ea.k = d.u AND IsNotNull(d.u) AND (d.state = 'open':Varchar), output: all, lookup table: d }
               └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-                └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(ea.k) }
+                  └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
   table_row_counts:
     d: 10000
     ea: 1000000
@@ -611,9 +700,10 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u AND Not(In(d.state, 'a':Varchar, 'b':Varchar, 'c':Varchar)), output: [d.w, ea.ts], lookup table: d }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-        └─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
-            └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(ea.k) }
+              └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
   table_row_counts:
     d: 10000
     ea: 1000000
@@ -628,16 +718,18 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: d.w = tk.tid AND (tk.kind = 'a':Varchar), output: [d.u, ea.ts], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(d.w) }
-        └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u, output: [ea.ts, d.u, d.w], lookup table: d }
+        └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u AND IsNotNull(d.w), output: [ea.ts, d.u, d.w], lookup table: d }
           └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-            └─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+            └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
               └─BatchHashJoin { type: LeftSemi, predicate: ea.k = d.u, output: all }
                 ├─BatchExchange { order: [], dist: HashShard(ea.k) }
-                │ └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+                │ └─BatchFilter { predicate: IsNotNull(ea.k) }
+                │   └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
                 └─BatchExchange { order: [], dist: HashShard(d.u) }
                   └─BatchLookupJoin { type: Inner, predicate: d.w = tk.tid AND (tk.kind = 'a':Varchar), output: [d.u], lookup table: tk }
                     └─BatchExchange { order: [], dist: UpstreamHashShard(d.w) }
-                      └─BatchScan { table: d, columns: [d.u, d.w], distribution: UpstreamHashShard(d.u) }
+                      └─BatchFilter { predicate: IsNotNull(d.w) AND IsNotNull(d.u) }
+                        └─BatchScan { table: d, columns: [d.u, d.w], distribution: UpstreamHashShard(d.u) }
   table_row_counts:
     d: 500000
     ea: 4000000
@@ -653,11 +745,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: d.w = tk.tid AND (tk.kind = 'a':Varchar), output: [d.u, ea.ts], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(d.w) }
-        └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u, output: [ea.ts, d.u, d.w], lookup table: d }
+        └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u AND IsNotNull(d.w), output: [ea.ts, d.u, d.w], lookup table: d }
           └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-            └─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+            └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
               └─BatchExchange { order: [], dist: HashShard(ea.k) }
-                └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(ea.k) }
+                  └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
   table_row_counts:
     d: 500000
     ea: 400000
@@ -671,17 +764,19 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: e.k = t.u, output: [e.k, e.v] }
-      ├─BatchGroupTopN { order: [e.k ASC, e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
+      ├─BatchGroupTopN { order: [e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
       │ └─BatchExchange { order: [], dist: HashShard(e.k) }
       │   └─BatchProject { exprs: [e.k, e.v, e.ts] }
-      │     └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(e.k) }
+      │       └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t.u) }
-        └─BatchLimit { limit: 5, offset: 0 }
-          └─BatchExchange { order: [], dist: Single, sequential: true }
-            └─BatchLimit { limit: 5, offset: 0 }
-              └─BatchProject { exprs: [t.u] }
-                └─BatchFilter { predicate: (t.kind = 'x':Varchar) }
-                  └─BatchScan { table: t, columns: [t.u, t.kind], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.u) }
+          └─BatchLimit { limit: 5, offset: 0 }
+            └─BatchExchange { order: [], dist: Single, sequential: true }
+              └─BatchLimit { limit: 5, offset: 0 }
+                └─BatchProject { exprs: [t.u] }
+                  └─BatchFilter { predicate: (t.kind = 'x':Varchar) }
+                    └─BatchScan { table: t, columns: [t.u, t.kind], distribution: SomeShard }
 - name: kept - the other side reads an unordered DISTINCT ON through a column that is not its key
   before:
   - tables
@@ -691,16 +786,16 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: e.k = t2.u, output: [e.k, e.v] }
-      ├─BatchGroupTopN { order: [e.k ASC, e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
+      ├─BatchGroupTopN { order: [e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
       │ └─BatchExchange { order: [], dist: HashShard(e.k) }
       │   └─BatchProject { exprs: [e.k, e.v, e.ts] }
-      │     └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(e.k) }
+      │       └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.u) }
-        └─BatchFilter { predicate: (t2.kind = 'x':Varchar) }
-          └─BatchProject { exprs: [t2.u, t2.kind] }
-            └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [t2.g] }
-              └─BatchExchange { order: [], dist: HashShard(t2.g) }
-                └─BatchScan { table: t2, columns: [t2.g, t2.u, t2.kind], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t2.u) AND (t2.kind = 'x':Varchar) }
+          └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [t2.g] }
+            └─BatchExchange { order: [], dist: HashShard(t2.g) }
+              └─BatchScan { table: t2, columns: [t2.g, t2.u, t2.kind], distribution: SomeShard }
 - name: kept - the other side holds random() (two evaluations differ)
   before:
   - tables
@@ -711,13 +806,14 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: e.k = t.u, output: [e.k, e.v] }
-      ├─BatchGroupTopN { order: [e.k ASC, e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
+      ├─BatchGroupTopN { order: [e.ts DESC], limit: 1, offset: 0, group_key: [e.k] }
       │ └─BatchExchange { order: [], dist: HashShard(e.k) }
       │   └─BatchProject { exprs: [e.k, e.v, e.ts] }
-      │     └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(e.k) }
+      │       └─BatchScan { table: e, columns: [e.k, e.ts, e.v], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t.u) }
         └─BatchProject { exprs: [t.u] }
-          └─BatchFilter { predicate: (t.kind = 'x':Varchar) AND (Random < 0.5:Float64) }
+          └─BatchFilter { predicate: IsNotNull(t.u) AND (t.kind = 'x':Varchar) AND (Random < 0.5:Float64) }
             └─BatchScan { table: t, columns: [t.u, t.kind], distribution: SomeShard }
 - name: kept - the other side is a whole table restricted by IS NOT NULL only (no estimates)
   before:
@@ -728,17 +824,18 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [att.rid, max(ea.ts)] }
-      ├─BatchFilter { predicate: IsNotNull(ea.k) }
-      │ └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-      │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │     └─BatchUnion { all: true }
-      │       ├─BatchExchange { order: [], dist: Single }
-      │       │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
-      │       │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │       │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
-      │       └─BatchExchange { order: [], dist: Single }
-      │         └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
-      │           └─BatchExchange { order: [], dist: HashShard(eb.k) }
+      ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
+      │   └─BatchUnion { all: true }
+      │     ├─BatchExchange { order: [], dist: Single }
+      │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
+      │     │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
+      │     │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │     │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+      │     └─BatchExchange { order: [], dist: Single }
+      │       └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
+      │         └─BatchExchange { order: [], dist: HashShard(eb.k) }
+      │           └─BatchFilter { predicate: IsNotNull(eb.k) }
       │             └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
         └─BatchFilter { predicate: IsNotNull(att.id) }
@@ -754,19 +851,22 @@
     └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid AND In(tk.kind, 'a':Varchar, 'b':Varchar), output: [tk.sid, max(ea.ts)], lookup table: tk }
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [max(ea.ts), att.tid] }
-          ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
           │   └─BatchUnion { all: true }
           │     ├─BatchExchange { order: [], dist: Single }
           │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
           │     │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │     │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │     │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+          │     │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
           │     └─BatchExchange { order: [], dist: Single }
           │       └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
           │         └─BatchExchange { order: [], dist: HashShard(eb.k) }
-          │           └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │           └─BatchFilter { predicate: IsNotNull(eb.k) }
+          │             └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(att.id) }
-            └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+              └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }
 - name: kept - the other side scans three tables (no estimates)
   before:
   - tables
@@ -778,22 +878,25 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: tk.sid = d.u, output: [att.rid, max(ea.ts)], lookup table: d }
       └─BatchExchange { order: [], dist: UpstreamHashShard(tk.sid) }
-        └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid AND (tk.kind = 'a':Varchar), output: [max(ea.ts), att.rid, tk.sid], lookup table: tk }
+        └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid AND IsNotNull(tk.sid) AND (tk.kind = 'a':Varchar), output: [max(ea.ts), att.rid, tk.sid], lookup table: tk }
           └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
             └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [max(ea.ts), att.rid, att.tid] }
-              ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+              ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
               │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
               │   └─BatchUnion { all: true }
               │     ├─BatchExchange { order: [], dist: Single }
               │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
               │     │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-              │     │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+              │     │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+              │     │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
               │     └─BatchExchange { order: [], dist: Single }
               │       └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
               │         └─BatchExchange { order: [], dist: HashShard(eb.k) }
-              │           └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+              │           └─BatchFilter { predicate: IsNotNull(eb.k) }
+              │             └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
               └─BatchExchange { order: [], dist: HashShard(att.id) }
-                └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], distribution: UpstreamHashShard(att.rid) }
+                └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id) }
+                  └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], distribution: UpstreamHashShard(att.rid) }
 - name: kept - with the join rule too, a unique side takes the join itself below the operator
   before:
   - tables
@@ -803,19 +906,21 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [internal_last_seen_value(d.w), max(ea.ts)] }
-      └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
         └─BatchExchange { order: [], dist: HashShard(ea.k) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
             │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts), internal_last_seen_value(d.w)] }
             │   └─BatchLookupJoin { type: Inner, predicate: ea.k = d.u AND (d.state = 'open':Varchar), output: [ea.k, ea.ts, d.w], lookup table: d }
             │     └─BatchExchange { order: [], dist: UpstreamHashShard(ea.k) }
-            │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+            │       └─BatchFilter { predicate: IsNotNull(ea.k) }
+            │         └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
             └─BatchExchange { order: [], dist: Single }
               └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts), internal_last_seen_value(d.w)] }
                 └─BatchLookupJoin { type: Inner, predicate: eb.k = d.u AND (d.state = 'open':Varchar), output: [eb.k, eb.ts, d.w], lookup table: d }
                   └─BatchExchange { order: [], dist: UpstreamHashShard(eb.k) }
-                    └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+                    └─BatchFilter { predicate: IsNotNull(eb.k) }
+                      └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
 - name: kept - the other side is not restricted (no estimates)
   before:
   - tables
@@ -825,19 +930,22 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [att.rid, max(ea.ts)] }
-      ├─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      ├─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
       │ └─BatchExchange { order: [], dist: HashShard(ea.k) }
       │   └─BatchUnion { all: true }
       │     ├─BatchExchange { order: [], dist: Single }
       │     │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
       │     │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-      │     │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+      │     │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │     │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
       │     └─BatchExchange { order: [], dist: Single }
       │       └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
       │         └─BatchExchange { order: [], dist: HashShard(eb.k) }
-      │           └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+      │           └─BatchFilter { predicate: IsNotNull(eb.k) }
+      │             └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
-        └─BatchScan { table: att, columns: [att.rid, att.id], distribution: UpstreamHashShard(att.rid) }
+        └─BatchFilter { predicate: IsNotNull(att.id) }
+          └─BatchScan { table: att, columns: [att.rid, att.id], distribution: UpstreamHashShard(att.rid) }
 - name: kept - left join
   before:
   - tables
@@ -850,18 +958,21 @@
       ├─BatchExchange { order: [], dist: HashShard(att.id) }
       │ └─BatchLookupJoin { type: Inner, predicate: att.tid = tk.tid, output: [att.rid, att.id], lookup table: tk }
       │   └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
-      │     └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
-      └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      │     └─BatchFilter { predicate: IsNotNull(att.tid) }
+      │       └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
+      └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
         └─BatchExchange { order: [], dist: HashShard(ea.k) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
             │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
             │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-            │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+            │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+            │       └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
             └─BatchExchange { order: [], dist: Single }
               └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
                 └─BatchExchange { order: [], dist: HashShard(eb.k) }
-                  └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+                  └─BatchFilter { predicate: IsNotNull(eb.k) }
+                    └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
 - name: kept - the join compares a column that is not a group column
   before:
   - tables
@@ -874,20 +985,22 @@
       └─BatchExchange { order: [], dist: UpstreamHashShard(att.tid) }
         └─BatchHashJoin { type: Inner, predicate: max(ea.ts) = $expr1, output: [ea.k, att.rid, att.tid] }
           ├─BatchExchange { order: [], dist: HashShard(max(ea.ts)) }
-          │ └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-          │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │     └─BatchUnion { all: true }
-          │       ├─BatchExchange { order: [], dist: Single }
-          │       │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
-          │       │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
-          │       │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
-          │       └─BatchExchange { order: [], dist: Single }
-          │         └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
-          │           └─BatchExchange { order: [], dist: HashShard(eb.k) }
-          │             └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
+          │ └─BatchFilter { predicate: IsNotNull(max(ea.ts)) }
+          │   └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+          │     └─BatchExchange { order: [], dist: HashShard(ea.k) }
+          │       └─BatchUnion { all: true }
+          │         ├─BatchExchange { order: [], dist: Single }
+          │         │ └─BatchHashAgg { group_key: [ea.k], aggs: [max(ea.ts)] }
+          │         │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
+          │         │     └─BatchScan { table: ea, columns: [ea.k, ea.ts], distribution: SomeShard }
+          │         └─BatchExchange { order: [], dist: Single }
+          │           └─BatchHashAgg { group_key: [eb.k], aggs: [max(eb.ts)] }
+          │             └─BatchExchange { order: [], dist: HashShard(eb.k) }
+          │               └─BatchScan { table: eb, columns: [eb.k, eb.ts], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard($expr1) }
             └─BatchProject { exprs: [att.rid, att.tid, att.id::Int64 as $expr1] }
-              └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
+              └─BatchFilter { predicate: IsNotNull(att.tid) AND IsNotNull(att.id::Int64) }
+                └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], scan_ranges: [att.rid < Int32(1000)], distribution: UpstreamHashShard(att.rid) }
 - name: kept - a group key whose equal values may differ (numeric)
   before:
   - tables
@@ -897,12 +1010,13 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: en.k = atn.id, output: [atn.rid, en.ts] }
-      ├─BatchGroupTopN { order: [en.k ASC, en.ts DESC], limit: 1, offset: 0, group_key: [en.k] }
-      │ └─BatchExchange { order: [], dist: HashShard(en.k) }
-      │   └─BatchScan { table: en, columns: [en.k, en.ts], distribution: SomeShard }
+      ├─BatchFilter { predicate: IsNotNull(en.k) }
+      │ └─BatchGroupTopN { order: [en.ts DESC], limit: 1, offset: 0, group_key: [en.k] }
+      │   └─BatchExchange { order: [], dist: HashShard(en.k) }
+      │     └─BatchScan { table: en, columns: [en.k, en.ts], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(atn.id) }
         └─BatchProject { exprs: [atn.rid, atn.id] }
-          └─BatchFilter { predicate: (atn.tid = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(atn.id) AND (atn.tid = 1:Int32) }
             └─BatchScan { table: atn, columns: [atn.rid, atn.id, atn.tid], distribution: UpstreamHashShard(atn.rid) }
 - name: kept - aggregation on two columns, the join compares one of them only
   before:
@@ -916,8 +1030,9 @@
       ├─BatchExchange { order: [], dist: HashShard(ea.k) }
       │ └─BatchHashAgg { group_key: [ea.k, ea.g], aggs: [] }
       │   └─BatchExchange { order: [], dist: HashShard(ea.k, ea.g) }
-      │     └─BatchScan { table: ea, columns: [ea.k, ea.g], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │       └─BatchScan { table: ea, columns: [ea.k, ea.g], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
         └─BatchProject { exprs: [att.id] }
-          └─BatchFilter { predicate: (att.tid = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
             └─BatchScan { table: att, columns: [att.id, att.tid], distribution: SomeShard }

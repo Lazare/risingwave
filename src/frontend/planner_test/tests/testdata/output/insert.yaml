@@ -201,9 +201,11 @@
       └─BatchExchange { order: [], dist: Single }
         └─BatchHashJoin { type: Inner, predicate: t2.d = t3.f, output: [t2.c, t3.e] }
           ├─BatchExchange { order: [], dist: HashShard(t2.d) }
-          │ └─BatchScan { table: t2, columns: [t2.c, t2.d], distribution: SomeShard }
+          │ └─BatchFilter { predicate: IsNotNull(t2.d) }
+          │   └─BatchScan { table: t2, columns: [t2.c, t2.d], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(t3.f) }
-            └─BatchScan { table: t3, columns: [t3.e, t3.f], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(t3.f) }
+              └─BatchScan { table: t3, columns: [t3.e, t3.f], distribution: SomeShard }
 - name: basic insert with returning
   sql: |
     create table t (a int, b int);
