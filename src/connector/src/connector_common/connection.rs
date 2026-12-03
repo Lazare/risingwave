@@ -26,6 +26,7 @@ use risingwave_common::bail;
 use risingwave_common::secret::LocalSecretManager;
 use risingwave_common::util::env_var::env_var_is_true;
 use risingwave_pb::catalog::PbConnection;
+use risingwave_pb::catalog::connection_params::PbConnectionType;
 use serde::Deserialize;
 use serde_with::serde_as;
 use tonic::async_trait;
@@ -42,6 +43,10 @@ use crate::enforce_secret::EnforceSecret;
 use crate::error::ConnectorResult;
 use crate::schema::schema_registry::Client as ConfluentSchemaRegistryClient;
 use crate::sink::elasticsearch_opensearch::elasticsearch_opensearch_config::ElasticSearchOpenSearchConfig;
+use crate::sink::postgres_log::{
+    LOG_FUNCTION_OPTION, LOG_SEVERITY_INFO, call_log_function, event_content,
+    parse_log_function_name,
+};
 use crate::source::build_connection;
 use crate::source::kafka::{KafkaContextCommon, RwConsumerContext};
 
@@ -83,8 +88,14 @@ pub async fn validate_connection(connection: &PbConnection) -> ConnectorResult<(
                 let secret_refs = cp.secret_refs.clone().into_iter().collect();
                 let props_secret_resolved =
                     LocalSecretManager::global().fill_secrets(options, secret_refs)?;
-                let connection = build_connection(cp.connection_type(), props_secret_resolved)?;
-                connection.validate_connection().await?
+                let is_postgres = cp.connection_type() == PbConnectionType::Postgres;
+                let built = build_connection(cp.connection_type(), props_secret_resolved.clone())?;
+                built.validate_connection().await?;
+                if is_postgres {
+                    PostgresConnection(props_secret_resolved)
+                        .log_initialization(&connection.name)
+                        .await?;
+                }
             }
             #[expect(deprecated)]
             risingwave_pb::catalog::connection::Info::PrivateLinkService(_) => unreachable!(),
@@ -388,6 +399,7 @@ impl PostgresConnection {
         "tcp.keepalive.interval",
         "tcp.keepalive.count",
         "pool.max_size",
+        "log_function",
     };
 
     fn required(&self, key: &str) -> ConnectorResult<&String> {
@@ -411,6 +423,7 @@ impl PostgresConnection {
                 bail!("`pool.max_size` must be greater than 0");
             }
         }
+        self.log_function()?;
         Ok(PgConnectionConfig {
             host: self.required("host")?.clone(),
             port: self
@@ -428,6 +441,39 @@ impl PostgresConnection {
             },
             ssl_root_cert: self.0.get("ssl.root.cert").cloned(),
         })
+    }
+
+    /// Calls the log function of the group, if any, with an initialization message: an error of
+    /// the Postgres server refuses the connection (see [`crate::sink::postgres_log`]).
+    pub async fn log_initialization(&self, connection_name: &str) -> ConnectorResult<()> {
+        let Some(log_function) = self.log_function()? else {
+            return Ok(());
+        };
+        let config = self.pg_connection_config()?;
+        let client = create_pg_client(&config, None).await?;
+        let fields: &[(&str, &str)] = if connection_name.is_empty() {
+            &[]
+        } else {
+            &[("connection", connection_name)]
+        };
+        call_log_function(
+            &client,
+            &log_function,
+            LOG_SEVERITY_INFO,
+            &event_content("initialization", fields),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The quoted name of the log function of the sinks of the group, if any (see
+    /// [`crate::sink::postgres_log`]).
+    fn log_function(&self) -> ConnectorResult<Option<String>> {
+        Ok(self
+            .0
+            .get(LOG_FUNCTION_OPTION)
+            .map(|name| parse_log_function_name(name))
+            .transpose()?)
     }
 }
 

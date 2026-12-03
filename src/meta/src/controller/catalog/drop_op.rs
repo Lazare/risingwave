@@ -215,6 +215,18 @@ impl CatalogController {
             }
         }
 
+        let removed_postgres_log_sinks: Vec<PbSink> = removed_catalog_models
+            .iter()
+            .filter_map(|object_info| match object_info {
+                PbObjectInfo::Sink(sink)
+                    if risingwave_connector::sink::postgres::has_log_function(&sink.properties) =>
+                {
+                    Some(sink.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
         let removed_streaming_job_ids: Vec<JobId> = StreamingJob::find()
             .select_only()
             .column(streaming_job::Column::JobId)
@@ -380,6 +392,7 @@ impl CatalogController {
                 removed_iceberg_table_sinks,
                 removed_iceberg_sink_ids,
                 removed_iceberg_pk_index_sink_ids,
+                removed_postgres_log_sinks,
             },
             version,
         ))
