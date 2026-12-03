@@ -37,6 +37,7 @@ use risingwave_connector::WithOptionsSecResolved;
 use risingwave_connector::connector_common::validate_connection;
 use risingwave_connector::sink::SinkParam;
 use risingwave_connector::sink::iceberg::IcebergSink;
+use risingwave_connector::sink::postgres::PostgresSink;
 use risingwave_connector::source::cdc::CdcScanOptions;
 use risingwave_connector::source::{
     ConnectorProperties, SourceEnumeratorContext, UPSTREAM_SOURCE_KEY,
@@ -1501,7 +1502,19 @@ impl DdlController {
             removed_iceberg_table_sinks,
             removed_iceberg_sink_ids,
             removed_iceberg_pk_index_sink_ids,
+            removed_postgres_log_sinks,
         } = release_ctx;
+
+        // Postgres sinks with a log function log their drop before they stop.
+        for sink in removed_postgres_log_sinks {
+            match SinkParam::try_from_sink_catalog(sink.into()).and_then(PostgresSink::try_from) {
+                Ok(postgres_sink) => postgres_sink.log_dropped().await,
+                Err(e) => tracing::warn!(
+                    error = %e.as_report(),
+                    "failed to build a dropped postgres sink to log its drop"
+                ),
+            }
+        }
 
         // Notify serving module about deleted fragments so it can clean up serving vnode mappings.
         // This is driven by the fragment model deletion (cascade from Object::delete_many),
