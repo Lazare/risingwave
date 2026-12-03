@@ -84,7 +84,7 @@
       ├─BatchExchange { order: [], dist: HashShard(t.c) }
       │ └─BatchScan { table: t, columns: [t.id, t.c], distribution: UpstreamHashShard(t.id) }
       └─BatchExchange { order: [], dist: HashShard(r.v) }
-        └─BatchFilter { predicate: (r.k = 'y':Varchar) }
+        └─BatchFilter { predicate: IsNotNull(r.v) AND (r.k = 'y':Varchar) }
           └─BatchScan { table: r, columns: [r.k, r.v], distribution: SomeShard }
 - name: repeated arguments of coalesce in a projection
   before:

@@ -39,7 +39,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts)] }
       └─BatchFilter { predicate: (JsonbAccessStr(JsonbAccess(last_value(ea.doc order_by(ea.ts ASC)), 'a':Varchar), 'b':Varchar) = 'x':Varchar) }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -56,18 +56,15 @@
       └─StreamFilter { predicate: (JsonbAccessStr(JsonbAccess(last_value(ea.doc order_by(ea.ts ASC)), 'a':Varchar), 'b':Varchar) = 'x':Varchar) }
         └─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts)] }
           └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), 0:Int32] }
-                │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), count] }
-                │     └─StreamExchange { dist: HashShard(ea.k) }
-                │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), 1:Int32] }
-                    └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
-                      └─StreamExchange { dist: HashShard(eb.k) }
-                        └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), 0:Int32] }
+              │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), count] }
+              │   └─StreamExchange { dist: HashShard(ea.k) }
+              │     └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), 1:Int32] }
+                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
+                  └─StreamExchange { dist: HashShard(eb.k) }
+                    └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a filter above a top-n per group over a union of aggregations
   before:
   - tables
@@ -78,7 +75,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts)] }
       └─BatchFilter { predicate: last_value($expr1 order_by(ea.ts ASC)) }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -99,20 +96,17 @@
       └─StreamFilter { predicate: last_value($expr1 order_by(ea.ts ASC)) }
         └─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC))] }
           └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC)), 0:Int32] }
-                │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-                │     └─StreamExchange { dist: HashShard(ea.k) }
-                │       └─StreamProject { exprs: [ea.k, ea.ts, (JsonbAccessStr(JsonbAccess(ea.doc, 'a':Varchar), 'b':Varchar) = 'x':Varchar) as $expr1, ea.id] }
-                │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC)), 1:Int32] }
-                    └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts), count] }
-                      └─StreamExchange { dist: HashShard(eb.k) }
-                        └─StreamProject { exprs: [eb.k, eb.ts, (JsonbAccessStr(JsonbAccess(eb.doc, 'a':Varchar), 'b':Varchar) = 'x':Varchar) as $expr2, eb.id] }
-                          └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC)), 0:Int32] }
+              │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+              │   └─StreamExchange { dist: HashShard(ea.k) }
+              │     └─StreamProject { exprs: [ea.k, ea.ts, (JsonbAccessStr(JsonbAccess(ea.doc, 'a':Varchar), 'b':Varchar) = 'x':Varchar) as $expr1, ea.id] }
+              │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC)), 1:Int32] }
+                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts), count] }
+                  └─StreamExchange { dist: HashShard(eb.k) }
+                    └─StreamProject { exprs: [eb.k, eb.ts, (JsonbAccessStr(JsonbAccess(eb.doc, 'a':Varchar), 'b':Varchar) = 'x':Varchar) as $expr2, eb.id] }
+                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a filter and a projection that read two fields
   before:
   - tables
@@ -123,7 +117,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, $expr2] }
       └─BatchFilter { predicate: $expr3 }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -144,20 +138,17 @@
       └─StreamFilter { predicate: $expr3 }
         └─StreamProject { exprs: [ea.k, max(ea.ts), $expr2, $expr3] }
           └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, max(ea.ts), Field(last_value($expr1 order_by(ea.ts ASC)), 0:Int32) as $expr2, Field(last_value($expr1 order_by(ea.ts ASC)), 1:Int32) as $expr3, 0:Int32] }
-                │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-                │     └─StreamExchange { dist: HashShard(ea.k) }
-                │       └─StreamProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'c':Varchar), IsNotNull(JsonbAccessStr(JsonbAccess(ea.doc, 'a':Varchar), 'b':Varchar))) as $expr1, ea.id] }
-                │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, max(eb.ts), Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6, 1:Int32] }
-                    └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), max(eb.ts), count] }
-                      └─StreamExchange { dist: HashShard(eb.k) }
-                        └─StreamProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'c':Varchar), IsNotNull(JsonbAccessStr(JsonbAccess(eb.doc, 'a':Varchar), 'b':Varchar))) as $expr4, eb.id] }
-                          └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, max(ea.ts), Field(last_value($expr1 order_by(ea.ts ASC)), 0:Int32) as $expr2, Field(last_value($expr1 order_by(ea.ts ASC)), 1:Int32) as $expr3, 0:Int32] }
+              │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+              │   └─StreamExchange { dist: HashShard(ea.k) }
+              │     └─StreamProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'c':Varchar), IsNotNull(JsonbAccessStr(JsonbAccess(ea.doc, 'a':Varchar), 'b':Varchar))) as $expr1, ea.id] }
+              │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, max(eb.ts), Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6, 1:Int32] }
+                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), max(eb.ts), count] }
+                  └─StreamExchange { dist: HashShard(eb.k) }
+                    └─StreamProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'c':Varchar), IsNotNull(JsonbAccessStr(JsonbAccess(eb.doc, 'a':Varchar), 'b':Varchar))) as $expr4, eb.id] }
+                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a filter below a join that does not read the value
   before:
   - tables
@@ -168,7 +159,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [att.rid, max(ea.ts)] }
       ├─BatchFilter { predicate: Like(last_value($expr1 order_by(ea.ts ASC)), 'c%':Varchar) }
-      │ └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      │ └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
       │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
       │     └─BatchUnion { all: true }
       │       ├─BatchExchange { order: [], dist: Single }
@@ -176,16 +167,18 @@
       │       │   └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts)] }
       │       │     └─BatchExchange { order: [], dist: HashShard(ea.k) }
       │       │       └─BatchProject { exprs: [ea.k, ea.ts, JsonbAccessStr(ea.doc, 'c':Varchar) as $expr1] }
-      │       │         └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+      │       │         └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │       │           └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
       │       └─BatchExchange { order: [], dist: Single }
       │         └─BatchProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC))] }
       │           └─BatchHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts)] }
       │             └─BatchExchange { order: [], dist: HashShard(eb.k) }
       │               └─BatchProject { exprs: [eb.k, eb.ts, JsonbAccessStr(eb.doc, 'c':Varchar) as $expr2] }
-      │                 └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
+      │                 └─BatchFilter { predicate: IsNotNull(eb.k) }
+      │                   └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
         └─BatchProject { exprs: [att.rid, att.id] }
-          └─BatchFilter { predicate: (att.tid = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(att.id) AND (att.tid = 1:Int32) }
             └─BatchScan { table: att, columns: [att.rid, att.id, att.tid], distribution: UpstreamHashShard(att.rid) }
   stream_plan: |-
     StreamMaterialize { columns: [rid, ts, ea.k(hidden)], stream_key: [ea.k, rid], pk_columns: [ea.k, rid], pk_conflict: NoCheck }
@@ -194,20 +187,17 @@
         ├─StreamFilter { predicate: Like(last_value($expr1 order_by(ea.ts ASC)), 'c%':Varchar) }
         │ └─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC))] }
         │   └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-        │     └─StreamExchange { dist: HashShard(ea.k) }
-        │       └─StreamUnion { all: true }
-        │         ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-        │         │ └─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC)), 0:Int32] }
-        │         │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-        │         │     └─StreamExchange { dist: HashShard(ea.k) }
-        │         │       └─StreamProject { exprs: [ea.k, ea.ts, JsonbAccessStr(ea.doc, 'c':Varchar) as $expr1, ea.id], noop_update_hint: true }
-        │         │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-        │         └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-        │           └─StreamProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC)), 1:Int32] }
-        │             └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts), count] }
-        │               └─StreamExchange { dist: HashShard(eb.k) }
-        │                 └─StreamProject { exprs: [eb.k, eb.ts, JsonbAccessStr(eb.doc, 'c':Varchar) as $expr2, eb.id], noop_update_hint: true }
-        │                   └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+        │     └─StreamUnion { all: true }
+        │       ├─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC)), 0:Int32] }
+        │       │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+        │       │   └─StreamExchange { dist: HashShard(ea.k) }
+        │       │     └─StreamProject { exprs: [ea.k, ea.ts, JsonbAccessStr(ea.doc, 'c':Varchar) as $expr1, ea.id], noop_update_hint: true }
+        │       │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+        │       └─StreamProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC)), 1:Int32] }
+        │         └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts), count] }
+        │           └─StreamExchange { dist: HashShard(eb.k) }
+        │             └─StreamProject { exprs: [eb.k, eb.ts, JsonbAccessStr(eb.doc, 'c':Varchar) as $expr2, eb.id], noop_update_hint: true }
+        │               └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
         └─StreamExchange { dist: HashShard(att.id) }
           └─StreamProject { exprs: [att.rid, att.id] }
             └─StreamFilter { predicate: (att.tid = 1:Int32) }
@@ -222,7 +212,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ea.k = att.id, output: [att.rid, $expr2] }
       ├─BatchFilter { predicate: Like($expr3, 'c%':Varchar) }
-      │ └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+      │ └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
       │   └─BatchExchange { order: [], dist: HashShard(ea.k) }
       │     └─BatchUnion { all: true }
       │       ├─BatchExchange { order: [], dist: Single }
@@ -230,15 +220,18 @@
       │       │   └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts)] }
       │       │     └─BatchExchange { order: [], dist: HashShard(ea.k) }
       │       │       └─BatchProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'n':Varchar), JsonbAccessStr(ea.doc, 'c':Varchar)) as $expr1] }
-      │       │         └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+      │       │         └─BatchFilter { predicate: IsNotNull(ea.k) }
+      │       │           └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
       │       └─BatchExchange { order: [], dist: Single }
       │         └─BatchProject { exprs: [eb.k, max(eb.ts), Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6] }
       │           └─BatchHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), max(eb.ts)] }
       │             └─BatchExchange { order: [], dist: HashShard(eb.k) }
       │               └─BatchProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'n':Varchar), JsonbAccessStr(eb.doc, 'c':Varchar)) as $expr4] }
-      │                 └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
+      │                 └─BatchFilter { predicate: IsNotNull(eb.k) }
+      │                   └─BatchScan { table: eb, columns: [eb.k, eb.ts, eb.doc], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(att.id) }
-        └─BatchScan { table: att, columns: [att.rid, att.id], distribution: UpstreamHashShard(att.rid) }
+        └─BatchFilter { predicate: IsNotNull(att.id) }
+          └─BatchScan { table: att, columns: [att.rid, att.id], distribution: UpstreamHashShard(att.rid) }
   stream_plan: |-
     StreamMaterialize { columns: [rid, n, ea.k(hidden)], stream_key: [ea.k, rid], pk_columns: [ea.k, rid], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(att.rid, ea.k) }
@@ -246,20 +239,17 @@
         ├─StreamFilter { predicate: Like($expr3, 'c%':Varchar) }
         │ └─StreamProject { exprs: [ea.k, max(ea.ts), $expr2, $expr3] }
         │   └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-        │     └─StreamExchange { dist: HashShard(ea.k) }
-        │       └─StreamUnion { all: true }
-        │         ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-        │         │ └─StreamProject { exprs: [ea.k, max(ea.ts), Field(last_value($expr1 order_by(ea.ts ASC)), 0:Int32) as $expr2, Field(last_value($expr1 order_by(ea.ts ASC)), 1:Int32) as $expr3, 0:Int32] }
-        │         │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-        │         │     └─StreamExchange { dist: HashShard(ea.k) }
-        │         │       └─StreamProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'n':Varchar), JsonbAccessStr(ea.doc, 'c':Varchar)) as $expr1, ea.id] }
-        │         │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-        │         └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-        │           └─StreamProject { exprs: [eb.k, max(eb.ts), Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6, 1:Int32] }
-        │             └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), max(eb.ts), count] }
-        │               └─StreamExchange { dist: HashShard(eb.k) }
-        │                 └─StreamProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'n':Varchar), JsonbAccessStr(eb.doc, 'c':Varchar)) as $expr4, eb.id] }
-        │                   └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+        │     └─StreamUnion { all: true }
+        │       ├─StreamProject { exprs: [ea.k, max(ea.ts), Field(last_value($expr1 order_by(ea.ts ASC)), 0:Int32) as $expr2, Field(last_value($expr1 order_by(ea.ts ASC)), 1:Int32) as $expr3, 0:Int32] }
+        │       │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+        │       │   └─StreamExchange { dist: HashShard(ea.k) }
+        │       │     └─StreamProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'n':Varchar), JsonbAccessStr(ea.doc, 'c':Varchar)) as $expr1, ea.id] }
+        │       │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+        │       └─StreamProject { exprs: [eb.k, max(eb.ts), Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6, 1:Int32] }
+        │         └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), max(eb.ts), count] }
+        │           └─StreamExchange { dist: HashShard(eb.k) }
+        │             └─StreamProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'n':Varchar), JsonbAccessStr(eb.doc, 'c':Varchar)) as $expr4, eb.id] }
+        │               └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
         └─StreamExchange { dist: HashShard(att.id) }
           └─StreamTableScan { table: att, columns: [att.rid, att.id], stream_scan_type: SnapshotBackfill, stream_key: [att.rid], pk: [rid], dist: UpstreamHashShard(att.rid) }
 - name: a filter above a deduplication
@@ -272,21 +262,19 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k] }
       └─BatchFilter { predicate: last_value($expr1 order_by(ea.ts ASC)) }
-        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [ea.k] }
-          └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC))] }
-            └─BatchExchange { order: [], dist: HashShard(ea.k) }
-              └─BatchProject { exprs: [ea.k, ea.ts, (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar) as $expr1] }
-                └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+        └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC))] }
+          └─BatchExchange { order: [], dist: HashShard(ea.k) }
+            └─BatchProject { exprs: [ea.k, ea.ts, (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar) as $expr1] }
+              └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [ea.k] }
       └─StreamFilter { predicate: last_value($expr1 order_by(ea.ts ASC)) }
-        └─StreamGroupTopN { order: [], limit: 1, offset: 0, group_key: [ea.k] }
-          └─StreamProject { exprs: [ea.k, last_value($expr1 order_by(ea.ts ASC))] }
-            └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), count] }
-              └─StreamExchange { dist: HashShard(ea.k) }
-                └─StreamProject { exprs: [ea.k, ea.ts, (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar) as $expr1, ea.id] }
-                  └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+        └─StreamProject { exprs: [ea.k, last_value($expr1 order_by(ea.ts ASC))] }
+          └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), count] }
+            └─StreamExchange { dist: HashShard(ea.k) }
+              └─StreamProject { exprs: [ea.k, ea.ts, (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar) as $expr1, ea.id] }
+                └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
 - name: kept - a window turned into an aggregation and a join
   before:
   - tables
@@ -361,24 +349,20 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts)] }
-      └─BatchFilter { predicate: $expr2 }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-          └─BatchProject { exprs: [ea.k, max(ea.ts), (JsonbAccessStr(JsonbAccess(last_value($expr1 order_by(ea.ts ASC))::Jsonb, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr2] }
-            └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts)] }
-              └─BatchExchange { order: [], dist: HashShard(ea.k) }
-                └─BatchProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts] }
-                  └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+      └─BatchFilter { predicate: (JsonbAccessStr(JsonbAccess(last_value($expr1 order_by(ea.ts ASC))::Jsonb, 'r':Varchar), 's':Varchar) = 'ok':Varchar) }
+        └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts)] }
+          └─BatchExchange { order: [], dist: HashShard(ea.k) }
+            └─BatchProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts] }
+              └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [k, ts], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [ea.k, max(ea.ts)] }
       └─StreamFilter { predicate: $expr2 }
-        └─StreamProject { exprs: [ea.k, max(ea.ts), $expr2] }
-          └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamProject { exprs: [ea.k, max(ea.ts), (JsonbAccessStr(JsonbAccess(last_value($expr1 order_by(ea.ts ASC))::Jsonb, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr2] }
-              └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-                └─StreamExchange { dist: HashShard(ea.k) }
-                  └─StreamProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts, ea.id], noop_update_hint: true }
-                    └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+        └─StreamProject { exprs: [ea.k, max(ea.ts), (JsonbAccessStr(JsonbAccess(last_value($expr1 order_by(ea.ts ASC))::Jsonb, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr2] }
+          └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+            └─StreamExchange { dist: HashShard(ea.k) }
+              └─StreamProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts, ea.id], noop_update_hint: true }
+                └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
 - name: a cast that may fail in each branch of a union - narrowed in the projection of each branch
   before:
   - tables
@@ -389,7 +373,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts), $expr3] }
       └─BatchFilter { predicate: $expr4 }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -412,22 +396,19 @@
       └─StreamFilter { predicate: $expr4 }
         └─StreamProject { exprs: [ea.k, max(ea.ts), $expr3, $expr4] }
           └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, max(ea.ts), JsonbAccessStr($expr2, 'n':Varchar) as $expr3, (JsonbAccessStr(JsonbAccess($expr2, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr4, 0:Int32], noop_update_hint: true }
-                │   └─StreamProject { exprs: [ea.k, last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), last_value($expr1 order_by(ea.ts ASC))::Jsonb as $expr2] }
-                │     └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-                │       └─StreamExchange { dist: HashShard(ea.k) }
-                │         └─StreamProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts, ea.id], noop_update_hint: true }
-                │           └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, max(eb.ts), JsonbAccessStr($expr6, 'n':Varchar) as $expr7, (JsonbAccessStr(JsonbAccess($expr6, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr8, 1:Int32], noop_update_hint: true }
-                    └─StreamProject { exprs: [eb.k, last_value($expr5 order_by(eb.ts ASC)), max(eb.ts), last_value($expr5 order_by(eb.ts ASC))::Jsonb as $expr6] }
-                      └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr5 order_by(eb.ts ASC)), max(eb.ts), count] }
-                        └─StreamExchange { dist: HashShard(eb.k) }
-                          └─StreamProject { exprs: [eb.k, JsonbAccessStr(eb.doc, 'raw':Varchar) as $expr5, eb.ts, eb.id], noop_update_hint: true }
-                            └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, max(ea.ts), JsonbAccessStr($expr2, 'n':Varchar) as $expr3, (JsonbAccessStr(JsonbAccess($expr2, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr4, 0:Int32], noop_update_hint: true }
+              │ └─StreamProject { exprs: [ea.k, last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), last_value($expr1 order_by(ea.ts ASC))::Jsonb as $expr2] }
+              │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+              │     └─StreamExchange { dist: HashShard(ea.k) }
+              │       └─StreamProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts, ea.id], noop_update_hint: true }
+              │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, max(eb.ts), JsonbAccessStr($expr6, 'n':Varchar) as $expr7, (JsonbAccessStr(JsonbAccess($expr6, 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr8, 1:Int32], noop_update_hint: true }
+                └─StreamProject { exprs: [eb.k, last_value($expr5 order_by(eb.ts ASC)), max(eb.ts), last_value($expr5 order_by(eb.ts ASC))::Jsonb as $expr6] }
+                  └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr5 order_by(eb.ts ASC)), max(eb.ts), count] }
+                    └─StreamExchange { dist: HashShard(eb.k) }
+                      └─StreamProject { exprs: [eb.k, JsonbAccessStr(eb.doc, 'raw':Varchar) as $expr5, eb.ts, eb.id], noop_update_hint: true }
+                        └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a cast guarded by IS JSON may still fail - the narrowing stops at the projection too
   before:
   - tables
@@ -437,24 +418,20 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts)] }
-      └─BatchFilter { predicate: $expr2 }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-          └─BatchProject { exprs: [ea.k, max(ea.ts), (JsonbAccessStr(JsonbAccess(Case(IsJson(last_value($expr1 order_by(ea.ts ASC))), last_value($expr1 order_by(ea.ts ASC))::Jsonb), 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr2] }
-            └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts)] }
-              └─BatchExchange { order: [], dist: HashShard(ea.k) }
-                └─BatchProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts] }
-                  └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
+      └─BatchFilter { predicate: (JsonbAccessStr(JsonbAccess(Case(IsJson(last_value($expr1 order_by(ea.ts ASC))), last_value($expr1 order_by(ea.ts ASC))::Jsonb), 'r':Varchar), 's':Varchar) = 'ok':Varchar) }
+        └─BatchHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts)] }
+          └─BatchExchange { order: [], dist: HashShard(ea.k) }
+            └─BatchProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts] }
+              └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [k, ts], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [ea.k, max(ea.ts)] }
       └─StreamFilter { predicate: $expr2 }
-        └─StreamProject { exprs: [ea.k, max(ea.ts), $expr2] }
-          └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamProject { exprs: [ea.k, max(ea.ts), (JsonbAccessStr(JsonbAccess(Case(IsJson(last_value($expr1 order_by(ea.ts ASC))), last_value($expr1 order_by(ea.ts ASC))::Jsonb), 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr2] }
-              └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-                └─StreamExchange { dist: HashShard(ea.k) }
-                  └─StreamProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts, ea.id], noop_update_hint: true }
-                    └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+        └─StreamProject { exprs: [ea.k, max(ea.ts), (JsonbAccessStr(JsonbAccess(Case(IsJson(last_value($expr1 order_by(ea.ts ASC))), last_value($expr1 order_by(ea.ts ASC))::Jsonb), 'r':Varchar), 's':Varchar) = 'ok':Varchar) as $expr2] }
+          └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+            └─StreamExchange { dist: HashShard(ea.k) }
+              └─StreamProject { exprs: [ea.k, JsonbAccessStr(ea.doc, 'raw':Varchar) as $expr1, ea.ts, ea.id], noop_update_hint: true }
+                └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
 - name: kept - the whole value is read above the filter
   before:
   - tables
@@ -465,7 +442,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC))] }
       └─BatchFilter { predicate: (JsonbAccessStr(last_value(ea.doc order_by(ea.ts ASC)), 'c':Varchar) = 'x':Varchar) }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -482,18 +459,15 @@
       └─StreamFilter { predicate: (JsonbAccessStr(last_value(ea.doc order_by(ea.ts ASC)), 'c':Varchar) = 'x':Varchar) }
         └─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts)] }
           └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), 0:Int32] }
-                │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), count] }
-                │     └─StreamExchange { dist: HashShard(ea.k) }
-                │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), 1:Int32] }
-                    └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
-                      └─StreamExchange { dist: HashShard(eb.k) }
-                        └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), 0:Int32] }
+              │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value(ea.doc order_by(ea.ts ASC)), max(ea.ts), count] }
+              │   └─StreamExchange { dist: HashShard(ea.k) }
+              │     └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), 1:Int32] }
+                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value(eb.doc order_by(eb.ts ASC)), max(eb.ts), count] }
+                  └─StreamExchange { dist: HashShard(eb.k) }
+                    └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a function that may fail stays in the filter, the part below it moves
   before:
   - tables
@@ -504,7 +478,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, max(ea.ts)] }
       └─BatchFilter { predicate: (JsonbArrayLength(last_value($expr1 order_by(ea.ts ASC))) > 1:Int32) }
-        └─BatchGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -525,20 +499,17 @@
       └─StreamFilter { predicate: (JsonbArrayLength(last_value($expr1 order_by(ea.ts ASC))) > 1:Int32) }
         └─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC))] }
           └─StreamGroupTopN { order: [ea.k ASC, max(ea.ts) DESC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC)), 0:Int32] }
-                │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
-                │     └─StreamExchange { dist: HashShard(ea.k) }
-                │       └─StreamProject { exprs: [ea.k, ea.ts, JsonbAccess(ea.doc, 'l':Varchar) as $expr1, ea.id], noop_update_hint: true }
-                │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC)), 1:Int32] }
-                    └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts), count] }
-                      └─StreamExchange { dist: HashShard(eb.k) }
-                        └─StreamProject { exprs: [eb.k, eb.ts, JsonbAccess(eb.doc, 'l':Varchar) as $expr2, eb.id], noop_update_hint: true }
-                          └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, max(ea.ts), last_value($expr1 order_by(ea.ts ASC)), 0:Int32] }
+              │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), max(ea.ts), count] }
+              │   └─StreamExchange { dist: HashShard(ea.k) }
+              │     └─StreamProject { exprs: [ea.k, ea.ts, JsonbAccess(ea.doc, 'l':Varchar) as $expr1, ea.id], noop_update_hint: true }
+              │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, max(eb.ts), last_value($expr2 order_by(eb.ts ASC)), 1:Int32] }
+                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr2 order_by(eb.ts ASC)), max(eb.ts), count] }
+                  └─StreamExchange { dist: HashShard(eb.k) }
+                    └─StreamProject { exprs: [eb.k, eb.ts, JsonbAccess(eb.doc, 'l':Varchar) as $expr2, eb.id], noop_update_hint: true }
+                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: a top-n ordered by a field of the value, both fields narrowed
   before:
   - tables
@@ -549,7 +520,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k] }
       └─BatchFilter { predicate: $expr3 }
-        └─BatchGroupTopN { order: [ea.k ASC, $expr2 ASC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [$expr2 ASC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchUnion { all: true }
               ├─BatchExchange { order: [], dist: Single }
@@ -570,20 +541,17 @@
       └─StreamFilter { predicate: $expr3 }
         └─StreamProject { exprs: [ea.k, $expr2, $expr3] }
           └─StreamGroupTopN { order: [ea.k ASC, $expr2 ASC], limit: 1, offset: 0, group_key: [ea.k] }
-            └─StreamExchange { dist: HashShard(ea.k) }
-              └─StreamUnion { all: true }
-                ├─StreamExchange { dist: HashShard(ea.k, 0:Int32) }
-                │ └─StreamProject { exprs: [ea.k, Field(last_value($expr1 order_by(ea.ts ASC)), 0:Int32) as $expr2, Field(last_value($expr1 order_by(ea.ts ASC)), 1:Int32) as $expr3, 0:Int32] }
-                │   └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), count] }
-                │     └─StreamExchange { dist: HashShard(ea.k) }
-                │       └─StreamProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'o':Varchar), (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar)) as $expr1, ea.id] }
-                │         └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
-                └─StreamExchange { dist: HashShard(eb.k, 1:Int32) }
-                  └─StreamProject { exprs: [eb.k, Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6, 1:Int32] }
-                    └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), count] }
-                      └─StreamExchange { dist: HashShard(eb.k) }
-                        └─StreamProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'o':Varchar), (JsonbAccessStr(eb.doc, 'c':Varchar) = 'x':Varchar)) as $expr4, eb.id] }
-                          └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
+            └─StreamUnion { all: true }
+              ├─StreamProject { exprs: [ea.k, Field(last_value($expr1 order_by(ea.ts ASC)), 0:Int32) as $expr2, Field(last_value($expr1 order_by(ea.ts ASC)), 1:Int32) as $expr3, 0:Int32] }
+              │ └─StreamHashAgg { group_key: [ea.k], aggs: [last_value($expr1 order_by(ea.ts ASC)), count] }
+              │   └─StreamExchange { dist: HashShard(ea.k) }
+              │     └─StreamProject { exprs: [ea.k, ea.ts, Row(JsonbAccessStr(ea.doc, 'o':Varchar), (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar)) as $expr1, ea.id] }
+              │       └─StreamTableScan { table: ea, columns: [ea.k, ea.ts, ea.doc, ea.id], stream_scan_type: SnapshotBackfill, stream_key: [ea.id], pk: [id], dist: UpstreamHashShard(ea.id) }
+              └─StreamProject { exprs: [eb.k, Field(last_value($expr4 order_by(eb.ts ASC)), 0:Int32) as $expr5, Field(last_value($expr4 order_by(eb.ts ASC)), 1:Int32) as $expr6, 1:Int32] }
+                └─StreamHashAgg { group_key: [eb.k], aggs: [last_value($expr4 order_by(eb.ts ASC)), count] }
+                  └─StreamExchange { dist: HashShard(eb.k) }
+                    └─StreamProject { exprs: [eb.k, eb.ts, Row(JsonbAccessStr(eb.doc, 'o':Varchar), (JsonbAccessStr(eb.doc, 'c':Varchar) = 'x':Varchar)) as $expr4, eb.id] }
+                      └─StreamTableScan { table: eb, columns: [eb.k, eb.ts, eb.doc, eb.id], stream_scan_type: SnapshotBackfill, stream_key: [eb.id], pk: [id], dist: UpstreamHashShard(eb.id) }
 - name: kept - the value is not the result of a value aggregate
   before:
   - tables
@@ -595,7 +563,7 @@
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [ea.k, ea.ts] }
       └─BatchFilter { predicate: (JsonbAccessStr(ea.doc, 'c':Varchar) = 'x':Varchar) }
-        └─BatchGroupTopN { order: [ea.k ASC, ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
+        └─BatchGroupTopN { order: [ea.ts DESC], limit: 1, offset: 0, group_key: [ea.k] }
           └─BatchExchange { order: [], dist: HashShard(ea.k) }
             └─BatchScan { table: ea, columns: [ea.k, ea.ts, ea.doc], distribution: SomeShard }
   stream_plan: |-

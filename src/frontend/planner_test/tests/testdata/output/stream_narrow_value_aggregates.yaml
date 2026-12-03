@@ -209,15 +209,14 @@
     select v.id, v.fact->>'dir' as dir, t.x from v join t on v.id = t.id;
   stream_plan: |-
     StreamMaterialize { columns: [id, dir, x, t.id(hidden)], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(ev.id) }
-      └─StreamHashJoin { type: Inner, predicate: ev.id = t.id, output: [ev.id, last_value($expr1 order_by(ev.ts ASC)), t.x, t.id] }
-        ├─StreamProject { exprs: [ev.id, last_value($expr1 order_by(ev.ts ASC))] }
-        │ └─StreamHashAgg { group_key: [ev.id], aggs: [last_value($expr1 order_by(ev.ts ASC)), count] }
-        │   └─StreamExchange { dist: HashShard(ev.id) }
-        │     └─StreamProject { exprs: [ev.id, ev.ts, JsonbAccessStr(ev.fact, 'dir':Varchar) as $expr1, ev._row_id], noop_update_hint: true }
-        │       └─StreamTableScan { table: ev, columns: [ev.id, ev.ts, ev.fact, ev._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ev._row_id], pk: [_row_id], dist: UpstreamHashShard(ev._row_id) }
-        └─StreamExchange { dist: HashShard(t.id) }
-          └─StreamTableScan { table: t, columns: [t.id, t.x], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+    └─StreamHashJoin { type: Inner, predicate: ev.id = t.id, output: [ev.id, last_value($expr1 order_by(ev.ts ASC)), t.x, t.id] }
+      ├─StreamProject { exprs: [ev.id, last_value($expr1 order_by(ev.ts ASC))] }
+      │ └─StreamHashAgg { group_key: [ev.id], aggs: [last_value($expr1 order_by(ev.ts ASC)), count] }
+      │   └─StreamExchange { dist: HashShard(ev.id) }
+      │     └─StreamProject { exprs: [ev.id, ev.ts, JsonbAccessStr(ev.fact, 'dir':Varchar) as $expr1, ev._row_id], noop_update_hint: true }
+      │       └─StreamTableScan { table: ev, columns: [ev.id, ev.ts, ev.fact, ev._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ev._row_id], pk: [_row_id], dist: UpstreamHashShard(ev._row_id) }
+      └─StreamExchange { dist: HashShard(t.id) }
+        └─StreamTableScan { table: t, columns: [t.id, t.x], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: a field used as a join key
   before:
   - setup

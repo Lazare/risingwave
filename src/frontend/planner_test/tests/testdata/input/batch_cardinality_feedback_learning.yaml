@@ -7,6 +7,7 @@
 # observations, possibly none, so that it does not see the ratios of another case.
 - id: tables
   sql: |
+    set batch_join_keys_not_null = false;
     create table cfl_big (id int primary key, k int, v int);
     create table cfl_mid (id int primary key, k int, c_id int);
     create table cfl_dim (id int primary key, w int);

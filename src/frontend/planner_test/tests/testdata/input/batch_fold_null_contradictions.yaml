@@ -18,9 +18,10 @@
   expected_outputs: []
 
 # The variable is off by default: nothing changes.
-- name: off by default - coalesce is null and a regular expression match on it
+- name: off - coalesce is null and a regular expression match on it
   before: [setup_off]
   sql: |
+    set batch_fold_null_contradictions = false;
     select id from t where coalesce(a, b) is null and coalesce(a, b) ~ '^[a-z]+$';
   expected_outputs:
   - batch_plan

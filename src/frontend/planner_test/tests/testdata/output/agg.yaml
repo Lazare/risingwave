@@ -489,7 +489,7 @@
     BatchProject { exprs: [t.v1, t.v2] }
     └─BatchExchange { order: [t.v3 ASC, t.v1 ASC], dist: Single }
       └─BatchSort { order: [t.v3 ASC, t.v1 ASC] }
-        └─BatchGroupTopN { order: [t.v3 ASC, t.v1 ASC], limit: 1, offset: 0, group_key: [t.v1, t.v3] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [t.v1, t.v3] }
           └─BatchExchange { order: [], dist: HashShard(t.v1, t.v3) }
             └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
 - name: distinct on order by distinct columns
@@ -505,7 +505,7 @@
     BatchProject { exprs: [t.v1, t.v2] }
     └─BatchExchange { order: [t.v1 ASC, t.v3 ASC], dist: Single }
       └─BatchSort { order: [t.v1 ASC, t.v3 ASC] }
-        └─BatchGroupTopN { order: [t.v1 ASC, t.v3 ASC], limit: 1, offset: 0, group_key: [t.v1, t.v3] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [t.v1, t.v3] }
           └─BatchExchange { order: [], dist: HashShard(t.v1, t.v3) }
             └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
 - name: distinct on order by part of the distinct columns
@@ -537,7 +537,7 @@
     BatchProject { exprs: [$expr1] }
     └─BatchExchange { order: [t.v1 ASC], dist: Single }
       └─BatchSort { order: [t.v1 ASC] }
-        └─BatchGroupTopN { order: [t.v1 ASC], limit: 1, offset: 0, group_key: [t.v1] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [t.v1] }
           └─BatchExchange { order: [], dist: HashShard(t.v1) }
             └─BatchProject { exprs: [(t.v2 + t.v3) as $expr1, t.v1] }
               └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
@@ -1471,21 +1471,19 @@
         sq_1.col_2;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [max(max(internal_last_seen_value(lineitem.l_commitdate)))] }
-      └─BatchHashAgg { group_key: [internal_last_seen_value(lineitem.l_commitdate)], aggs: [max(max(internal_last_seen_value(lineitem.l_commitdate)))] }
-        └─BatchExchange { order: [], dist: HashShard(internal_last_seen_value(lineitem.l_commitdate)) }
-          └─BatchHashAgg { group_key: [internal_last_seen_value(lineitem.l_commitdate)], aggs: [max(internal_last_seen_value(lineitem.l_commitdate))] }
-            └─BatchSortAgg { group_key: [lineitem.l_orderkey], aggs: [internal_last_seen_value(lineitem.l_commitdate)] }
-              └─BatchScan { table: lineitem, columns: [lineitem.l_orderkey, lineitem.l_commitdate], distribution: UpstreamHashShard(lineitem.l_orderkey) }
+    └─BatchProject { exprs: [max(max(lineitem.l_commitdate))] }
+      └─BatchHashAgg { group_key: [lineitem.l_commitdate], aggs: [max(max(lineitem.l_commitdate))] }
+        └─BatchExchange { order: [], dist: HashShard(lineitem.l_commitdate) }
+          └─BatchHashAgg { group_key: [lineitem.l_commitdate], aggs: [max(lineitem.l_commitdate)] }
+            └─BatchScan { table: lineitem, columns: [lineitem.l_commitdate], distribution: SomeShard }
   stream_plan: |-
-    StreamMaterialize { columns: [col_0, internal_last_seen_value(lineitem.l_commitdate)(hidden)], stream_key: [internal_last_seen_value(lineitem.l_commitdate)], pk_columns: [internal_last_seen_value(lineitem.l_commitdate)], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [max(max(internal_last_seen_value(lineitem.l_commitdate))), internal_last_seen_value(lineitem.l_commitdate)] }
-      └─StreamHashAgg { group_key: [internal_last_seen_value(lineitem.l_commitdate)], aggs: [max(max(internal_last_seen_value(lineitem.l_commitdate))), count] }
-        └─StreamExchange { dist: HashShard(internal_last_seen_value(lineitem.l_commitdate)) }
-          └─StreamHashAgg { group_key: [internal_last_seen_value(lineitem.l_commitdate), _vnode], aggs: [max(internal_last_seen_value(lineitem.l_commitdate)), count] }
-            └─StreamProject { exprs: [lineitem.l_orderkey, internal_last_seen_value(lineitem.l_commitdate), Vnode(lineitem.l_orderkey) as _vnode] }
-              └─StreamHashAgg { group_key: [lineitem.l_orderkey], aggs: [internal_last_seen_value(lineitem.l_commitdate), count] }
-                └─StreamTableScan { table: lineitem, columns: [lineitem.l_orderkey, lineitem.l_commitdate], stream_scan_type: SnapshotBackfill, stream_key: [lineitem.l_orderkey], pk: [l_orderkey], dist: UpstreamHashShard(lineitem.l_orderkey) }
+    StreamMaterialize { columns: [col_0, lineitem.l_commitdate(hidden)], stream_key: [lineitem.l_commitdate], pk_columns: [lineitem.l_commitdate], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [max(max(lineitem.l_commitdate)), lineitem.l_commitdate] }
+      └─StreamHashAgg { group_key: [lineitem.l_commitdate], aggs: [max(max(lineitem.l_commitdate)), count] }
+        └─StreamExchange { dist: HashShard(lineitem.l_commitdate) }
+          └─StreamHashAgg { group_key: [lineitem.l_commitdate, _vnode], aggs: [max(lineitem.l_commitdate), count] }
+            └─StreamProject { exprs: [lineitem.l_commitdate, lineitem.l_orderkey, Vnode(lineitem.l_orderkey) as _vnode] }
+              └─StreamTableScan { table: lineitem, columns: [lineitem.l_commitdate, lineitem.l_orderkey], stream_scan_type: SnapshotBackfill, stream_key: [lineitem.l_orderkey], pk: [l_orderkey], dist: UpstreamHashShard(lineitem.l_orderkey) }
 - name: two phase agg on hop window input should use two phase agg
   sql: |
     SET QUERY_MODE TO DISTRIBUTED;
@@ -1832,14 +1830,12 @@
     SELECT count(*) FROM t group by a, id, b;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [count] }
-      └─BatchSortAgg { group_key: [t.id], aggs: [count] }
-        └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+    └─BatchProject { exprs: [1:Int64] }
+      └─BatchScan { table: t, columns: [], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [count, t.id(hidden)], stream_key: [t.id], pk_columns: [t.id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [count, t.id] }
-      └─StreamHashAgg { group_key: [t.id], aggs: [count] }
-        └─StreamTableScan { table: t, columns: [t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+    └─StreamProject { exprs: [1:Int64, t.id] }
+      └─StreamTableScan { table: t, columns: [t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - sql: |
     CREATE TABLE t (a int, b int);
     SELECT a, sum((sum(b))) OVER (PARTITION BY a ORDER BY a) FROM t GROUP BY a;
@@ -2328,6 +2324,4 @@
   batch_plan: 'BatchValues { rows: [] }'
   stream_plan: |-
     StreamMaterialize { columns: [col_0, col_1, col_2, col_3, _row_id(hidden)], stream_key: [_row_id], pk_columns: [_row_id], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [null:Struct(a:Int16, b:Float64, c:Time), 995:Int32, '-168:00:00':Interval, 294:Float64, _row_id] }
-      └─StreamFilter { predicate: false:Boolean }
-        └─StreamValues { rows: [[0:Int64]] }
+    └─StreamValues { rows: [] }

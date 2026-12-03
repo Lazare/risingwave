@@ -40,14 +40,13 @@
     └─LogicalScan { table: d, columns: [d.id, d.name] }
   stream_plan: |-
     StreamMaterialize { columns: [k, name, s, n, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, $expr1, count, d.id] }
-        ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1, count] }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count, count(f.x)] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, $expr1, count, d.id] }
+      ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1, count] }
+      │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count, count(f.x)] }
+      │   └─StreamExchange { dist: HashShard(f.k) }
+      │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: inner join to a filtered unique side, aggregates of expressions
   before:
   - setup
@@ -55,17 +54,16 @@
     select f.k, sum(f.x * 2) as s, count(f.y) as n from f join d on f.k = d.id where d.region = 3 group by f.k;
   stream_plan: |-
     StreamMaterialize { columns: [k, s, n, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: Inner, predicate: f.k = d.id, output: all }
-        ├─StreamProject { exprs: [f.k, Case((count($expr1) = 0:Int64), null:Int64, sum($expr1)) as $expr2, count(f.y)] }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [sum($expr1), count(f.y), count($expr1), count] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamProject { exprs: [f.k, (f.x * 2:Int32) as $expr1, f.y, f.id] }
-        │       └─StreamTableScan { table: f, columns: [f.k, f.x, f.y, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamProject { exprs: [d.id] }
-            └─StreamFilter { predicate: (d.region = 3:Int32) }
-              └─StreamTableScan { table: d, columns: [d.id, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: Inner, predicate: f.k = d.id, output: all }
+      ├─StreamProject { exprs: [f.k, Case((count($expr1) = 0:Int64), null:Int64, sum($expr1)) as $expr2, count(f.y)] }
+      │ └─StreamHashAgg { group_key: [f.k], aggs: [sum($expr1), count(f.y), count($expr1), count] }
+      │   └─StreamExchange { dist: HashShard(f.k) }
+      │     └─StreamProject { exprs: [f.k, (f.x * 2:Int32) as $expr1, f.y, f.id] }
+      │       └─StreamTableScan { table: f, columns: [f.k, f.x, f.y, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamProject { exprs: [d.id] }
+          └─StreamFilter { predicate: (d.region = 3:Int32) }
+            └─StreamTableScan { table: d, columns: [d.id, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: inner join grouped by the key of the unique side only (equal to the join column)
   before:
   - setup
@@ -88,14 +86,13 @@
     select f.k, d.name, sum(f.x) as s from d right join f on f.k = d.id group by f.k, d.name;
   stream_plan: |-
     StreamMaterialize { columns: [k, name, s, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, $expr1, d.id] }
-        ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count(f.x), count] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, $expr1, d.id] }
+      ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
+      │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count(f.x), count] }
+      │   └─StreamExchange { dist: HashShard(f.k) }
+      │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: two unique sides, pushed below both joins
   before:
   - setup
@@ -104,20 +101,19 @@
     left join d2 on f.k2 = d2.id and d2.ver = 1 group by f.k, f.k2, d.name, d2.w;
   stream_plan: |-
     StreamMaterialize { columns: [k, k2, name, w, s, d2.id(hidden), d2.ver(hidden)], stream_key: [k, k2, d2.ver], pk_columns: [k, k2, d2.ver], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k, f.k2, d2.ver) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k2 = d2.id, output: [f.k, f.k2, d.name, d2.w, $expr1, d2.id, d2.ver] }
-        ├─StreamExchange { dist: HashShard(f.k2) }
-        │ └─StreamHashJoin { type: Inner, predicate: f.k = d.id, output: [f.k, f.k2, d.name, $expr1, d.id] }
-        │   ├─StreamExchange { dist: HashShard(f.k) }
-        │   │ └─StreamProject { exprs: [f.k, f.k2, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
-        │   │   └─StreamHashAgg { group_key: [f.k, f.k2], aggs: [sum(f.x), count(f.x), count] }
-        │   │     └─StreamExchange { dist: HashShard(f.k, f.k2) }
-        │   │       └─StreamTableScan { table: f, columns: [f.k, f.k2, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        │   └─StreamExchange { dist: HashShard(d.id) }
-        │     └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
-        └─StreamExchange { dist: HashShard(d2.id) }
-          └─StreamFilter { predicate: (d2.ver = 1:Int32) }
-            └─StreamTableScan { table: d2, columns: [d2.id, d2.w, d2.ver], stream_scan_type: SnapshotBackfill, stream_key: [d2.id, d2.ver], pk: [id, ver], dist: UpstreamHashShard(d2.id, d2.ver) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k2 = d2.id, output: [f.k, f.k2, d.name, d2.w, $expr1, d2.id, d2.ver] }
+      ├─StreamExchange { dist: HashShard(f.k2) }
+      │ └─StreamHashJoin { type: Inner, predicate: f.k = d.id, output: [f.k, f.k2, d.name, $expr1, d.id] }
+      │   ├─StreamExchange { dist: HashShard(f.k) }
+      │   │ └─StreamProject { exprs: [f.k, f.k2, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
+      │   │   └─StreamHashAgg { group_key: [f.k, f.k2], aggs: [sum(f.x), count(f.x), count] }
+      │   │     └─StreamExchange { dist: HashShard(f.k, f.k2) }
+      │   │       └─StreamTableScan { table: f, columns: [f.k, f.k2, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      │   └─StreamExchange { dist: HashShard(d.id) }
+      │     └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+      └─StreamExchange { dist: HashShard(d2.id) }
+        └─StreamFilter { predicate: (d2.ver = 1:Int32) }
+          └─StreamTableScan { table: d2, columns: [d2.id, d2.w, d2.ver], stream_scan_type: SnapshotBackfill, stream_key: [d2.id, d2.ver], pk: [id, ver], dist: UpstreamHashShard(d2.id, d2.ver) }
 - name: distinct and ordered aggregates and filter clauses (exact form, any aggregate)
   before:
   - setup
@@ -126,16 +122,12 @@
       count(*) filter (where f.x > 0) as p
     from f left join d on f.k = d.id group by f.k;
   stream_plan: |-
-    StreamMaterialize { columns: [k, c, l, p, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: all }
-        ├─StreamProject { exprs: [f.k, count(distinct f.x), string_agg($expr1, ',':Varchar order_by(f.id ASC)), count filter((f.x > 0:Int32))] }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [count(distinct f.x), string_agg($expr1, ',':Varchar order_by(f.id ASC)), count filter((f.x > 0:Int32)), count] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamProject { exprs: [f.k, f.x, f.x::Varchar as $expr1, ',':Varchar, f.id] }
-        │       └─StreamTableScan { table: f, columns: [f.id, f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    StreamMaterialize { columns: [k, c, l, p], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [f.k, count(distinct f.x), string_agg($expr1, ',':Varchar order_by(f.id ASC)), count filter((f.x > 0:Int32))] }
+      └─StreamHashAgg { group_key: [f.k], aggs: [count(distinct f.x), string_agg($expr1, ',':Varchar order_by(f.id ASC)), count filter((f.x > 0:Int32)), count] }
+        └─StreamExchange { dist: HashShard(f.k) }
+          └─StreamProject { exprs: [f.k, f.x, f.x::Varchar as $expr1, ',':Varchar, f.id] }
+            └─StreamTableScan { table: f, columns: [f.id, f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
 - name: min and max of a column of the unique side
   before:
   - setup
@@ -143,14 +135,13 @@
     select f.k, min(d.name) as mn, max(d.region) as mx, sum(f.x) as s from f left join d on f.k = d.id group by f.k;
   stream_plan: |-
     StreamMaterialize { columns: [k, mn, mx, s, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, d.region, $expr1, d.id] }
-        ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count(f.x), count] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.name, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, d.region, $expr1, d.id] }
+      ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
+      │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count(f.x), count] }
+      │   └─StreamExchange { dist: HashShard(f.k) }
+      │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamTableScan { table: d, columns: [d.id, d.name, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: distinct without aggregate
   before:
   - setup
@@ -158,14 +149,13 @@
     select distinct f.k, d.name from f left join d on f.k = d.id;
   stream_plan: |-
     StreamMaterialize { columns: [k, name, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, d.id] }
-        ├─StreamProject { exprs: [f.k], noop_update_hint: true }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [count] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamTableScan { table: f, columns: [f.k, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, d.name, d.id] }
+      ├─StreamProject { exprs: [f.k], noop_update_hint: true }
+      │ └─StreamHashAgg { group_key: [f.k], aggs: [count] }
+      │   └─StreamExchange { dist: HashShard(f.k) }
+      │     └─StreamTableScan { table: f, columns: [f.k, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: a group key computed from the aggregated side and a having clause
   before:
   - setup
@@ -190,14 +180,13 @@
     select f.k, f.x, d.name, count(*) as n from f left join d on f.k = d.id and f.x > d.region group by f.k, f.x, d.name;
   stream_plan: |-
     StreamMaterialize { columns: [k, x, name, n, d.id(hidden)], stream_key: [k, x], pk_columns: [k, x], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k, f.x) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id AND (f.x > d.region), output: [f.k, f.x, d.name, count, d.id] }
-        ├─StreamExchange { dist: HashShard(f.k) }
-        │ └─StreamHashAgg { group_key: [f.k, f.x], aggs: [count] }
-        │   └─StreamExchange { dist: HashShard(f.k, f.x) }
-        │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.name, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id AND (f.x > d.region), output: [f.k, f.x, d.name, count, d.id] }
+      ├─StreamExchange { dist: HashShard(f.k) }
+      │ └─StreamHashAgg { group_key: [f.k, f.x], aggs: [count] }
+      │   └─StreamExchange { dist: HashShard(f.k, f.x) }
+      │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamTableScan { table: d, columns: [d.id, d.name, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: null-safe equality with the unique side
   before:
   - setup
@@ -205,14 +194,13 @@
     select f.k, d.name, sum(f.x) as s from f left join d on f.k is not distinct from d.id group by f.k, d.name;
   stream_plan: |-
     StreamMaterialize { columns: [k, name, s, d.id(hidden)], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(f.k) }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k IS NOT DISTINCT FROM d.id, output: [f.k, d.name, $expr1, d.id] }
-        ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
-        │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count(f.x), count] }
-        │   └─StreamExchange { dist: HashShard(f.k) }
-        │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: f.k IS NOT DISTINCT FROM d.id, output: [f.k, d.name, $expr1, d.id] }
+      ├─StreamProject { exprs: [f.k, Case((count(f.x) = 0:Int64), null:Int64, sum(f.x)) as $expr1] }
+      │ └─StreamHashAgg { group_key: [f.k], aggs: [sum(f.x), count(f.x), count] }
+      │   └─StreamExchange { dist: HashShard(f.k) }
+      │     └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
+      └─StreamExchange { dist: HashShard(d.id) }
+        └─StreamTableScan { table: d, columns: [d.id, d.name], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
 - name: the other side is not unique on the join column
   before:
   - setup
@@ -340,11 +328,8 @@
   stream_plan: |-
     StreamMaterialize { columns: [k, n], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [f.k], aggs: [count] }
-      └─StreamHashJoin { type: LeftOuter, predicate: f.k = d.id AND (f.x > d.region), output: [f.k, f.id, d.id] }
-        ├─StreamExchange { dist: HashShard(f.k) }
-        │ └─StreamTableScan { table: f, columns: [f.k, f.x, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
-        └─StreamExchange { dist: HashShard(d.id) }
-          └─StreamTableScan { table: d, columns: [d.id, d.region], stream_scan_type: SnapshotBackfill, stream_key: [d.id], pk: [id], dist: UpstreamHashShard(d.id) }
+      └─StreamExchange { dist: HashShard(f.k) }
+        └─StreamTableScan { table: f, columns: [f.k, f.id], stream_scan_type: SnapshotBackfill, stream_key: [f.id], pk: [id], dist: UpstreamHashShard(f.id) }
 - name: a non-equi condition on a grouped column of a type whose equal values may differ
   before:
   - setup

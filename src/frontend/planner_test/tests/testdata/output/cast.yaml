@@ -2,17 +2,11 @@
 - name: implicit cast boolean (HAVING NULL)
   sql: |
     select 1 having NULL;
-  batch_plan: |-
-    BatchProject { exprs: [1:Int32] }
-    └─BatchFilter { predicate: null:Boolean }
-      └─BatchValues { rows: [[]] }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: implicit cast boolean (WHERE NULL)
   sql: |
     select 1 where NULL;
-  batch_plan: |-
-    BatchProject { exprs: [1:Int32] }
-    └─BatchFilter { predicate: null:Boolean }
-      └─BatchValues { rows: [[]] }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: implicit cast boolean (CASE NULL)
   sql: |
     select case when NULL then 1 end;
@@ -22,14 +16,7 @@
     create table t1(v1 int);
     create table t2(v1 int);
     select t1.v1 from t1 join t2 on NULL;
-  batch_plan: |-
-    BatchNestedLoopJoin { type: Inner, predicate: true, output: all }
-    ├─BatchExchange { order: [], dist: Single }
-    │ └─BatchFilter { predicate: null:Boolean }
-    │   └─BatchScan { table: t1, columns: [t1.v1], distribution: SomeShard }
-    └─BatchExchange { order: [], dist: Single }
-      └─BatchFilter { predicate: null:Boolean }
-        └─BatchScan { table: t2, columns: [], distribution: SomeShard }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: current_schemas (current_schemas(NULL))
   sql: |
     select current_schemas(NULL);

@@ -5,7 +5,7 @@
 | Kind | optimizer rule (batch) |
 | Branch | `proto/plan-reduction-batch-lag` |
 | Status | prototype in rc5; present in rc8 |
-| Variables | `batch_rewrite_lag_duplicates` (false) |
+| Variables | `batch_rewrite_lag_duplicates` (true since rc16) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), section "BL" |
 
 ## Summary
@@ -37,7 +37,7 @@ When the consumer is itself an aggregation on `x` with only counts, the expansio
 
 ## Configuration
 
-`batch_rewrite_lag_duplicates`, default false.
+`batch_rewrite_lag_duplicates`, default true since rc16 (false before).
 
 ## Correctness / safety argument
 

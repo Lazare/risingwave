@@ -5,7 +5,7 @@
 | Kind | optimizer rule (streaming and batch) |
 | Branch | `proto/plan-reduction-union-scans` (streaming), `proto/plan-reduction-batch-unnest` (batch) |
 | Status | prototype; streaming merge and share in rc4, batch in rc5; present in rc8 |
-| Variables | `streaming_merge_union_scans` (false), `streaming_share_union_scans` (false), `batch_merge_union_scans` (false) |
+| Variables | `streaming_merge_union_scans` (true since rc16), `streaming_share_union_scans` (false), `batch_merge_union_scans` (false) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), section "US" |
 
 ## Summary
@@ -34,8 +34,9 @@ select b, y from t where p1              └─Expand(two copies of each row, fl
 
 ## Configuration
 
-`streaming_merge_union_scans`, `streaming_share_union_scans`, `batch_merge_union_scans`; default
-false. The share is a separate variable because it removes scans and backfills but adds a fragment
+`streaming_merge_union_scans` (default true since rc16), `streaming_share_union_scans`,
+`batch_merge_union_scans` (default false: the share adds a fragment, and a batch branch that could
+use an index or a key range alone may read more through the merged scan). The share is a separate variable because it removes scans and backfills but adds a fragment
 boundary per shared scan.
 
 ## Correctness / safety argument

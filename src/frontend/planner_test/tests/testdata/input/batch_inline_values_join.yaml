@@ -12,9 +12,10 @@
   expected_outputs: []
 
 # The variable is off by default: the constant rows stay a join input.
-- name: off by default - inner join with constant rows is kept
+- name: off - inner join with constant rows is kept
   before: [setup_off]
   sql: |
+    set batch_inline_values_join = false;
     with m(code, label) as (values ('a', 'Alpha'), ('b', 'Beta'))
     select t.k, m.label from t join m on t.code = m.code;
   expected_outputs:

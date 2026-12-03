@@ -17,9 +17,11 @@
   expected_outputs: []
 
 # The variables are off by default.
-- name: off by default - a branch of nulls
+- name: off - a branch of nulls
   before: [setup_off]
   sql: |
+    set streaming_prune_null_union_branches = false;
+    set batch_prune_null_union_branches = false;
     select sum(m) as s from (select k, x as m from a union all select k, null::int from b) v;
   expected_outputs:
   - batch_plan

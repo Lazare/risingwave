@@ -21,15 +21,17 @@
     create table t (k int, v int, w varchar, j jsonb);
   expected_outputs: []
 
-- name: off by default - distinct on ordered by its key
+- name: off - distinct on ordered by its key
   before: [setup_off]
   sql: |
+    set batch_streaming_unordered_group_topn = false;
     select distinct on (k) k, v from t order by k;
   expected_outputs:
   - batch_plan
-- name: off by default - window ordered by its partition key
+- name: off - window ordered by its partition key
   before: [setup_off]
   sql: |
+    set batch_streaming_unordered_group_topn = false;
     set batch_over_window_to_topn = true;
     select k, v from (select k, v, row_number() over (partition by k order by k) as rn from t) s where rn = 1;
   expected_outputs:

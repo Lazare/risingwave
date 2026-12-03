@@ -1018,6 +1018,11 @@ mod tests {
 
     fn operators(frontend: &LocalFrontend, sql: &str) -> BTreeMap<u32, FeedbackOperator> {
         let session = frontend.session_ref();
+        // The tests count the operators of the written query: no `IS NOT NULL` filter added on
+        // the join keys (`batch_join_keys_not_null`, on by default).
+        session
+            .set_config("batch_join_keys_not_null", "false".to_owned())
+            .unwrap();
         let stmt = Parser::parse_sql(sql).unwrap().remove(0);
         let handler_args = HandlerArgs::new(session.clone(), &stmt, Arc::from(sql)).unwrap();
         let context = OptimizerContext::from_handler_args(handler_args);
@@ -1175,6 +1180,9 @@ mod tests {
         let session = frontend.session_ref();
         session
             .set_config("batch_cardinality_feedback", "true".to_owned())
+            .unwrap();
+        session
+            .set_config("batch_join_keys_not_null", "false".to_owned())
             .unwrap();
         let stmt = Parser::parse_sql(sql).unwrap().remove(0);
         let handler_args = HandlerArgs::new(session.clone(), &stmt, Arc::from(sql)).unwrap();

@@ -12,10 +12,11 @@
     set batch_spill_group_topn = true;
     set batch_over_window_to_topn = true;
     create table t (k int, v int, w varchar, j jsonb);
-- name: off by default - distinct on ordered by its key
+- name: off - distinct on ordered by its key
   before:
   - setup_off
   sql: |
+    set batch_streaming_unordered_group_topn = false;
     select distinct on (k) k, v from t order by k;
   batch_plan: |-
     BatchExchange { order: [t.k ASC], dist: Single }
@@ -23,10 +24,11 @@
       └─BatchGroupTopN { order: [t.k ASC], limit: 1, offset: 0, group_key: [t.k] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
           └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
-- name: off by default - window ordered by its partition key
+- name: off - window ordered by its partition key
   before:
   - setup_off
   sql: |
+    set batch_streaming_unordered_group_topn = false;
     set batch_over_window_to_topn = true;
     select k, v from (select k, v, row_number() over (partition by k order by k) as rn from t) s where rn = 1;
   batch_plan: |-
@@ -182,7 +184,7 @@
   batch_plan: |-
     BatchExchange { order: [t.k ASC, t.v ASC], dist: Single }
     └─BatchSort { order: [t.k ASC, t.v ASC] }
-      └─BatchGroupTopN { order: [t.k ASC, t.v ASC], limit: 1, offset: 0, group_key: [t.k], spill: true }
+      └─BatchGroupTopN { order: [t.v ASC], limit: 1, offset: 0, group_key: [t.k], spill: true }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
           └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
 - name: spill - not for an unordered top-n per group
@@ -203,6 +205,6 @@
   batch_plan: |-
     BatchExchange { order: [t.k ASC, t.v ASC], dist: Single }
     └─BatchSort { order: [t.k ASC, t.v ASC] }
-      └─BatchGroupTopN { order: [t.k ASC, t.v ASC], limit: 1, offset: 0, group_key: [t.k] }
+      └─BatchGroupTopN { order: [t.v ASC], limit: 1, offset: 0, group_key: [t.k] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
           └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }

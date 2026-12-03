@@ -8,10 +8,11 @@
     set streaming_or_join_to_union = true;
     create table a (id int primary key, k int, x int);
     create table b (id int primary key, id1 int, id2 int, y int);
-- name: off by default - or of equalities
+- name: off - or of equalities
   before:
   - setup_off
   sql: |
+    set streaming_or_join_to_union = false;
     select a.id, b.y from a join b on a.id = b.id1 or a.id = b.id2;
   stream_error: |-
     Not supported: streaming nested-loop join

@@ -107,17 +107,14 @@
     from (select 'A' as tag, id from o union all select 'B' as tag, id from o where amount > 5) u
     join s on s.region = u.tag and s.order_id = u.id;
   stream_plan: |-
-    StreamMaterialize { columns: [tag, id, sid, $src(hidden)], stream_key: [id, $src, sid, tag], pk_columns: [id, $src, sid, tag], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard('A':Varchar, o.id, s.sid, $src) }
-      └─StreamHashJoin { type: Inner, predicate: 'A':Varchar = s.region AND o.id = s.order_id, output: ['A':Varchar, o.id, s.sid, $src] }
-        ├─StreamExchange { dist: HashShard(o.id, 'A':Varchar) }
-        │ └─StreamUnion { all: true }
-        │   ├─StreamExchange { dist: HashShard(o.id, 0:Int32) }
-        │   │ └─StreamProject { exprs: ['A':Varchar, o.id, 0:Int32] }
-        │   │   └─StreamTableScan { table: o, columns: [o.id], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
-        │   └─StreamExchange { dist: HashShard(o.id, 1:Int32) }
-        │     └─StreamProject { exprs: ['B':Varchar, o.id, 1:Int32] }
-        │       └─StreamFilter { predicate: (o.amount > 5:Int32) }
+    StreamMaterialize { columns: [tag, id, sid, flag(hidden)], stream_key: [id, flag, sid, tag], pk_columns: [id, flag, sid, tag], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard($expr1, o.id, s.sid, flag) }
+      └─StreamHashJoin { type: Inner, predicate: $expr1 = s.region AND o.id = s.order_id, output: [$expr1, o.id, s.sid, flag] }
+        ├─StreamExchange { dist: HashShard(o.id, $expr1) }
+        │ └─StreamProject { exprs: [Case((flag = 0:Int64), 'A':Varchar, 'B':Varchar) as $expr1, o.id, flag] }
+        │   └─StreamFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), (o.amount > 5:Int32)) }
+        │     └─StreamProject { exprs: [o.id, o.amount, flag] }
+        │       └─StreamExpand { column_subsets: [[o.id, o.amount], [o.id, o.amount]] }
         │         └─StreamTableScan { table: o, columns: [o.id, o.amount], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
         └─StreamExchange { dist: HashShard(s.order_id, s.region) }
           └─StreamFilter { predicate: In(s.region, 'A':Varchar, 'B':Varchar) }
@@ -128,14 +125,10 @@
   sql: |
     select v.x, s.sid from (values (1), (2), (3)) v(x) join s on s.order_id = v.x;
   stream_plan: |-
-    StreamMaterialize { columns: [x, sid, _row_id(hidden)], stream_key: [_row_id, sid, x], pk_columns: [_row_id, sid, x], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(*VALUES*_0.column_0, s.sid, _row_id) }
-      └─StreamHashJoin { type: Inner, predicate: *VALUES*_0.column_0 = s.order_id, output: [*VALUES*_0.column_0, s.sid, _row_id] }
-        ├─StreamExchange { dist: HashShard(*VALUES*_0.column_0) }
-        │ └─StreamValues { rows: [[1:Int32, 0:Int64], [2:Int32, 1:Int64], [3:Int32, 2:Int64]] }
-        └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamFilter { predicate: In(s.order_id, 1:Int32, 2:Int32, 3:Int32) }
-            └─StreamTableScan { table: s, columns: [s.sid, s.order_id], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
+    StreamMaterialize { columns: [x, sid], stream_key: [sid], pk_columns: [sid], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [s.order_id, s.sid] }
+      └─StreamFilter { predicate: In(s.order_id, 1:Int32, 2:Int32, 3:Int32) }
+        └─StreamTableScan { table: s, columns: [s.sid, s.order_id], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
 - name: aggregation - a filter on the group key is copied
   before:
   - setup
@@ -223,14 +216,13 @@
     select o.id from o where o.id in (select order_id from s where order_id > 5);
   stream_plan: |-
     StreamMaterialize { columns: [id], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(o.id) }
-      └─StreamHashJoin { type: LeftSemi, predicate: o.id = s.order_id, output: all }
-        ├─StreamExchange { dist: HashShard(o.id) }
-        │ └─StreamFilter { predicate: (o.id > 5:Int32) }
-        │   └─StreamTableScan { table: o, columns: [o.id], pk_scan_range: id > Some(Int32(5)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
-        └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamFilter { predicate: (s.order_id > 5:Int32) }
-            └─StreamTableScan { table: s, columns: [s.order_id, s.sid], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
+    └─StreamHashJoin { type: LeftSemi, predicate: o.id = s.order_id, output: all }
+      ├─StreamExchange { dist: HashShard(o.id) }
+      │ └─StreamFilter { predicate: (o.id > 5:Int32) }
+      │   └─StreamTableScan { table: o, columns: [o.id], pk_scan_range: id > Some(Int32(5)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
+      └─StreamExchange { dist: HashShard(s.order_id) }
+        └─StreamFilter { predicate: (s.order_id > 5:Int32) }
+          └─StreamTableScan { table: s, columns: [s.order_id, s.sid], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
 - name: anti join - kept, a filter of the subquery is not copied to the outer side
   before:
   - setup
@@ -238,13 +230,12 @@
     select o.id from o where not exists (select 1 from s where s.order_id = o.id and s.order_id > 5);
   stream_plan: |-
     StreamMaterialize { columns: [id], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(o.id) }
-      └─StreamHashJoin { type: LeftAnti, predicate: o.id = s.order_id, output: all }
-        ├─StreamExchange { dist: HashShard(o.id) }
-        │ └─StreamTableScan { table: o, columns: [o.id], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
-        └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamFilter { predicate: (s.order_id > 5:Int32) }
-            └─StreamTableScan { table: s, columns: [s.order_id, s.sid], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
+    └─StreamHashJoin { type: LeftAnti, predicate: o.id = s.order_id, output: all }
+      ├─StreamExchange { dist: HashShard(o.id) }
+      │ └─StreamTableScan { table: o, columns: [o.id], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
+      └─StreamExchange { dist: HashShard(s.order_id) }
+        └─StreamFilter { predicate: (s.order_id > 5:Int32) }
+          └─StreamTableScan { table: s, columns: [s.order_id, s.sid], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
 - name: anti join - a filter of the outer side is copied into the subquery
   before:
   - setup
@@ -252,15 +243,14 @@
     select o.id from eu_o o where not exists (select 1 from s where s.order_id = o.id);
   stream_plan: |-
     StreamMaterialize { columns: [id], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(o.id) }
-      └─StreamHashJoin { type: LeftAnti, predicate: o.id = s.order_id, output: all }
-        ├─StreamExchange { dist: HashShard(o.id) }
-        │ └─StreamProject { exprs: [o.id] }
-        │   └─StreamFilter { predicate: (o.region = 'EU':Varchar) AND (o.id > 1000:Int32) }
-        │     └─StreamTableScan { table: o, columns: [o.id, o.region], pk_scan_range: id > Some(Int32(1000)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
-        └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamFilter { predicate: (s.order_id > 1000:Int32) }
-            └─StreamTableScan { table: s, columns: [s.order_id, s.sid], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
+    └─StreamHashJoin { type: LeftAnti, predicate: o.id = s.order_id, output: all }
+      ├─StreamExchange { dist: HashShard(o.id) }
+      │ └─StreamProject { exprs: [o.id] }
+      │   └─StreamFilter { predicate: (o.region = 'EU':Varchar) AND (o.id > 1000:Int32) }
+      │     └─StreamTableScan { table: o, columns: [o.id, o.region], pk_scan_range: id > Some(Int32(1000)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
+      └─StreamExchange { dist: HashShard(s.order_id) }
+        └─StreamFilter { predicate: (s.order_id > 1000:Int32) }
+          └─StreamTableScan { table: s, columns: [s.order_id, s.sid], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
 - name: kept - a filter with now() is not copied
   before:
   - setup
@@ -318,13 +308,14 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, sid], stream_key: [id, sid], pk_columns: [id, sid], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(o.id, s.sid) }
-      └─StreamHashJoin { type: Inner, predicate: o.id IS NOT DISTINCT FROM s.order_id, output: [o.id, s.sid] }
+      └─StreamHashJoin { type: Inner, predicate: o.id = s.order_id, output: [o.id, s.sid] }
         ├─StreamExchange { dist: HashShard(o.id) }
         │ └─StreamProject { exprs: [o.id] }
         │   └─StreamFilter { predicate: (o.region = 'EU':Varchar) AND (o.id > 1000:Int32) }
         │     └─StreamTableScan { table: o, columns: [o.id, o.region], pk_scan_range: id > Some(Int32(1000)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
         └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamTableScan { table: s, columns: [s.sid, s.order_id], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
+          └─StreamFilter { predicate: (s.order_id > 1000:Int32) }
+            └─StreamTableScan { table: s, columns: [s.sid, s.order_id], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
 - name: null-safe key that is never NULL on both sides
   before:
   - setup
@@ -335,13 +326,13 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, sid], stream_key: [id, sid], pk_columns: [id, sid], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(o.id, s.sid) }
-      └─StreamHashJoin { type: Inner, predicate: o.id IS NOT DISTINCT FROM s.order_id, output: [o.id, s.sid] }
+      └─StreamHashJoin { type: Inner, predicate: o.id = s.order_id, output: [o.id, s.sid] }
         ├─StreamExchange { dist: HashShard(o.id) }
         │ └─StreamProject { exprs: [o.id] }
         │   └─StreamFilter { predicate: (o.region = 'EU':Varchar) AND (o.id > 1000:Int32) }
         │     └─StreamTableScan { table: o, columns: [o.id, o.region], pk_scan_range: id > Some(Int32(1000)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
         └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamFilter { predicate: (s.order_id > 1000:Int32) AND IsNotNull(s.order_id) }
+          └─StreamFilter { predicate: (s.order_id > 1000:Int32) }
             └─StreamTableScan { table: s, columns: [s.sid, s.order_id], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
 - name: no duplicate - a filter pushed from above is not copied again
   before:
@@ -364,15 +355,8 @@
   sql: |
     select o.id, s.sid from (select * from o where id > 5 and id < 3) o join s on s.order_id = o.id;
   stream_plan: |-
-    StreamMaterialize { columns: [id, sid], stream_key: [id, sid], pk_columns: [id, sid], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(o.id, s.sid) }
-      └─StreamHashJoin { type: Inner, predicate: o.id = s.order_id, output: [o.id, s.sid] }
-        ├─StreamExchange { dist: HashShard(o.id) }
-        │ └─StreamFilter { predicate: (o.id > 5:Int32) AND (o.id < 3:Int32) }
-        │   └─StreamTableScan { table: o, columns: [o.id], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
-        └─StreamExchange { dist: HashShard(s.order_id) }
-          └─StreamFilter { predicate: (s.order_id > 5:Int32) AND (s.order_id < 3:Int32) }
-            └─StreamTableScan { table: s, columns: [s.sid, s.order_id], stream_scan_type: SnapshotBackfill, stream_key: [s.sid], pk: [sid], dist: UpstreamHashShard(s.sid) }
+    StreamMaterialize { columns: [id, sid, _row_id(hidden)], stream_key: [_row_id], pk_columns: [_row_id], pk_conflict: NoCheck }
+    └─StreamValues { rows: [] }
 - name: kept - temporal join
   before:
   - setup
@@ -413,13 +397,20 @@
   sql: |
     select v.x, o.amount from (values (1), (2), (3)) v(x) join o on o.id = v.x;
   stream_plan: |-
-    StreamMaterialize { columns: [x, amount, _row_id(hidden), o.id(hidden)], stream_key: [_row_id, x], pk_columns: [_row_id, x], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(*VALUES*_0.column_0, _row_id) }
-      └─StreamHashJoin { type: Inner, predicate: *VALUES*_0.column_0 = o.id, output: [*VALUES*_0.column_0, o.amount, _row_id, o.id] }
-        ├─StreamExchange { dist: HashShard(*VALUES*_0.column_0) }
-        │ └─StreamValues { rows: [[1:Int32, 0:Int64], [2:Int32, 1:Int64], [3:Int32, 2:Int64]] }
-        └─StreamExchange { dist: HashShard(o.id) }
-          └─StreamTableScan { table: o, columns: [o.id, o.amount], stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
+    StreamMaterialize { columns: [x, amount, $src(hidden)], stream_key: [x, $src], pk_columns: [x, $src], pk_conflict: NoCheck }
+    └─StreamUnion { all: true }
+      ├─StreamExchange { dist: HashShard(o.id, 0:Int32) }
+      │ └─StreamProject { exprs: [o.id, o.amount, 0:Int32] }
+      │   └─StreamFilter { predicate: (o.id = 1:Int32) }
+      │     └─StreamTableScan { table: o, columns: [o.id, o.amount], pk_scan_range: id = Some(Int32(1)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
+      ├─StreamExchange { dist: HashShard(o.id, 1:Int32) }
+      │ └─StreamProject { exprs: [o.id, o.amount, 1:Int32] }
+      │   └─StreamFilter { predicate: (o.id = 2:Int32) }
+      │     └─StreamTableScan { table: o, columns: [o.id, o.amount], pk_scan_range: id = Some(Int32(2)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
+      └─StreamExchange { dist: HashShard(o.id, 2:Int32) }
+        └─StreamProject { exprs: [o.id, o.amount, 2:Int32] }
+          └─StreamFilter { predicate: (o.id = 3:Int32) }
+            └─StreamTableScan { table: o, columns: [o.id, o.amount], pk_scan_range: id = Some(Int32(3)), stream_scan_type: SnapshotBackfill, stream_key: [o.id], pk: [id], dist: UpstreamHashShard(o.id) }
 - name: a single constant is copied onto a primary key
   before:
   - setup
@@ -459,17 +450,17 @@
             └─StreamHashJoin { type: FullOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, $expr1, $expr2, t1.a, t1.b] }
               ├─StreamProject { exprs: [t1.a, t1.b, Case((count(t2.d) = 0:Int64), null:Int64, sum(t2.d)) as $expr1] }
               │ └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [sum(t2.d), count(t2.d), count] }
-              │   └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+              │   └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
               │     ├─StreamExchange { dist: HashShard(t1.b) }
               │     │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }
               │     │   └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [count] }
               │     │     └─StreamExchange { dist: HashShard(t1.a, t1.b) }
               │     │       └─StreamTableScan { table: t1, columns: [t1.a, t1.b, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
-              │     └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+              │     └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a = t1.a AND t1.b = t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
               │       ├─StreamExchange { dist: HashShard(t1.b) }
-              │       │ └─StreamHashJoin { type: LeftOuter, predicate: t2.c = t5.j AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
-              │       │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
-              │       │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
+              │       │ └─StreamHashJoin { type: Inner, predicate: t2.c = t5.j AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
+              │       │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
+              │       │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
               │       │   │ │ ├─StreamHashJoin { type: Inner, predicate: t1.a = t2.c, output: all }
               │       │   │ │ │ ├─StreamExchange { dist: HashShard(t1.a) }
               │       │   │ │ │ │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }
@@ -512,17 +503,17 @@
               │           └─StreamTableScan { table: t6, columns: [t6.k, t6.l, t6._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t6._row_id], pk: [_row_id], dist: UpstreamHashShard(t6._row_id) }
               └─StreamProject { exprs: [t1.a, t1.b, Case((count(t2.d) = 0:Int64), null:Int64, sum(t2.d)) as $expr2] }
                 └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [sum(t2.d), count(t2.d), count] }
-                  └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+                  └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
                     ├─StreamExchange { dist: HashShard(t1.b) }
                     │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }
                     │   └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [count] }
                     │     └─StreamExchange { dist: HashShard(t1.a, t1.b) }
                     │       └─StreamTableScan { table: t1, columns: [t1.a, t1.b, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
-                    └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+                    └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a = t1.a AND t1.b = t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
                       ├─StreamExchange { dist: HashShard(t1.b) }
-                      │ └─StreamHashJoin { type: LeftOuter, predicate: t2.c = t5.j AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
-                      │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
-                      │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
+                      │ └─StreamHashJoin { type: Inner, predicate: t2.c = t5.j AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
+                      │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
+                      │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
                       │   │ │ ├─StreamHashJoin { type: Inner, predicate: t1.a = t2.c, output: all }
                       │   │ │ │ ├─StreamExchange { dist: HashShard(t1.a) }
                       │   │ │ │ │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }

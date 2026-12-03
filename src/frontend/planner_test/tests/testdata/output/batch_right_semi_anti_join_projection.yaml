@@ -18,7 +18,8 @@
         │ └─BatchExchange { order: [], dist: HashShard(bad_t.k) }
         │   └─BatchScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(ok_t.k) }
-          └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ok_t.k) }
+            └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
   table_row_counts:
     bad_t: 1000
     big_t: 10000000
@@ -33,7 +34,7 @@
   optimized_logical_plan_for_batch: |-
     LogicalProject { exprs: [bad_t.k, JsonbAccessStr(last_value(bad_t.doc order_by(bad_t.ts ASC)), 'r':Varchar)::Jsonb as $expr1] }
     └─LogicalJoin { type: RightAnti, on: (ok_t.k = bad_t.k), output: all }
-      ├─LogicalScan { table: ok_t, columns: [ok_t.k] }
+      ├─LogicalScan { table: ok_t, columns: [ok_t.k], predicate: IsNotNull(ok_t.k) }
       └─LogicalAgg { group_key: [bad_t.k], aggs: [last_value(bad_t.doc order_by(bad_t.ts ASC))] }
         └─LogicalScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts] }
   batch_plan: |-
@@ -41,7 +42,8 @@
     └─BatchProject { exprs: [bad_t.k, JsonbAccessStr(last_value(bad_t.doc order_by(bad_t.ts ASC)), 'r':Varchar)::Jsonb as $expr1] }
       └─BatchHashJoin { type: RightAnti, predicate: ok_t.k = bad_t.k, output: all }
         ├─BatchExchange { order: [], dist: HashShard(ok_t.k) }
-        │ └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(ok_t.k) }
+        │   └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
         └─BatchHashAgg { group_key: [bad_t.k], aggs: [last_value(bad_t.doc order_by(bad_t.ts ASC))] }
           └─BatchExchange { order: [], dist: HashShard(bad_t.k) }
             └─BatchScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], distribution: SomeShard }
@@ -59,18 +61,20 @@
   optimized_logical_plan_for_batch: |-
     LogicalProject { exprs: [bad_t.k, JsonbAccessStr(last_value(bad_t.doc order_by(bad_t.ts ASC)), 'r':Varchar)::Jsonb as $expr1] }
     └─LogicalJoin { type: RightSemi, on: (ok_t.k = bad_t.k), output: all }
-      ├─LogicalScan { table: ok_t, columns: [ok_t.k] }
+      ├─LogicalScan { table: ok_t, columns: [ok_t.k], predicate: IsNotNull(ok_t.k) }
       └─LogicalAgg { group_key: [bad_t.k], aggs: [last_value(bad_t.doc order_by(bad_t.ts ASC))] }
-        └─LogicalScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts] }
+        └─LogicalScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], predicate: IsNotNull(bad_t.k) }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [bad_t.k, JsonbAccessStr(last_value(bad_t.doc order_by(bad_t.ts ASC)), 'r':Varchar)::Jsonb as $expr1] }
       └─BatchHashJoin { type: RightSemi, predicate: ok_t.k = bad_t.k, output: all }
         ├─BatchExchange { order: [], dist: HashShard(ok_t.k) }
-        │ └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(ok_t.k) }
+        │   └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
         └─BatchHashAgg { group_key: [bad_t.k], aggs: [last_value(bad_t.doc order_by(bad_t.ts ASC))] }
           └─BatchExchange { order: [], dist: HashShard(bad_t.k) }
-            └─BatchScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(bad_t.k) }
+              └─BatchScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], distribution: SomeShard }
   table_row_counts:
     bad_t: 1000
     big_t: 10000000
@@ -93,17 +97,21 @@
       │ └─BatchUnion { all: true }
       │   ├─BatchExchange { order: [], dist: Single }
       │   │ └─BatchProject { exprs: [ok_t.k, 'ok':Varchar, null:Jsonb] }
-      │   │   └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
+      │   │   └─BatchFilter { predicate: IsNotNull(ok_t.k) }
+      │   │     └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
       │   └─BatchExchange { order: [], dist: Single }
       │     └─BatchProject { exprs: [bad_t.k, 'bad':Varchar, JsonbAccessStr(last_value(bad_t.doc order_by(bad_t.ts ASC)), 'r':Varchar)::Jsonb as $expr1] }
       │       └─BatchHashAgg { group_key: [bad_t.k], aggs: [last_value(bad_t.doc order_by(bad_t.ts ASC))] }
       │         └─BatchHashJoin { type: RightAnti, predicate: ok_t.k = bad_t.k, output: all }
       │           ├─BatchExchange { order: [], dist: HashShard(ok_t.k) }
-      │           │ └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
+      │           │ └─BatchFilter { predicate: IsNotNull(ok_t.k) }
+      │           │   └─BatchScan { table: ok_t, columns: [ok_t.k], distribution: SomeShard }
       │           └─BatchExchange { order: [], dist: HashShard(bad_t.k) }
-      │             └─BatchScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], distribution: SomeShard }
+      │             └─BatchFilter { predicate: IsNotNull(bad_t.k) }
+      │               └─BatchScan { table: bad_t, columns: [bad_t.k, bad_t.doc, bad_t.ts], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(big_t.k) }
-        └─BatchScan { table: big_t, columns: [big_t.k, big_t.w], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(big_t.k) }
+          └─BatchScan { table: big_t, columns: [big_t.k, big_t.w], distribution: SomeShard }
   table_row_counts:
     bad_t: 1000
     big_t: 10000000

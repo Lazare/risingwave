@@ -13,9 +13,10 @@
   expected_outputs: []
 
 # The variable is off by default: streaming can not plan the nested-loop join.
-- name: off by default - or of equalities
+- name: off - or of equalities
   before: [setup_off]
   sql: |
+    set streaming_or_join_to_union = false;
     select a.id, b.y from a join b on a.id = b.id1 or a.id = b.id2;
   expected_outputs:
   - stream_error

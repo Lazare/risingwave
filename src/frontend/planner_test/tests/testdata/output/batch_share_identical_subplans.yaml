@@ -21,18 +21,22 @@
     └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
       ├─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
       │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │   └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(t.k) }
+      │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.k], aggs: [count] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
-          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
     ├─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
     │ └─BatchExchange { order: [], dist: Single }
-    │   └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+    │   └─BatchFilter { predicate: IsNotNull(t.k) }
+    │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
     └─BatchHashAgg { group_key: [t.k], aggs: [count] }
       └─BatchExchange { order: [], dist: Single }
-        └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.k) }
+          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
 - name: self join of an aggregating view
   before:
   - setup
@@ -43,18 +47,22 @@
     └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
       ├─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
       │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │   └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(t.k) }
+      │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.k], aggs: [count] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
-          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
     ├─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
     │ └─BatchExchange { order: [], dist: Single }
-    │   └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+    │   └─BatchFilter { predicate: IsNotNull(t.k) }
+    │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
     └─BatchHashAgg { group_key: [t.k], aggs: [count] }
       └─BatchExchange { order: [], dist: Single }
-        └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.k) }
+          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
 - name: the same aggregation in two join branches
   before:
   - setup
@@ -65,24 +73,30 @@
     └─BatchHashJoin { type: LeftOuter, predicate: d.k = t.k, output: [d.name, last_value(t.v order_by(t.ts ASC)), count] }
       ├─BatchHashJoin { type: Inner, predicate: d.k = t.k, output: [d.k, d.name, last_value(t.v order_by(t.ts ASC))] }
       │ ├─BatchExchange { order: [], dist: HashShard(d.k) }
-      │ │ └─BatchScan { table: d, columns: [d.k, d.name], distribution: UpstreamHashShard(d.k) }
+      │ │ └─BatchFilter { predicate: IsNotNull(d.k) }
+      │ │   └─BatchScan { table: d, columns: [d.k, d.name], distribution: UpstreamHashShard(d.k) }
       │ └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
       │   └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(t.k) }
+      │       └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.k], aggs: [count] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
-          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: LeftOuter, predicate: d.k = t.k, output: [d.name, last_value(t.v order_by(t.ts ASC)), count] }
     ├─BatchHashJoin { type: Inner, predicate: d.k = t.k, output: [d.k, d.name, last_value(t.v order_by(t.ts ASC))] }
     │ ├─BatchExchange { order: [], dist: Single }
-    │ │ └─BatchScan { table: d, columns: [d.k, d.name], distribution: UpstreamHashShard(d.k) }
+    │ │ └─BatchFilter { predicate: IsNotNull(d.k) }
+    │ │   └─BatchScan { table: d, columns: [d.k, d.name], distribution: UpstreamHashShard(d.k) }
     │ └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
     │   └─BatchExchange { order: [], dist: Single }
-    │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(t.k) }
+    │       └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
     └─BatchHashAgg { group_key: [t.k], aggs: [count] }
       └─BatchExchange { order: [], dist: Single }
-        └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.k) }
+          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
 - name: the same aggregation in two join branches on different keys
   before:
   - setup
@@ -94,22 +108,27 @@
       ├─BatchExchange { order: [], dist: HashShard(d.k2) }
       │ └─BatchHashJoin { type: Inner, predicate: d.k = t.k, output: [d.name, d.k2, last_value(t.v order_by(t.ts ASC))] }
       │   ├─BatchExchange { order: [], dist: HashShard(d.k) }
-      │   │ └─BatchScan { table: d, columns: [d.k, d.name, d.k2], distribution: UpstreamHashShard(d.k) }
+      │   │ └─BatchFilter { predicate: IsNotNull(d.k2) AND IsNotNull(d.k) }
+      │   │   └─BatchScan { table: d, columns: [d.k, d.name, d.k2], distribution: UpstreamHashShard(d.k) }
       │   └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
       │     └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │       └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+      │       └─BatchFilter { predicate: IsNotNull(t.k) }
+      │         └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
-          └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: d.k2 = t.k, output: [d.name, last_value(t.v order_by(t.ts ASC)), last_value(t.v order_by(t.ts ASC))] }
     ├─BatchHashJoin { type: Inner, predicate: d.k = t.k, output: [d.name, d.k2, last_value(t.v order_by(t.ts ASC))] }
     │ ├─BatchExchange { order: [], dist: Single }
-    │ │ └─BatchScan { table: d, columns: [d.k, d.name, d.k2], distribution: UpstreamHashShard(d.k) }
+    │ │ └─BatchFilter { predicate: IsNotNull(d.k2) AND IsNotNull(d.k) }
+    │ │   └─BatchScan { table: d, columns: [d.k, d.name, d.k2], distribution: UpstreamHashShard(d.k) }
     │ └─BatchSpool { spool: 1 }
     │   └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
     │     └─BatchExchange { order: [], dist: Single }
-    │       └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+    │       └─BatchFilter { predicate: IsNotNull(t.k) }
+    │         └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
     └─BatchSpoolRead { spool: 1 }
 - name: identical branches of a union
   before:
@@ -171,18 +190,20 @@
       ├─BatchFilter { predicate: (last_value(t.v order_by(t.ts ASC)) > 0:Int32) }
       │ └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
       │   └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(t.k) }
+      │       └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
       └─BatchFilter { predicate: (count > 1:Int32) }
         └─BatchHashAgg { group_key: [t.k], aggs: [count] }
           └─BatchExchange { order: [], dist: HashShard(t.k) }
-            └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(t.k) }
+              └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
 - name: the same scalar subquery twice
   before:
   - setup
   sql: |
     select k from t where v > (select avg(v) from t) and ts > (select avg(v) from t);
   batch_plan: |-
-    BatchNestedLoopJoin { type: Inner, predicate: ($expr3 > $expr10042), output: [t.k] }
+    BatchNestedLoopJoin { type: Inner, predicate: ($expr3 > $expr10048), output: [t.k] }
     ├─BatchProject { exprs: [t.k, t.ts::Decimal as $expr3] }
     │ └─BatchNestedLoopJoin { type: Inner, predicate: ($expr1 > $expr2), output: [t.k, t.ts] }
     │   ├─BatchExchange { order: [], dist: Single }
@@ -196,7 +217,7 @@
     │             └─BatchScan { table: t, columns: [t.v], distribution: SomeShard }
     └─BatchSpoolRead { spool: 1 }
   batch_local_plan: |-
-    BatchNestedLoopJoin { type: Inner, predicate: ($expr3 > $expr10086), output: [t.k] }
+    BatchNestedLoopJoin { type: Inner, predicate: ($expr3 > $expr10098), output: [t.k] }
     ├─BatchProject { exprs: [t.k, t.ts::Decimal as $expr3] }
     │ └─BatchNestedLoopJoin { type: Inner, predicate: ($expr1 > $expr2), output: [t.k, t.ts] }
     │   ├─BatchExchange { order: [], dist: Single }
@@ -219,24 +240,28 @@
     └─BatchHashJoin { type: Inner, predicate: d.name = d.name, output: [d.name, count, max(t.v)] }
       ├─BatchHashAgg { group_key: [d.name], aggs: [count] }
       │ └─BatchExchange { order: [], dist: HashShard(d.name) }
-      │   └─BatchLookupJoin { type: Inner, predicate: t.k = d.k, output: [d.name], lookup table: d }
+      │   └─BatchLookupJoin { type: Inner, predicate: t.k = d.k AND IsNotNull(d.name), output: [d.name], lookup table: d }
       │     └─BatchExchange { order: [], dist: UpstreamHashShard(t.k) }
-      │       └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+      │       └─BatchFilter { predicate: IsNotNull(t.k) }
+      │         └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
       └─BatchHashAgg { group_key: [d.name], aggs: [max(t.v)] }
         └─BatchExchange { order: [], dist: HashShard(d.name) }
-          └─BatchLookupJoin { type: Inner, predicate: t.k = d.k, output: [d.name, t.v], lookup table: d }
+          └─BatchLookupJoin { type: Inner, predicate: t.k = d.k AND IsNotNull(d.name), output: [d.name, t.v], lookup table: d }
             └─BatchExchange { order: [], dist: UpstreamHashShard(t.k) }
-              └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(t.k) }
+                └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: d.name = d.name, output: [d.name, count, max(t.v)] }
     ├─BatchHashAgg { group_key: [d.name], aggs: [count] }
-    │ └─BatchLookupJoin { type: Inner, predicate: t.k = d.k, output: [d.name], lookup table: d }
+    │ └─BatchLookupJoin { type: Inner, predicate: t.k = d.k AND IsNotNull(d.name), output: [d.name], lookup table: d }
     │   └─BatchExchange { order: [], dist: Single }
-    │     └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(t.k) }
+    │       └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
     └─BatchHashAgg { group_key: [d.name], aggs: [max(t.v)] }
-      └─BatchLookupJoin { type: Inner, predicate: t.k = d.k, output: [d.name, t.v], lookup table: d }
+      └─BatchLookupJoin { type: Inner, predicate: t.k = d.k AND IsNotNull(d.name), output: [d.name, t.v], lookup table: d }
         └─BatchExchange { order: [], dist: Single }
-          └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
 - name: an impure projection above the shared aggregation stays with each copy
   before:
   - setup
@@ -250,7 +275,8 @@
         ├─BatchSpool { spool: 1 }
         │ └─BatchHashAgg { group_key: [t.k], aggs: [sum(t.v)] }
         │   └─BatchExchange { order: [], dist: HashShard(t.k) }
-        │     └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+        │     └─BatchFilter { predicate: IsNotNull(t.k) }
+        │       └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
         └─BatchSpoolRead { spool: 1 }
 - name: a top-n read twice
   before:
@@ -263,10 +289,11 @@
     └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, t.v] }
       ├─BatchSpool { spool: 1 }
       │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │   └─BatchTopN { order: [t.v DESC], limit: 3, offset: 0 }
-      │     └─BatchExchange { order: [], dist: Single }
-      │       └─BatchTopN { order: [t.v DESC], limit: 3, offset: 0 }
-      │         └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(t.k) }
+      │     └─BatchTopN { order: [t.v DESC], limit: 3, offset: 0 }
+      │       └─BatchExchange { order: [], dist: Single }
+      │         └─BatchTopN { order: [t.v DESC], limit: 3, offset: 0 }
+      │           └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
       └─BatchSpoolRead { spool: 1 }
 - name: insert of a self join
   before:
@@ -280,10 +307,12 @@
         └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
           ├─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
           │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-          │   └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+          │   └─BatchFilter { predicate: IsNotNull(t.k) }
+          │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
           └─BatchHashAgg { group_key: [t.k], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(t.k) }
-              └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(t.k) }
+                └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
 - name: three copies, one of them in another stage
   before:
   - setup
@@ -294,25 +323,31 @@
     └─BatchHashJoin { type: Inner, predicate: last_value(t.v order_by(t.ts ASC)) = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
       ├─BatchExchange { order: [], dist: HashShard(last_value(t.v order_by(t.ts ASC))) }
       │ └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), last_value(t.v order_by(t.ts ASC))] }
-      │   ├─BatchSpool { spool: 1 }
-      │   │ └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
-      │   │   └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │   │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+      │   ├─BatchFilter { predicate: IsNotNull(last_value(t.v order_by(t.ts ASC))) }
+      │   │ └─BatchSpool { spool: 1 }
+      │   │   └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
+      │   │     └─BatchExchange { order: [], dist: HashShard(t.k) }
+      │   │       └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   │         └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
       │   └─BatchSpoolRead { spool: 1 }
       └─BatchHashAgg { group_key: [t.k], aggs: [count] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
-          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: last_value(t.v order_by(t.ts ASC)) = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), count] }
     ├─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, last_value(t.v order_by(t.ts ASC)), last_value(t.v order_by(t.ts ASC))] }
-    │ ├─BatchSpool { spool: 1 }
-    │ │ └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
-    │ │   └─BatchExchange { order: [], dist: Single }
-    │ │     └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
+    │ ├─BatchFilter { predicate: IsNotNull(last_value(t.v order_by(t.ts ASC))) }
+    │ │ └─BatchSpool { spool: 1 }
+    │ │   └─BatchHashAgg { group_key: [t.k], aggs: [last_value(t.v order_by(t.ts ASC))] }
+    │ │     └─BatchExchange { order: [], dist: Single }
+    │ │       └─BatchFilter { predicate: IsNotNull(t.k) }
+    │ │         └─BatchScan { table: t, columns: [t.k, t.v, t.ts], distribution: SomeShard }
     │ └─BatchSpoolRead { spool: 1 }
     └─BatchHashAgg { group_key: [t.k], aggs: [count] }
       └─BatchExchange { order: [], dist: Single }
-        └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.k) }
+          └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
 - name: joins read twice in a union
   before:
   - setup
@@ -324,9 +359,11 @@
     ├─BatchSpool { spool: 1 }
     │ └─BatchHashJoin { type: Inner, predicate: t.v = d.k2, output: [t.k, d.name] }
     │   ├─BatchExchange { order: [], dist: Single }
-    │   │ └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+    │   │ └─BatchFilter { predicate: IsNotNull(t.v) }
+    │   │   └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
     │   └─BatchExchange { order: [], dist: Single }
-    │     └─BatchScan { table: d, columns: [d.name, d.k2], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(d.k2) }
+    │       └─BatchScan { table: d, columns: [d.name, d.k2], distribution: SomeShard }
     └─BatchSpoolRead { spool: 1 }
 - name: aggregations read twice below a limit
   before:
@@ -341,7 +378,8 @@
           ├─BatchSpool { spool: 1 }
           │ └─BatchHashAgg { group_key: [t.k], aggs: [count] }
           │   └─BatchExchange { order: [], dist: HashShard(t.k) }
-          │     └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+          │     └─BatchFilter { predicate: IsNotNull(t.k) }
+          │       └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
           └─BatchSpoolRead { spool: 1 }
   batch_local_plan: |-
     BatchLimit { limit: 5, offset: 0 }
@@ -349,7 +387,8 @@
       ├─BatchSpool { spool: 1 }
       │ └─BatchHashAgg { group_key: [t.k], aggs: [count] }
       │   └─BatchExchange { order: [], dist: Single }
-      │     └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(t.k) }
+      │       └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
       └─BatchSpoolRead { spool: 1 }
 - name: kept - an impure expression in the repeated sub-plan
   before:
@@ -363,21 +402,25 @@
       ├─BatchHashAgg { group_key: [t.k], aggs: [sum($expr1)] }
       │ └─BatchExchange { order: [], dist: HashShard(t.k) }
       │   └─BatchProject { exprs: [t.k, (t.v::Float64 * Random) as $expr1] }
-      │     └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(t.k) }
+      │       └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.k], aggs: [sum($expr2)] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
           └─BatchProject { exprs: [t.k, (t.v::Float64 * Random) as $expr2] }
-            └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(t.k) }
+              └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, sum($expr1), sum($expr2)] }
     ├─BatchHashAgg { group_key: [t.k], aggs: [sum($expr1)] }
     │ └─BatchExchange { order: [], dist: Single }
     │   └─BatchProject { exprs: [t.k, (t.v::Float64 * Random) as $expr1] }
-    │     └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(t.k) }
+    │       └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
     └─BatchHashAgg { group_key: [t.k], aggs: [sum($expr2)] }
       └─BatchExchange { order: [], dist: Single }
         └─BatchProject { exprs: [t.k, (t.v::Float64 * Random) as $expr2] }
-          └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
 - name: kept - copies without aggregation or join
   before:
   - setup
@@ -389,10 +432,10 @@
     └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, t.v] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
       │ └─BatchProject { exprs: [t.k] }
-      │   └─BatchFilter { predicate: (t.v > 0:Int32) }
+      │   └─BatchFilter { predicate: IsNotNull(t.k) AND (t.v > 0:Int32) }
       │     └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t.k) }
-        └─BatchFilter { predicate: (t.v > 0:Int32) }
+        └─BatchFilter { predicate: IsNotNull(t.k) AND (t.v > 0:Int32) }
           └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
 - name: kept - a filter pushed into one copy makes the copies differ
   before:
@@ -421,10 +464,12 @@
     └─BatchHashJoin { type: Inner, predicate: t.k = t.k, output: [t.k, count, sum(t.v)] }
       ├─BatchHashAgg { group_key: [t.k], aggs: [count] }
       │ └─BatchExchange { order: [], dist: HashShard(t.k) }
-      │   └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(t.k) }
+      │     └─BatchScan { table: t, columns: [t.k], distribution: SomeShard }
       └─BatchHashAgg { group_key: [t.k], aggs: [sum(t.v)] }
         └─BatchExchange { order: [], dist: HashShard(t.k) }
-          └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t.k) }
+            └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
 - name: kept - joins read twice below a limit
   before:
   - setup
@@ -436,11 +481,15 @@
     └─BatchUnion { all: true }
       ├─BatchHashJoin { type: Inner, predicate: t.v = d.k2, output: [t.k, d.name] }
       │ ├─BatchExchange { order: [], dist: Single }
-      │ │ └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+      │ │ └─BatchFilter { predicate: IsNotNull(t.v) }
+      │ │   └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: Single }
-      │   └─BatchScan { table: d, columns: [d.name, d.k2], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(d.k2) }
+      │     └─BatchScan { table: d, columns: [d.name, d.k2], distribution: SomeShard }
       └─BatchHashJoin { type: Inner, predicate: t.v = d.k2, output: [t.k, d.name] }
         ├─BatchExchange { order: [], dist: Single }
-        │ └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(t.v) }
+        │   └─BatchScan { table: t, columns: [t.k, t.v], distribution: SomeShard }
         └─BatchExchange { order: [], dist: Single }
-          └─BatchScan { table: d, columns: [d.name, d.k2], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(d.k2) }
+            └─BatchScan { table: d, columns: [d.name, d.k2], distribution: SomeShard }

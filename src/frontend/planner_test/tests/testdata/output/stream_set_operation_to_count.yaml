@@ -13,10 +13,11 @@
     create table u (k int primary key, a int, b varchar, d decimal);
     create table w (a int, b varchar);
     create table x (id int primary key, a int);
-- name: off by default - intersect
+- name: off - intersect
   before:
   - setup_off
   sql: |
+    set streaming_set_operation_to_count = false;
     select a, b from t intersect select a, b from u;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
@@ -235,7 +236,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: x.a = t.a, output: [x.id] }
       ├─BatchExchange { order: [], dist: HashShard(x.a) }
-      │ └─BatchScan { table: x, columns: [x.id, x.a], distribution: UpstreamHashShard(x.id) }
+      │ └─BatchFilter { predicate: IsNotNull(x.a) }
+      │   └─BatchScan { table: x, columns: [x.id, x.a], distribution: UpstreamHashShard(x.id) }
       └─BatchProject { exprs: [t.a] }
         └─BatchFilter { predicate: (count(1:Int32) > 0:Int64) AND (count(null:Int32) > 0:Int64) }
           └─BatchHashAgg { group_key: [t.a], aggs: [count(1:Int32), count(null:Int32)] }
@@ -243,10 +245,12 @@
               └─BatchUnion { all: true }
                 ├─BatchExchange { order: [], dist: Single }
                 │ └─BatchProject { exprs: [t.a, 1:Int32, null:Int32] }
-                │   └─BatchScan { table: t, columns: [t.a], distribution: SomeShard }
+                │   └─BatchFilter { predicate: IsNotNull(t.a) }
+                │     └─BatchScan { table: t, columns: [t.a], distribution: SomeShard }
                 └─BatchExchange { order: [], dist: Single }
                   └─BatchProject { exprs: [u.a, null:Int32, 1:Int32] }
-                    └─BatchScan { table: u, columns: [u.a], distribution: SomeShard }
+                    └─BatchFilter { predicate: IsNotNull(u.a) }
+                      └─BatchScan { table: u, columns: [u.a], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, x.a(hidden)], stream_key: [id, x.a], pk_columns: [id, x.a], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(x.id, x.a) }
@@ -360,103 +364,28 @@
   - setup
   sql: |
     select 1 except (select 2 except select 1);
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchHashAgg { group_key: [1:Int32], aggs: [] }
-      └─BatchHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 2:Int32, output: all }
-        ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
-        │ └─BatchValues { rows: [[1:Int32]] }
-        └─BatchHashAgg { group_key: [2:Int32], aggs: [] }
-          └─BatchHashJoin { type: LeftAnti, predicate: 2:Int32 IS NOT DISTINCT FROM 1:Int32, output: all }
-            ├─BatchExchange { order: [], dist: HashShard(2:Int32) }
-            │ └─BatchValues { rows: [[2:Int32]] }
-            └─BatchExchange { order: [], dist: HashShard(1:Int32) }
-              └─BatchValues { rows: [[1:Int32]] }
+  batch_plan: 'BatchValues { rows: [[1:Int32]] }'
   stream_plan: |-
     StreamMaterialize { columns: [?column?], stream_key: [?column?], pk_columns: [?column?], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
-      └─StreamHashAgg { group_key: [1:Int32], aggs: [count] }
-        └─StreamHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 2:Int32, output: all }
-          ├─StreamExchange { dist: HashShard(1:Int32) }
-          │ └─StreamValues { rows: [[1:Int32, 0:Int64]] }
-          └─StreamProject { exprs: [2:Int32], noop_update_hint: true }
-            └─StreamHashAgg { group_key: [2:Int32], aggs: [count] }
-              └─StreamHashJoin { type: LeftAnti, predicate: 2:Int32 IS NOT DISTINCT FROM 1:Int32, output: all }
-                ├─StreamExchange { dist: HashShard(2:Int32) }
-                │ └─StreamValues { rows: [[2:Int32, 0:Int64]] }
-                └─StreamExchange { dist: HashShard(1:Int32) }
-                  └─StreamValues { rows: [[1:Int32, 0:Int64]] }
+    └─StreamProject { exprs: [1:Int32] }
+      └─StreamAppendOnlyDedup { dedup_cols: [1:Int32] }
+        └─StreamExchange { dist: HashShard(1:Int32) }
+          └─StreamValues { rows: [[1:Int32, 0:Int64]] }
 - name: stacked intersect of constant rows only
   before:
   - setup
   sql: |
     select 1 intersect select 2 intersect select 3 intersect select 4 intersect select 5 intersect select 5;
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchHashAgg { group_key: [1:Int32], aggs: [] }
-      └─BatchHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 5:Int32, output: all }
-        ├─BatchHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 5:Int32, output: all }
-        │ ├─BatchHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 4:Int32, output: all }
-        │ │ ├─BatchHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 3:Int32, output: all }
-        │ │ │ ├─BatchHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 2:Int32, output: all }
-        │ │ │ │ ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
-        │ │ │ │ │ └─BatchValues { rows: [[1:Int32]] }
-        │ │ │ │ └─BatchExchange { order: [], dist: HashShard(2:Int32) }
-        │ │ │ │   └─BatchValues { rows: [[2:Int32]] }
-        │ │ │ └─BatchExchange { order: [], dist: HashShard(3:Int32) }
-        │ │ │   └─BatchValues { rows: [[3:Int32]] }
-        │ │ └─BatchExchange { order: [], dist: HashShard(4:Int32) }
-        │ │   └─BatchValues { rows: [[4:Int32]] }
-        │ └─BatchExchange { order: [], dist: HashShard(5:Int32) }
-        │   └─BatchValues { rows: [[5:Int32]] }
-        └─BatchExchange { order: [], dist: HashShard(5:Int32) }
-          └─BatchValues { rows: [[5:Int32]] }
+  batch_plan: 'BatchValues { rows: [] }'
   stream_plan: |-
-    StreamMaterialize { columns: [?column?], stream_key: [?column?], pk_columns: [?column?], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
-      └─StreamHashAgg { group_key: [1:Int32], aggs: [count] }
-        └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 5:Int32, output: all }
-          ├─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 5:Int32, output: all }
-          │ ├─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 4:Int32, output: all }
-          │ │ ├─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 3:Int32, output: all }
-          │ │ │ ├─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 IS NOT DISTINCT FROM 2:Int32, output: all }
-          │ │ │ │ ├─StreamExchange { dist: HashShard(1:Int32) }
-          │ │ │ │ │ └─StreamValues { rows: [[1:Int32, 0:Int64]] }
-          │ │ │ │ └─StreamExchange { dist: HashShard(2:Int32) }
-          │ │ │ │   └─StreamValues { rows: [[2:Int32, 0:Int64]] }
-          │ │ │ └─StreamExchange { dist: HashShard(3:Int32) }
-          │ │ │   └─StreamValues { rows: [[3:Int32, 0:Int64]] }
-          │ │ └─StreamExchange { dist: HashShard(4:Int32) }
-          │ │   └─StreamValues { rows: [[4:Int32, 0:Int64]] }
-          │ └─StreamExchange { dist: HashShard(5:Int32) }
-          │   └─StreamValues { rows: [[5:Int32, 0:Int64]] }
-          └─StreamExchange { dist: HashShard(5:Int32) }
-            └─StreamValues { rows: [[5:Int32, 0:Int64]] }
+    StreamMaterialize { columns: [?column?, _row_id(hidden)], stream_key: [_row_id], pk_columns: [_row_id], pk_conflict: NoCheck }
+    └─StreamValues { rows: [] }
 - name: stacked except of constant rows only
   before:
   - setup
   sql: |
     select 1 except select 2 except select 3 except select 4 except select 5 except select 5;
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchHashAgg { group_key: [1:Int32], aggs: [] }
-      └─BatchHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 5:Int32, output: all }
-        ├─BatchHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 5:Int32, output: all }
-        │ ├─BatchHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 4:Int32, output: all }
-        │ │ ├─BatchHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 3:Int32, output: all }
-        │ │ │ ├─BatchHashJoin { type: LeftAnti, predicate: 1:Int32 IS NOT DISTINCT FROM 2:Int32, output: all }
-        │ │ │ │ ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
-        │ │ │ │ │ └─BatchValues { rows: [[1:Int32]] }
-        │ │ │ │ └─BatchExchange { order: [], dist: HashShard(2:Int32) }
-        │ │ │ │   └─BatchValues { rows: [[2:Int32]] }
-        │ │ │ └─BatchExchange { order: [], dist: HashShard(3:Int32) }
-        │ │ │   └─BatchValues { rows: [[3:Int32]] }
-        │ │ └─BatchExchange { order: [], dist: HashShard(4:Int32) }
-        │ │   └─BatchValues { rows: [[4:Int32]] }
-        │ └─BatchExchange { order: [], dist: HashShard(5:Int32) }
-        │   └─BatchValues { rows: [[5:Int32]] }
-        └─BatchExchange { order: [], dist: HashShard(5:Int32) }
-          └─BatchValues { rows: [[5:Int32]] }
+  batch_plan: 'BatchValues { rows: [[1:Int32]] }'
 - name: except of a table and constant rows is rewritten
   before:
   - setup

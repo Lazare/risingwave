@@ -14,9 +14,10 @@
   expected_outputs: []
 
 # The variable is off by default: the `OR` stays in the join only.
-- name: off by default - the or stays in the join
+- name: off - the or stays in the join
   before: [setup_off]
   sql: |
+    set batch_derive_or_restrictions = false;
     select a.id, b.y from a join b on a.k = b.k where (a.x = 1 and b.y = 2) or (a.x = 3 and b.y = 4);
   expected_outputs:
   - batch_plan

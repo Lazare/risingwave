@@ -28,10 +28,13 @@
     create table e (id int primary key, a int, b int, s varchar, ts timestamptz);
     create table f (r int primary key, k int, st varchar, amt int, ts timestamptz);
     create table g (r int primary key, k int);
-- name: off by default - one branch per status
+- name: off - one branch per status
   before:
   - setup_off
   sql: |
+    set streaming_merge_union_scans = false;
+    set streaming_status_ladder_case = false;
+    set batch_status_ladder_case = false;
     select k, st from (
       select k, st, row_number() over (partition by k order by p desc) as rn from (
         select k, 'open' as st, 1 as p from f
@@ -260,13 +263,13 @@
       ) u
     ) x where rn = 1;
   optimized_logical_plan_for_stream: |-
-    LogicalProject { exprs: [f.k, 'open':Varchar] }
+    LogicalProject { exprs: [f.k, $expr1] }
     └─LogicalTopN { order: [1:Int32 DESC], limit: 1, offset: 0, group_key: [f.k] }
-      └─LogicalUnion { all: true }
-        ├─LogicalProject { exprs: [f.k, 'open':Varchar, 1:Int32] }
-        │ └─LogicalScan { table: f, columns: [f.k] }
-        └─LogicalProject { exprs: [f.k, 'paid':Varchar, 1:Int32] }
-          └─LogicalScan { table: f, output_columns: [f.k], required_columns: [f.k, f.amt], predicate: (f.amt > 0:Int32) }
+      └─LogicalProject { exprs: [f.k, Case((flag = 0:Int64), 'open':Varchar, 'paid':Varchar) as $expr1, 1:Int32] }
+        └─LogicalFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), (f.amt > 0:Int32)) }
+          └─LogicalProject { exprs: [f.k, f.amt, flag] }
+            └─LogicalExpand { column_subsets: [[f.k, f.amt], [f.k, f.amt]] }
+              └─LogicalScan { table: f, columns: [f.k, f.amt] }
 - name: kept - a status that is not a literal
   before:
   - setup
@@ -278,13 +281,13 @@
       ) u
     ) x where rn = 1;
   optimized_logical_plan_for_stream: |-
-    LogicalProject { exprs: [f.k, 'open':Varchar] }
-    └─LogicalTopN { order: [1:Int32 DESC], limit: 1, offset: 0, group_key: [f.k] }
-      └─LogicalUnion { all: true }
-        ├─LogicalProject { exprs: [f.k, 'open':Varchar, 1:Int32] }
-        │ └─LogicalScan { table: f, columns: [f.k] }
-        └─LogicalProject { exprs: [f.k, f.st, 2:Int32] }
-          └─LogicalScan { table: f, output_columns: [f.k, f.st], required_columns: [f.k, f.st, f.amt], predicate: (f.amt > 0:Int32) }
+    LogicalProject { exprs: [f.k, $expr1] }
+    └─LogicalTopN { order: [$expr2 DESC], limit: 1, offset: 0, group_key: [f.k] }
+      └─LogicalProject { exprs: [f.k, Case((flag = 0:Int64), 'open':Varchar, f.st) as $expr1, Case((flag = 0:Int64), 1:Int32, 2:Int32) as $expr2] }
+        └─LogicalFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), (f.amt > 0:Int32)) }
+          └─LogicalProject { exprs: [f.k, f.st, f.amt, flag] }
+            └─LogicalExpand { column_subsets: [[f.k, f.st, f.amt], [f.k, f.st, f.amt]] }
+              └─LogicalScan { table: f, columns: [f.k, f.st, f.amt] }
 - name: kept - the branches compute the key differently
   before:
   - setup
@@ -296,13 +299,13 @@
       ) u
     ) x where rn = 1;
   optimized_logical_plan_for_stream: |-
-    LogicalProject { exprs: [f.k, 'open':Varchar] }
-    └─LogicalTopN { order: [1:Int32 DESC], limit: 1, offset: 0, group_key: [f.k] }
-      └─LogicalUnion { all: true }
-        ├─LogicalProject { exprs: [f.k, 'open':Varchar, 1:Int32] }
-        │ └─LogicalScan { table: f, columns: [f.k] }
-        └─LogicalProject { exprs: [f.r, 'paid':Varchar, 2:Int32] }
-          └─LogicalScan { table: f, output_columns: [f.r], required_columns: [f.r, f.amt], predicate: (f.amt > 0:Int32) }
+    LogicalProject { exprs: [$expr1, $expr2] }
+    └─LogicalTopN { order: [$expr3 DESC], limit: 1, offset: 0, group_key: [$expr1] }
+      └─LogicalProject { exprs: [Case((flag = 0:Int64), f.k, f.r) as $expr1, Case((flag = 0:Int64), 'open':Varchar, 'paid':Varchar) as $expr2, Case((flag = 0:Int64), 1:Int32, 2:Int32) as $expr3] }
+        └─LogicalFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), (f.amt > 0:Int32)) }
+          └─LogicalProject { exprs: [f.r, f.k, f.amt, flag] }
+            └─LogicalExpand { column_subsets: [[f.r, f.k, f.amt], [f.r, f.k, f.amt]] }
+              └─LogicalScan { table: f, columns: [f.r, f.k, f.amt] }
 - name: kept - two rows per key
   before:
   - setup
@@ -314,13 +317,13 @@
       ) u
     ) x where rn <= 2;
   optimized_logical_plan_for_stream: |-
-    LogicalProject { exprs: [f.k, 'open':Varchar] }
-    └─LogicalTopN { order: [1:Int32 DESC], limit: 2, offset: 0, group_key: [f.k] }
-      └─LogicalUnion { all: true }
-        ├─LogicalProject { exprs: [f.k, 'open':Varchar, 1:Int32] }
-        │ └─LogicalScan { table: f, columns: [f.k] }
-        └─LogicalProject { exprs: [f.k, 'paid':Varchar, 2:Int32] }
-          └─LogicalScan { table: f, output_columns: [f.k], required_columns: [f.k, f.amt], predicate: (f.amt > 0:Int32) }
+    LogicalProject { exprs: [f.k, $expr1] }
+    └─LogicalTopN { order: [$expr2 DESC], limit: 2, offset: 0, group_key: [f.k] }
+      └─LogicalProject { exprs: [f.k, Case((flag = 0:Int64), 'open':Varchar, 'paid':Varchar) as $expr1, Case((flag = 0:Int64), 1:Int32, 2:Int32) as $expr2] }
+        └─LogicalFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), (f.amt > 0:Int32)) }
+          └─LogicalProject { exprs: [f.k, f.amt, flag] }
+            └─LogicalExpand { column_subsets: [[f.k, f.amt], [f.k, f.amt]] }
+              └─LogicalScan { table: f, columns: [f.k, f.amt] }
 - name: kept - another column of the row is output
   before:
   - setup
@@ -332,17 +335,20 @@
       ) u
     ) x where rn = 1;
   optimized_logical_plan_for_stream: |-
-    LogicalProject { exprs: [f.k, 'open':Varchar, f.amt] }
-    └─LogicalTopN { order: [1:Int32 DESC], limit: 1, offset: 0, group_key: [f.k] }
-      └─LogicalUnion { all: true }
-        ├─LogicalProject { exprs: [f.k, 'open':Varchar, f.amt, 1:Int32] }
-        │ └─LogicalScan { table: f, columns: [f.k, f.amt] }
-        └─LogicalProject { exprs: [f.k, 'paid':Varchar, f.amt, 2:Int32] }
-          └─LogicalScan { table: f, columns: [f.k, f.amt], predicate: (f.amt > 0:Int32) }
-- name: off by default - one aggregation per GROUP BY branch
+    LogicalProject { exprs: [f.k, $expr1, f.amt] }
+    └─LogicalTopN { order: [$expr2 DESC], limit: 1, offset: 0, group_key: [f.k] }
+      └─LogicalProject { exprs: [f.k, Case((flag = 0:Int64), 'open':Varchar, 'paid':Varchar) as $expr1, f.amt, Case((flag = 0:Int64), 1:Int32, 2:Int32) as $expr2] }
+        └─LogicalFilter { predicate: Case((flag = 0:Int64), true:Boolean, (flag = 1:Int64), (f.amt > 0:Int32)) }
+          └─LogicalProject { exprs: [f.k, f.amt, flag] }
+            └─LogicalExpand { column_subsets: [[f.k, f.amt], [f.k, f.amt]] }
+              └─LogicalScan { table: f, columns: [f.k, f.amt] }
+- name: off - one aggregation per GROUP BY branch
   before:
   - setup_off
   sql: |
+    set streaming_merge_union_scans = false;
+    set streaming_status_ladder_case = false;
+    set batch_status_ladder_case = false;
     select k, st from (
       select k, st, row_number() over (partition by k order by p desc) as rn from (
         select id as k, 'new' as st, 1 as p from e
@@ -354,25 +360,22 @@
     StreamMaterialize { columns: [k, st], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [e.id, 'new':Varchar] }
       └─StreamGroupTopN { order: [1:Int32 DESC], limit: 1, offset: 0, group_key: [e.id] }
-        └─StreamExchange { dist: HashShard(e.id) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(e.id, 0:Int32) }
-            │ └─StreamProject { exprs: [e.id, 'new':Varchar, 1:Int32, 0:Int32] }
-            │   └─StreamTableScan { table: e, columns: [e.id], stream_scan_type: SnapshotBackfill, stream_key: [e.id], pk: [id], dist: UpstreamHashShard(e.id) }
-            ├─StreamExchange { dist: HashShard(f.k, 1:Int32) }
-            │ └─StreamProject { exprs: [f.k, 'active':Varchar, 2:Int32, 1:Int32], noop_update_hint: true }
-            │   └─StreamHashAgg { group_key: [f.k], aggs: [count] }
-            │     └─StreamExchange { dist: HashShard(f.k) }
-            │       └─StreamProject { exprs: [f.k, f.r] }
-            │         └─StreamFilter { predicate: (f.amt > 0:Int32) }
-            │           └─StreamTableScan { table: f, columns: [f.k, f.r, f.amt], stream_scan_type: SnapshotBackfill, stream_key: [f.r], pk: [r], dist: UpstreamHashShard(f.r) }
-            └─StreamExchange { dist: HashShard(f.k, 2:Int32) }
-              └─StreamProject { exprs: [f.k, 'closed':Varchar, 3:Int32, 2:Int32], noop_update_hint: true }
-                └─StreamHashAgg { group_key: [f.k], aggs: [count] }
-                  └─StreamExchange { dist: HashShard(f.k) }
-                    └─StreamProject { exprs: [f.k, f.r] }
-                      └─StreamFilter { predicate: (f.st = 'back':Varchar) }
-                        └─StreamTableScan { table: f, columns: [f.k, f.r, f.st], stream_scan_type: SnapshotBackfill, stream_key: [f.r], pk: [r], dist: UpstreamHashShard(f.r) }
+        └─StreamUnion { all: true }
+          ├─StreamExchange { dist: HashShard(e.id) }
+          │ └─StreamProject { exprs: [e.id, 'new':Varchar, 1:Int32, 0:Int32] }
+          │   └─StreamTableScan { table: e, columns: [e.id], stream_scan_type: SnapshotBackfill, stream_key: [e.id], pk: [id], dist: UpstreamHashShard(e.id) }
+          ├─StreamProject { exprs: [f.k, 'active':Varchar, 2:Int32, 1:Int32], noop_update_hint: true }
+          │ └─StreamHashAgg { group_key: [f.k], aggs: [count] }
+          │   └─StreamExchange { dist: HashShard(f.k) }
+          │     └─StreamProject { exprs: [f.k, f.r] }
+          │       └─StreamFilter { predicate: (f.amt > 0:Int32) }
+          │         └─StreamTableScan { table: f, columns: [f.k, f.r, f.amt], stream_scan_type: SnapshotBackfill, stream_key: [f.r], pk: [r], dist: UpstreamHashShard(f.r) }
+          └─StreamProject { exprs: [f.k, 'closed':Varchar, 3:Int32, 2:Int32], noop_update_hint: true }
+            └─StreamHashAgg { group_key: [f.k], aggs: [count] }
+              └─StreamExchange { dist: HashShard(f.k) }
+                └─StreamProject { exprs: [f.k, f.r] }
+                  └─StreamFilter { predicate: (f.st = 'back':Varchar) }
+                    └─StreamTableScan { table: f, columns: [f.k, f.r, f.st], stream_scan_type: SnapshotBackfill, stream_key: [f.r], pk: [r], dist: UpstreamHashShard(f.r) }
 - name: GROUP BY branches over the same table become one aggregation and one CASE
   before:
   - setup
@@ -417,19 +420,17 @@
     StreamMaterialize { columns: [k, st], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [e.id, 'new':Varchar] }
       └─StreamGroupTopN { order: [1:Int32 DESC], limit: 1, offset: 0, group_key: [e.id] }
-        └─StreamExchange { dist: HashShard(e.id) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(e.id, 0:Int32) }
-            │ └─StreamProject { exprs: [e.id, 'new':Varchar, 1:Int32, 0:Int32] }
-            │   └─StreamTableScan { table: e, columns: [e.id], stream_scan_type: SnapshotBackfill, stream_key: [e.id], pk: [id], dist: UpstreamHashShard(e.id) }
-            └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
-              └─StreamProject { exprs: [f.k, Case((count filter((f.st = 'back':Varchar)) > 0:Int64), 'closed':Varchar, (count filter((f.amt > 0:Int32)) > 0:Int64), 'active':Varchar) as $expr1, Case((count filter((f.st = 'back':Varchar)) > 0:Int64), 3:Int32, (count filter((f.amt > 0:Int32)) > 0:Int64), 2:Int32) as $expr2, 1:Int32] }
-                └─StreamFilter { predicate: ((count filter((f.st = 'back':Varchar)) > 0:Int64) OR (count filter((f.amt > 0:Int32)) > 0:Int64)) }
-                  └─StreamProject { exprs: [f.k, count filter((f.amt > 0:Int32)), count filter((f.st = 'back':Varchar))] }
-                    └─StreamHashAgg { group_key: [f.k], aggs: [count filter((f.amt > 0:Int32)), count filter((f.st = 'back':Varchar)), count] }
-                      └─StreamExchange { dist: HashShard(f.k) }
-                        └─StreamFilter { predicate: ((f.amt > 0:Int32) OR (f.st = 'back':Varchar)) }
-                          └─StreamTableScan { table: f, columns: [f.k, f.st, f.amt, f.r], stream_scan_type: SnapshotBackfill, stream_key: [f.r], pk: [r], dist: UpstreamHashShard(f.r) }
+        └─StreamUnion { all: true }
+          ├─StreamExchange { dist: HashShard(e.id) }
+          │ └─StreamProject { exprs: [e.id, 'new':Varchar, 1:Int32, 0:Int32] }
+          │   └─StreamTableScan { table: e, columns: [e.id], stream_scan_type: SnapshotBackfill, stream_key: [e.id], pk: [id], dist: UpstreamHashShard(e.id) }
+          └─StreamProject { exprs: [f.k, Case((count filter((f.st = 'back':Varchar)) > 0:Int64), 'closed':Varchar, (count filter((f.amt > 0:Int32)) > 0:Int64), 'active':Varchar) as $expr1, Case((count filter((f.st = 'back':Varchar)) > 0:Int64), 3:Int32, (count filter((f.amt > 0:Int32)) > 0:Int64), 2:Int32) as $expr2, 1:Int32] }
+            └─StreamFilter { predicate: ((count filter((f.st = 'back':Varchar)) > 0:Int64) OR (count filter((f.amt > 0:Int32)) > 0:Int64)) }
+              └─StreamProject { exprs: [f.k, count filter((f.amt > 0:Int32)), count filter((f.st = 'back':Varchar))] }
+                └─StreamHashAgg { group_key: [f.k], aggs: [count filter((f.amt > 0:Int32)), count filter((f.st = 'back':Varchar)), count] }
+                  └─StreamExchange { dist: HashShard(f.k) }
+                    └─StreamFilter { predicate: ((f.amt > 0:Int32) OR (f.st = 'back':Varchar)) }
+                      └─StreamTableScan { table: f, columns: [f.k, f.st, f.amt, f.r], stream_scan_type: SnapshotBackfill, stream_key: [f.r], pk: [r], dist: UpstreamHashShard(f.r) }
 - name: every branch is a GROUP BY of the same table by the key - the top-n is removed
   before:
   - setup
@@ -565,10 +566,11 @@
                   │     └─BatchHashAgg { group_key: [f.k], aggs: [count filter((f.amt > 0:Int32)), count filter((f.st = 'back':Varchar))] }
                   │       └─BatchHashJoin { type: Inner, predicate: f.k = g.k, output: [f.k, f.amt, f.st] }
                   │         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-                  │         │ └─BatchFilter { predicate: ((f.amt > 0:Int32) OR (f.st = 'back':Varchar)) }
+                  │         │ └─BatchFilter { predicate: ((f.amt > 0:Int32) OR (f.st = 'back':Varchar)) AND IsNotNull(f.k) }
                   │         │   └─BatchScan { table: f, columns: [f.k, f.st, f.amt], distribution: SomeShard }
                   │         └─BatchExchange { order: [], dist: HashShard(g.k) }
-                  │           └─BatchScan { table: g, columns: [g.k], distribution: SomeShard }
+                  │           └─BatchFilter { predicate: IsNotNull(g.k) }
+                  │             └─BatchScan { table: g, columns: [g.k], distribution: SomeShard }
                   └─BatchExchange { order: [], dist: Single }
                     └─BatchProject { exprs: [e.id, 'new':Varchar, 0:Int32] }
                       └─BatchScan { table: e, columns: [e.id], distribution: UpstreamHashShard(e.id) }
@@ -642,13 +644,16 @@
                         │ └─BatchUnion { all: true }
                         │   ├─BatchExchange { order: [], dist: Single }
                         │   │ └─BatchProject { exprs: [g.k, 0:Int32] }
-                        │   │   └─BatchScan { table: g, columns: [g.k], scan_ranges: [g.r > Int32(2)], distribution: SomeShard }
+                        │   │   └─BatchFilter { predicate: IsNotNull(g.k) }
+                        │   │     └─BatchScan { table: g, columns: [g.k, g.r], scan_ranges: [g.r > Int32(2)], distribution: UpstreamHashShard(g.r) }
                         │   └─BatchExchange { order: [], dist: Single }
                         │     └─BatchProject { exprs: [g.k, 1:Int32] }
-                        │       └─BatchScan { table: g, columns: [g.k], distribution: SomeShard }
+                        │       └─BatchFilter { predicate: IsNotNull(g.k) }
+                        │         └─BatchScan { table: g, columns: [g.k], distribution: SomeShard }
                         └─BatchExchange { order: [], dist: HashShard(f.k) }
                           └─BatchProject { exprs: [f.k, f.k, (f.amt > 0:Int32) as $expr1] }
-                            └─BatchScan { table: f, columns: [f.k, f.amt], distribution: SomeShard }
+                            └─BatchFilter { predicate: IsNotNull(f.k) }
+                              └─BatchScan { table: f, columns: [f.k, f.amt], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [k, st], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [f.k, $expr1] }

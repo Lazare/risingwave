@@ -200,10 +200,7 @@
     LogicalLimit { limit: 5, offset: 0 }
     └─LogicalUnion { all: true }
       ├─LogicalLimit { limit: 5, offset: 0 }
-      │ └─LogicalJoin { type: LeftOuter, on: (l.k = r.k), output: [l.x] }
-      │   ├─LogicalLimit { limit: 5, offset: 0 }
-      │   │ └─LogicalScan { table: l, columns: [l.k, l.x] }
-      │   └─LogicalScan { table: r, columns: [r.k] }
+      │ └─LogicalScan { table: l, columns: [l.x] }
       └─LogicalLimit { limit: 5, offset: 0 }
         └─LogicalScan { table: t1, columns: [t1.a] }
   batch_plan: |-
@@ -212,12 +209,7 @@
       ├─BatchLimit { limit: 5, offset: 0 }
       │ └─BatchExchange { order: [], dist: Single, sequential: true }
       │   └─BatchLimit { limit: 5, offset: 0 }
-      │     └─BatchLookupJoin { type: LeftOuter, predicate: l.k = r.k, output: [l.x], lookup table: r }
-      │       └─BatchExchange { order: [], dist: UpstreamHashShard(l.k) }
-      │         └─BatchLimit { limit: 5, offset: 0 }
-      │           └─BatchExchange { order: [], dist: Single, sequential: true }
-      │             └─BatchLimit { limit: 5, offset: 0 }
-      │               └─BatchScan { table: l, columns: [l.k, l.x], limit: 5, distribution: SomeShard }
+      │     └─BatchScan { table: l, columns: [l.x], limit: 5, distribution: SomeShard }
       └─BatchLimit { limit: 5, offset: 0 }
         └─BatchExchange { order: [], dist: Single, sequential: true }
           └─BatchLimit { limit: 5, offset: 0 }
@@ -276,7 +268,8 @@
           │     └─BatchLimit { limit: 14, offset: 0 }
           │       └─BatchScan { table: l, columns: [l.id, l.k], limit: 14, distribution: UpstreamHashShard(l.id) }
           └─BatchExchange { order: [], dist: HashShard(rd.k) }
-            └─BatchScan { table: rd, columns: [rd.k, rd.v], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(rd.k) }
+              └─BatchScan { table: rd, columns: [rd.k, rd.v], distribution: SomeShard }
 - name: limit over left join with a condition that is not an equality
   before:
   - setup
@@ -301,7 +294,7 @@
     └─LogicalJoin { type: LeftOuter, on: (l.k = r.k), output: [l.id, r.k, r.v] }
       ├─LogicalLimit { limit: 10, offset: 0 }
       │ └─LogicalScan { table: r, columns: [r.k, r.v] }
-      └─LogicalScan { table: l, columns: [l.id, l.k] }
+      └─LogicalScan { table: l, columns: [l.id, l.k], predicate: IsNotNull(l.k) }
   batch_plan: |-
     BatchLimit { limit: 10, offset: 0 }
     └─BatchExchange { order: [], dist: Single, sequential: true }
@@ -313,7 +306,8 @@
           │     └─BatchLimit { limit: 10, offset: 0 }
           │       └─BatchScan { table: r, columns: [r.k, r.v], limit: 10, distribution: UpstreamHashShard(r.k) }
           └─BatchExchange { order: [], dist: HashShard(l.k) }
-            └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
+            └─BatchFilter { predicate: IsNotNull(l.k) }
+              └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
 - name: top-n over left join, ordered by left columns
   before:
   - setup
@@ -369,7 +363,8 @@
             │     └─BatchLimit { limit: 6, offset: 0 }
             │       └─BatchScan { table: r, columns: [r.k, r.v], limit: 6, distribution: UpstreamHashShard(r.k) }
             └─BatchExchange { order: [], dist: HashShard(l.k) }
-              └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
+              └─BatchFilter { predicate: IsNotNull(l.k) }
+                └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
 - name: top-n with ties over left join, ordered by a left column
   before:
   - setup
@@ -386,7 +381,8 @@
           │     └─BatchTopN { order: [l.k ASC], limit: 2, offset: 0, with_ties: true }
           │       └─BatchScan { table: l, columns: [l.k], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(rd.k) }
-            └─BatchScan { table: rd, columns: [rd.k, rd.v], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(rd.k) }
+              └─BatchScan { table: rd, columns: [rd.k, rd.v], distribution: SomeShard }
 - name: kept - top-n over left join ordered by a column of the right side
   before:
   - setup
@@ -443,7 +439,8 @@
       └─BatchLimit { limit: 5, offset: 0 }
         └─BatchLookupJoin { type: Inner, predicate: l.k = r.k, output: [l.id, r.v], lookup table: r }
           └─BatchExchange { order: [], dist: UpstreamHashShard(l.k) }
-            └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
+            └─BatchFilter { predicate: IsNotNull(l.k) }
+              └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
 - name: kept - semi join
   before:
   - setup
@@ -455,9 +452,11 @@
       └─BatchLimit { limit: 5, offset: 0 }
         └─BatchHashJoin { type: LeftSemi, predicate: l.k = rd.k, output: [l.id] }
           ├─BatchExchange { order: [], dist: HashShard(l.k) }
-          │ └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
+          │ └─BatchFilter { predicate: IsNotNull(l.k) }
+          │   └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
           └─BatchExchange { order: [], dist: HashShard(rd.k) }
-            └─BatchScan { table: rd, columns: [rd.k], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(rd.k) }
+              └─BatchScan { table: rd, columns: [rd.k], distribution: SomeShard }
 - name: kept - anti join
   before:
   - setup
@@ -471,7 +470,8 @@
           ├─BatchExchange { order: [], dist: HashShard(l.k) }
           │ └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
           └─BatchExchange { order: [], dist: HashShard(rd.k) }
-            └─BatchScan { table: rd, columns: [rd.k], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(rd.k) }
+              └─BatchScan { table: rd, columns: [rd.k], distribution: SomeShard }
 - name: kept - left join turned into an inner join by a filter on the right side
   before:
   - setup
@@ -483,7 +483,8 @@
       └─BatchLimit { limit: 5, offset: 0 }
         └─BatchLookupJoin { type: Inner, predicate: l.k = r.k AND (r.v = 'a':Varchar), output: [l.id, r.v], lookup table: r }
           └─BatchExchange { order: [], dist: UpstreamHashShard(l.k) }
-            └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
+            └─BatchFilter { predicate: IsNotNull(l.k) }
+              └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
 - name: kept - filter above the left join that cannot be pushed down
   before:
   - setup

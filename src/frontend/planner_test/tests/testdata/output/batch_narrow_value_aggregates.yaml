@@ -82,9 +82,11 @@
                   │     └─BatchHashAgg { group_key: [l.s], aggs: [first_value(r.j order_by(r.ts DESC)), max(r.ts)] }
                   │       └─BatchHashJoin { type: Inner, predicate: l.s = r.s, output: [l.s, r.j, r.ts] }
                   │         ├─BatchExchange { order: [], dist: HashShard(l.s) }
-                  │         │ └─BatchScan { table: l, columns: [l.s], distribution: SomeShard }
+                  │         │ └─BatchFilter { predicate: IsNotNull(l.s) }
+                  │         │   └─BatchScan { table: l, columns: [l.s], distribution: SomeShard }
                   │         └─BatchExchange { order: [], dist: HashShard(r.s) }
-                  │           └─BatchScan { table: r, columns: [r.s, r.j, r.ts], distribution: SomeShard }
+                  │           └─BatchFilter { predicate: IsNotNull(r.s) }
+                  │             └─BatchScan { table: r, columns: [r.s, r.j, r.ts], distribution: SomeShard }
                   └─BatchExchange { order: [], dist: Single }
                     └─BatchProject { exprs: [JsonbAccess(e.e, 'data':Varchar) as $expr3, e.ts] }
                       └─BatchScan { table: e, columns: [e.e, e.ts], distribution: SomeShard }
@@ -203,7 +205,8 @@
         └─BatchHashAgg { group_key: [ev.id], aggs: [last_value($expr1 order_by(ev.ts ASC))] }
           └─BatchExchange { order: [], dist: HashShard(ev.id) }
             └─BatchProject { exprs: [ev.id, ev.ts, JsonbAccessStr(ev.fact, 'dir':Varchar) as $expr1] }
-              └─BatchScan { table: ev, columns: [ev.id, ev.ts, ev.fact], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(ev.id) }
+                └─BatchScan { table: ev, columns: [ev.id, ev.ts, ev.fact], distribution: SomeShard }
 - name: a field used as a join key
   before:
   - setup
@@ -211,15 +214,19 @@
     select v.id, t.x from v join t on v.fact->>'ref' = t.doc->>'ref';
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: last_value($expr1 order_by(ev.ts ASC)) = $expr2, output: [ev.id, t.x] }
-      ├─BatchExchange { order: [], dist: HashShard(last_value($expr1 order_by(ev.ts ASC))) }
-      │ └─BatchHashAgg { group_key: [ev.id], aggs: [last_value($expr1 order_by(ev.ts ASC))] }
-      │   └─BatchExchange { order: [], dist: HashShard(ev.id) }
-      │     └─BatchProject { exprs: [ev.id, ev.ts, JsonbAccessStr(ev.fact, 'ref':Varchar) as $expr1] }
-      │       └─BatchScan { table: ev, columns: [ev.id, ev.ts, ev.fact], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: HashShard($expr2) }
-        └─BatchProject { exprs: [t.x, JsonbAccessStr(t.doc, 'ref':Varchar) as $expr2] }
-          └─BatchScan { table: t, columns: [t.x, t.doc], distribution: SomeShard }
+    └─BatchHashJoin { type: Inner, predicate: $expr3 = $expr4, output: [ev.id, t.x] }
+      ├─BatchExchange { order: [], dist: HashShard($expr3) }
+      │ └─BatchProject { exprs: [ev.id, Field(last_value($expr2 order_by(ev.ts ASC)), 0:Int32) as $expr3] }
+      │   └─BatchFilter { predicate: Field(last_value($expr2 order_by(ev.ts ASC)), 1:Int32) }
+      │     └─BatchHashAgg { group_key: [ev.id], aggs: [last_value($expr2 order_by(ev.ts ASC))] }
+      │       └─BatchExchange { order: [], dist: HashShard(ev.id) }
+      │         └─BatchProject { exprs: [ev.id, ev.ts, Row($expr1, IsNotNull($expr1)) as $expr2] }
+      │           └─BatchProject { exprs: [ev.id, ev.ts, ev.fact, JsonbAccessStr(ev.fact, 'ref':Varchar) as $expr1] }
+      │             └─BatchScan { table: ev, columns: [ev.id, ev.ts, ev.fact], distribution: SomeShard }
+      └─BatchExchange { order: [], dist: HashShard($expr4) }
+        └─BatchProject { exprs: [t.x, JsonbAccessStr(t.doc, 'ref':Varchar) as $expr4] }
+          └─BatchFilter { predicate: IsNotNull(JsonbAccessStr(t.doc, 'ref':Varchar)) }
+            └─BatchScan { table: t, columns: [t.x, t.doc], distribution: SomeShard }
 - name: key existence and containment
   before:
   - setup
@@ -329,12 +336,14 @@
                 │     └─BatchHashAgg { group_key: [l.s], aggs: [first_value($expr6 order_by(r.ts DESC)), max(r.ts)] }
                 │       └─BatchHashJoin { type: Inner, predicate: l.s = r.s, output: [l.s, r.ts, $expr6] }
                 │         ├─BatchExchange { order: [], dist: HashShard(l.s) }
-                │         │ └─BatchScan { table: l, columns: [l.s], distribution: SomeShard }
+                │         │ └─BatchFilter { predicate: IsNotNull(l.s) }
+                │         │   └─BatchScan { table: l, columns: [l.s], distribution: SomeShard }
                 │         └─BatchExchange { order: [], dist: HashShard(r.s) }
                 │           └─BatchProject { exprs: [r.s, r.ts, Row(JsonbAccessStr($expr5, 'id':Varchar), IsNull(JsonbAccessStr($expr5, 'f':Varchar)), Field($expr4, 1:Int32)) as $expr6] }
                 │             └─BatchProject { exprs: [r.s, r.j, r.ts, Field($expr4, 0:Int32) as $expr5, $expr4] }
                 │               └─BatchProject { exprs: [r.s, r.j, r.ts, Row(Case((JsonbAccessStr(r.j, 'kind':Varchar) = 'wrapped':Varchar), JsonbAccess(r.j, 'inner':Varchar), r.j), IsDistinctFrom(JsonbAccessStr(r.j, 'kind':Varchar), 'skipped':Varchar)) as $expr4] }
-                │                 └─BatchScan { table: r, columns: [r.s, r.j, r.ts], distribution: SomeShard }
+                │                 └─BatchFilter { predicate: IsNotNull(r.s) }
+                │                   └─BatchScan { table: r, columns: [r.s, r.j, r.ts], distribution: SomeShard }
                 └─BatchExchange { order: [], dist: Single }
                   └─BatchProject { exprs: [e.ts, JsonbAccessStr($expr9, 'id':Varchar) as $expr10, IsNull(JsonbAccessStr($expr9, 'f':Varchar)) as $expr11] }
                     └─BatchProject { exprs: [e.e, e.ts, JsonbAccess(e.e, 'data':Varchar) as $expr9] }
@@ -361,12 +370,14 @@
               │     └─BatchHashAgg { group_key: [l.s], aggs: [first_value($expr4 order_by(r.ts DESC))] }
               │       └─BatchHashJoin { type: Inner, predicate: l.s = r.s, output: [l.s, r.ts, $expr4] }
               │         ├─BatchExchange { order: [], dist: HashShard(l.s) }
-              │         │ └─BatchScan { table: l, columns: [l.s], distribution: SomeShard }
+              │         │ └─BatchFilter { predicate: IsNotNull(l.s) }
+              │         │   └─BatchScan { table: l, columns: [l.s], distribution: SomeShard }
               │         └─BatchExchange { order: [], dist: HashShard(r.s) }
               │           └─BatchProject { exprs: [r.s, r.ts, Row(JsonbAccessStr(Field($expr3, 0:Int32), 'id':Varchar), Field($expr3, 1:Int32), Field($expr3, 2:Int32)) as $expr4] }
               │             └─BatchProject { exprs: [r.s, r.j, r.ts, Row($expr2, IsNull(JsonbAccessStr($expr2, 'id':Varchar)), IsDistinctFrom(JsonbAccessStr(r.j, 'kind':Varchar), 'skipped':Varchar)) as $expr3] }
               │               └─BatchProject { exprs: [r.s, r.j, r.ts, Case((JsonbAccessStr(r.j, 'kind':Varchar) = 'wrapped':Varchar), JsonbAccess(r.j, 'inner':Varchar), r.j) as $expr2] }
-              │                 └─BatchScan { table: r, columns: [r.s, r.j, r.ts], distribution: SomeShard }
+              │                 └─BatchFilter { predicate: IsNotNull(r.s) }
+              │                   └─BatchScan { table: r, columns: [r.s, r.j, r.ts], distribution: SomeShard }
               └─BatchExchange { order: [], dist: Single }
                 └─BatchProject { exprs: [JsonbAccessStr(JsonbAccess(e.e, 'data':Varchar), 'id':Varchar) as $expr6] }
                   └─BatchFilter { predicate: IsNull(JsonbAccessStr(JsonbAccess(e.e, 'data':Varchar), 'id':Varchar)) }
@@ -423,11 +434,13 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: last_value(ev.fact order_by(ev.ts ASC)) = t.doc, output: [ev.id, t.x] }
       ├─BatchExchange { order: [], dist: HashShard(last_value(ev.fact order_by(ev.ts ASC))) }
-      │ └─BatchHashAgg { group_key: [ev.id], aggs: [last_value(ev.fact order_by(ev.ts ASC))] }
-      │   └─BatchExchange { order: [], dist: HashShard(ev.id) }
-      │     └─BatchScan { table: ev, columns: [ev.id, ev.ts, ev.fact], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(last_value(ev.fact order_by(ev.ts ASC))) }
+      │   └─BatchHashAgg { group_key: [ev.id], aggs: [last_value(ev.fact order_by(ev.ts ASC))] }
+      │     └─BatchExchange { order: [], dist: HashShard(ev.id) }
+      │       └─BatchScan { table: ev, columns: [ev.id, ev.ts, ev.fact], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t.doc) }
-        └─BatchScan { table: t, columns: [t.x, t.doc], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t.doc) }
+          └─BatchScan { table: t, columns: [t.x, t.doc], distribution: SomeShard }
 - name: kept - the value is grouped by
   before:
   - setup

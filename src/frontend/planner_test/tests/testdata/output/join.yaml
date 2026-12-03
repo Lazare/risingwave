@@ -102,20 +102,26 @@
       ├─BatchExchange { order: [], dist: HashShard(t2.v2) }
       │ └─BatchHashJoin { type: Inner, predicate: t1.v1 = t2.v1, output: all }
       │   ├─BatchExchange { order: [], dist: HashShard(t1.v1) }
-      │   │ └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
+      │   │ └─BatchFilter { predicate: IsNotNull(t1.v1) }
+      │   │   └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
       │   └─BatchExchange { order: [], dist: HashShard(t2.v1) }
-      │     └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(t2.v2) AND IsNotNull(t2.v1) }
+      │       └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t3.v2) }
-        └─BatchScan { table: t3, columns: [t3.v1, t3.v2], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t3.v2) }
+          └─BatchScan { table: t3, columns: [t3.v1, t3.v2], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: t2.v2 = t3.v2, output: all }
     ├─BatchHashJoin { type: Inner, predicate: t1.v1 = t2.v1, output: all }
     │ ├─BatchExchange { order: [], dist: Single }
-    │ │ └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
+    │ │ └─BatchFilter { predicate: IsNotNull(t1.v1) }
+    │ │   └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
     │ └─BatchExchange { order: [], dist: Single }
-    │   └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
+    │   └─BatchFilter { predicate: IsNotNull(t2.v2) AND IsNotNull(t2.v1) }
+    │     └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
-      └─BatchScan { table: t3, columns: [t3.v1, t3.v2], distribution: SomeShard }
+      └─BatchFilter { predicate: IsNotNull(t3.v2) }
+        └─BatchScan { table: t3, columns: [t3.v1, t3.v2], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [t1_v1, t1_v2, t2_v1, t2_v2, t3_v1, t3_v2, t1._row_id(hidden), t2._row_id(hidden), t3._row_id(hidden)], stream_key: [t1._row_id, t2._row_id, t1_v1, t3._row_id, t2_v2], pk_columns: [t1._row_id, t2._row_id, t1_v1, t3._row_id, t2_v2], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t1.v1, t2.v2, t1._row_id, t2._row_id, t3._row_id) }
@@ -136,15 +142,19 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t1.v1 = t2.v1, output: [t1.v2, t2.v2] }
       ├─BatchExchange { order: [], dist: HashShard(t1.v1) }
-      │ └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t1.v1) }
+      │   └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.v1) }
-        └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t2.v1) }
+          └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
   batch_local_plan: |-
     BatchHashJoin { type: Inner, predicate: t1.v1 = t2.v1, output: [t1.v2, t2.v2] }
     ├─BatchExchange { order: [], dist: Single }
-    │ └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
+    │ └─BatchFilter { predicate: IsNotNull(t1.v1) }
+    │   └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
-      └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
+      └─BatchFilter { predicate: IsNotNull(t2.v1) }
+        └─BatchScan { table: t2, columns: [t2.v1, t2.v2], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [t1_v2, t2_v2, t1._row_id(hidden), t1.v1(hidden), t2._row_id(hidden)], stream_key: [t1._row_id, t2._row_id, t1.v1], pk_columns: [t1._row_id, t2._row_id, t1.v1], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t1._row_id, t1.v1, t2._row_id) }
@@ -179,9 +189,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t1.v1 = t2.v1, output: [t1.v1, t1.v2, t2.v3] }
       ├─BatchExchange { order: [], dist: HashShard(t1.v1) }
-      │ └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t1.v1) }
+      │   └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.v1) }
-        └─BatchScan { table: t2, columns: [t2.v1, t2.v3], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(t2.v1) }
+          └─BatchScan { table: t2, columns: [t2.v1, t2.v3], distribution: SomeShard }
 - sql: |
     create table ab (a int, b int);
     create table bc (b int, c int);
@@ -193,11 +205,14 @@
       ├─BatchExchange { order: [], dist: HashShard(bc.c) }
       │ └─BatchHashJoin { type: Inner, predicate: ab.b = bc.b, output: [ab.a, ab.b, bc.c] }
       │   ├─BatchExchange { order: [], dist: HashShard(ab.b) }
-      │   │ └─BatchScan { table: ab, columns: [ab.a, ab.b], distribution: SomeShard }
+      │   │ └─BatchFilter { predicate: IsNotNull(ab.b) }
+      │   │   └─BatchScan { table: ab, columns: [ab.a, ab.b], distribution: SomeShard }
       │   └─BatchExchange { order: [], dist: HashShard(bc.b) }
-      │     └─BatchScan { table: bc, columns: [bc.b, bc.c], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(bc.c) AND IsNotNull(bc.b) }
+      │       └─BatchScan { table: bc, columns: [bc.b, bc.c], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(ca.c) }
-        └─BatchScan { table: ca, columns: [ca.c, ca.a], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(ca.c) }
+          └─BatchScan { table: ca, columns: [ca.c, ca.a], distribution: SomeShard }
 - name: Left & right has same SomeShard distribution. There should still be exchanges below hash join
   sql: |
     create table t(x int);
@@ -206,7 +221,8 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: i.x = i.x, output: all, lookup table: i }
-      └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
+      └─BatchFilter { predicate: IsNotNull(i.x) }
+        └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
   stream_plan: |-
     StreamMaterialize { columns: [ix, iix, i.t._row_id(hidden), i.t._row_id#1(hidden)], stream_key: [ix, i.t._row_id, i.t._row_id#1], pk_columns: [ix, i.t._row_id, i.t._row_id#1], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(i.x, i.t._row_id, i.t._row_id) }
@@ -223,7 +239,8 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: i.x = i.x, output: all, lookup table: i }
-      └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
+      └─BatchFilter { predicate: IsNotNull(i.x) }
+        └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
   stream_plan: |-
     StreamMaterialize { columns: [ix, tx, i.t._row_id(hidden), i.t._row_id#1(hidden)], stream_key: [ix, i.t._row_id, i.t._row_id#1], pk_columns: [ix, i.t._row_id, i.t._row_id#1], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(i.x, i.t._row_id, i.t._row_id) }
@@ -247,10 +264,12 @@
       └─BatchHashJoin { type: FullOuter, predicate: i.x = i.x, output: all }
         ├─BatchExchange { order: [], dist: HashShard(i.x) }
         │ └─BatchLookupJoin { type: Inner, predicate: i.x = i.x, output: [i.x], lookup table: i }
-        │   └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
+        │   └─BatchFilter { predicate: IsNotNull(i.x) }
+        │     └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
         └─BatchExchange { order: [], dist: HashShard(i.x) }
           └─BatchLookupJoin { type: Inner, predicate: i.x = i.x, output: [i.x], lookup table: i }
-            └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
+            └─BatchFilter { predicate: IsNotNull(i.x) }
+              └─BatchScan { table: i, columns: [i.x], distribution: UpstreamHashShard(i.x) }
   stream_plan: |-
     StreamMaterialize { columns: [x, i.x(hidden), i.t._row_id(hidden), i.t._row_id#1(hidden), i.x#1(hidden), i.t._row_id#2(hidden), i.t._row_id#3(hidden)], stream_key: [i.x, i.t._row_id, i.t._row_id#1, i.x#1, i.t._row_id#2, i.t._row_id#3], pk_columns: [i.x, i.t._row_id, i.t._row_id#1, i.x#1, i.t._row_id#2, i.t._row_id#3], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(i.x, i.t._row_id, i.t._row_id, i.x, i.t._row_id, i.t._row_id) }
@@ -278,7 +297,8 @@
   batch_local_plan: |-
     BatchLookupJoin { type: Inner, predicate: t1.v2 = t3.v1, output: all, lookup table: t3 }
     └─BatchExchange { order: [], dist: Single }
-      └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
+      └─BatchFilter { predicate: IsNotNull(t1.v2) }
+        └─BatchScan { table: t1, columns: [t1.v1, t1.v2], distribution: SomeShard }
   with_config_map:
     QUERY_MODE: local
     RW_BATCH_ENABLE_LOOKUP_JOIN: 'true'
@@ -600,16 +620,18 @@
         └─LogicalScan { table: test2, columns: [test2.a, test2.c, test2._row_id, test2._rw_timestamp] }
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: (test.a = test2.a) AND (test.b <> test2.c), output: [test.a, test.b, test2.c] }
-    ├─LogicalScan { table: test, columns: [test.a, test.b] }
-    └─LogicalScan { table: test2, columns: [test2.a, test2.c] }
+    ├─LogicalScan { table: test, columns: [test.a, test.b], predicate: IsNotNull(test.a) }
+    └─LogicalScan { table: test2, columns: [test2.a, test2.c], predicate: IsNotNull(test2.a) }
   batch_plan: |-
     BatchExchange { order: [test.a ASC], dist: Single }
     └─BatchSort { order: [test.a ASC] }
       └─BatchHashJoin { type: Inner, predicate: test.a = test2.a AND (test.b <> test2.c), output: [test.a, test.b, test2.c] }
         ├─BatchExchange { order: [], dist: HashShard(test.a) }
-        │ └─BatchScan { table: test, columns: [test.a, test.b], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(test.a) }
+        │   └─BatchScan { table: test, columns: [test.a, test.b], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(test2.a) }
-          └─BatchScan { table: test2, columns: [test2.a, test2.c], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(test2.a) }
+            └─BatchScan { table: test2, columns: [test2.a, test2.c], distribution: SomeShard }
 - name: Use lookup join with predicate
   sql: |
     create table t1 (v1 int, v2 int);
@@ -636,9 +658,9 @@
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: ($expr1 = $expr2), output: [t1.x, t1.y, t2.x, t2.y] }
     ├─LogicalProject { exprs: [t1.x, t1.y, (t1.x + t1.y) as $expr1] }
-    │ └─LogicalScan { table: t1, columns: [t1.x, t1.y] }
+    │ └─LogicalScan { table: t1, columns: [t1.x, t1.y], predicate: IsNotNull((t1.x + t1.y)) }
     └─LogicalProject { exprs: [t2.x, t2.y, (t2.x + t2.y) as $expr2] }
-      └─LogicalScan { table: t2, columns: [t2.x, t2.y] }
+      └─LogicalScan { table: t2, columns: [t2.x, t2.y], predicate: IsNotNull((t2.x + t2.y)) }
 - name: Use project to align return types
   sql: |
     create table t1(x int, y int);
@@ -647,8 +669,8 @@
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: ($expr1 = t2.y), output: [t1.x, t1.y, t2.x, t2.y] }
     ├─LogicalProject { exprs: [t1.x, t1.y, t1.x::Decimal as $expr1] }
-    │ └─LogicalScan { table: t1, columns: [t1.x, t1.y] }
-    └─LogicalScan { table: t2, columns: [t2.x, t2.y] }
+    │ └─LogicalScan { table: t1, columns: [t1.x, t1.y], predicate: IsNotNull(t1.x::Decimal) }
+    └─LogicalScan { table: t2, columns: [t2.x, t2.y], predicate: IsNotNull(t2.y) }
 - name: Lookup join with no eq keys after pulling up predicate will revert to hash join
   sql: |
     create table t1 (v1 int, v2 int);
@@ -775,10 +797,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t.v1 = t2.v3 AND (t.v2 > $expr1), output: [t.v1, t.v2, t2.v3, t2.v4] }
       ├─BatchExchange { order: [], dist: HashShard(t.v1) }
-      │ └─BatchScan { table: t, columns: [t.v1, t.v2], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t.v1) }
+      │   └─BatchScan { table: t, columns: [t.v1, t.v2], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.v3) }
         └─BatchProject { exprs: [t2.v3, t2.v4, (t2.v4 + 1000:Int32) as $expr1] }
-          └─BatchScan { table: t2, columns: [t2.v3, t2.v4], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t2.v3) }
+            └─BatchScan { table: t2, columns: [t2.v3, t2.v4], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [v1, v2, v3, v4, t._row_id(hidden), t2._row_id(hidden)], stream_key: [t._row_id, t2._row_id, v1], pk_columns: [t._row_id, t2._row_id, v1], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.v1, t._row_id, t2._row_id) }
@@ -797,10 +821,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: t.v1 = t2.v3 AND (t.v2 > $expr1), output: [t.v1, t.v2, t2.v3, t2.v4] }
       ├─BatchExchange { order: [], dist: HashShard(t.v1) }
-      │ └─BatchScan { table: t, columns: [t.v1, t.v2], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t.v1) }
+      │   └─BatchScan { table: t, columns: [t.v1, t.v2], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.v3) }
         └─BatchProject { exprs: [t2.v3, t2.v4, (t2.v4 + 1000:Int32) as $expr1] }
-          └─BatchScan { table: t2, columns: [t2.v3, t2.v4], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(t2.v3) }
+            └─BatchScan { table: t2, columns: [t2.v3, t2.v4], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [v1, v2, v3, v4, t._row_id(hidden), t2._row_id(hidden)], stream_key: [t._row_id, t2._row_id, v1], pk_columns: [t._row_id, t2._row_id, v1], pk_conflict: NoCheck }
     └─StreamProject { exprs: [t.v1, t.v2, t2.v3, t2.v4, t._row_id, t2._row_id] }
@@ -823,94 +849,90 @@
     select v1, v2, v3, v4, v5, v6 from t1 left join t2 on t1.v1 = t2.v2 left join t3 on t1.v1 = t3.v3 left join t4 on t1.v1 = t4.v4 left join t5 on t1.v1 = t5.v5 left join t6 on t1.v1 = t6.v6;
   stream_plan: |-
     StreamMaterialize { columns: [v1, v2, v3, v4, v5, v6], stream_key: [v1], pk_columns: [v1], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(t1.v1) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t6.v6, output: all }
-        ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
-        │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t5.v5, output: all }
-        │   ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
-        │   │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t4.v4, output: all }
-        │   │   ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
-        │   │   │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t3.v3, output: all }
-        │   │   │   ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
-        │   │   │   │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t2.v2, output: all }
-        │   │   │   │   ├─StreamExchange { dist: HashShard(t1.v1) }
-        │   │   │   │   │ └─StreamTableScan { table: t1, columns: [t1.v1], stream_scan_type: SnapshotBackfill, stream_key: [t1.v1], pk: [v1], dist: UpstreamHashShard(t1.v1) }
-        │   │   │   │   └─StreamExchange { dist: HashShard(t2.v2) }
-        │   │   │   │     └─StreamTableScan { table: t2, columns: [t2.v2], stream_scan_type: SnapshotBackfill, stream_key: [t2.v2], pk: [v2], dist: UpstreamHashShard(t2.v2) }
-        │   │   │   └─StreamExchange { dist: HashShard(t3.v3) }
-        │   │   │     └─StreamTableScan { table: t3, columns: [t3.v3], stream_scan_type: SnapshotBackfill, stream_key: [t3.v3], pk: [v3], dist: UpstreamHashShard(t3.v3) }
-        │   │   └─StreamExchange { dist: HashShard(t4.v4) }
-        │   │     └─StreamTableScan { table: t4, columns: [t4.v4], stream_scan_type: SnapshotBackfill, stream_key: [t4.v4], pk: [v4], dist: UpstreamHashShard(t4.v4) }
-        │   └─StreamExchange { dist: HashShard(t5.v5) }
-        │     └─StreamTableScan { table: t5, columns: [t5.v5], stream_scan_type: SnapshotBackfill, stream_key: [t5.v5], pk: [v5], dist: UpstreamHashShard(t5.v5) }
-        └─StreamExchange { dist: HashShard(t6.v6) }
-          └─StreamTableScan { table: t6, columns: [t6.v6], stream_scan_type: SnapshotBackfill, stream_key: [t6.v6], pk: [v6], dist: UpstreamHashShard(t6.v6) }
+    └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t6.v6, output: all }
+      ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
+      │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t5.v5, output: all }
+      │   ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
+      │   │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t4.v4, output: all }
+      │   │   ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
+      │   │   │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t3.v3, output: all }
+      │   │   │   ├─StreamExchange [no_shuffle] { dist: HashShard(t1.v1) }
+      │   │   │   │ └─StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t2.v2, output: all }
+      │   │   │   │   ├─StreamExchange { dist: HashShard(t1.v1) }
+      │   │   │   │   │ └─StreamTableScan { table: t1, columns: [t1.v1], stream_scan_type: SnapshotBackfill, stream_key: [t1.v1], pk: [v1], dist: UpstreamHashShard(t1.v1) }
+      │   │   │   │   └─StreamExchange { dist: HashShard(t2.v2) }
+      │   │   │   │     └─StreamTableScan { table: t2, columns: [t2.v2], stream_scan_type: SnapshotBackfill, stream_key: [t2.v2], pk: [v2], dist: UpstreamHashShard(t2.v2) }
+      │   │   │   └─StreamExchange { dist: HashShard(t3.v3) }
+      │   │   │     └─StreamTableScan { table: t3, columns: [t3.v3], stream_scan_type: SnapshotBackfill, stream_key: [t3.v3], pk: [v3], dist: UpstreamHashShard(t3.v3) }
+      │   │   └─StreamExchange { dist: HashShard(t4.v4) }
+      │   │     └─StreamTableScan { table: t4, columns: [t4.v4], stream_scan_type: SnapshotBackfill, stream_key: [t4.v4], pk: [v4], dist: UpstreamHashShard(t4.v4) }
+      │   └─StreamExchange { dist: HashShard(t5.v5) }
+      │     └─StreamTableScan { table: t5, columns: [t5.v5], stream_scan_type: SnapshotBackfill, stream_key: [t5.v5], pk: [v5], dist: UpstreamHashShard(t5.v5) }
+      └─StreamExchange { dist: HashShard(t6.v6) }
+        └─StreamTableScan { table: t6, columns: [t6.v6], stream_scan_type: SnapshotBackfill, stream_key: [t6.v6], pk: [v6], dist: UpstreamHashShard(t6.v6) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [v1, v2, v3, v4, v5, v6], stream_key: [v1], pk_columns: [v1], pk_conflict: NoCheck }
-    └── StreamExchange Hash([0]) from 1
+    └── StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t6.v6, output: all }
+        ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
+        ├── StreamExchange NoShuffle from 1
+        └── StreamExchange Hash([0]) from 10
 
     Fragment 1
-    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t6.v6, output: all }
-    ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
-    ├── StreamExchange NoShuffle from 2
-    └── StreamExchange Hash([0]) from 11
-
-    Fragment 2
     StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t5.v5, output: all }
     ├── tables: [ HashJoinLeft: 4, HashJoinDegreeLeft: 5, HashJoinRight: 6, HashJoinDegreeRight: 7 ]
-    ├── StreamExchange NoShuffle from 3
-    └── StreamExchange Hash([0]) from 10
-
-    Fragment 3
-    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t4.v4, output: all }
-    ├── tables: [ HashJoinLeft: 8, HashJoinDegreeLeft: 9, HashJoinRight: 10, HashJoinDegreeRight: 11 ]
-    ├── StreamExchange NoShuffle from 4
+    ├── StreamExchange NoShuffle from 2
     └── StreamExchange Hash([0]) from 9
 
-    Fragment 4
-    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t3.v3, output: all }
-    ├── tables: [ HashJoinLeft: 12, HashJoinDegreeLeft: 13, HashJoinRight: 14, HashJoinDegreeRight: 15 ]
-    ├── StreamExchange NoShuffle from 5
+    Fragment 2
+    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t4.v4, output: all }
+    ├── tables: [ HashJoinLeft: 8, HashJoinDegreeLeft: 9, HashJoinRight: 10, HashJoinDegreeRight: 11 ]
+    ├── StreamExchange NoShuffle from 3
     └── StreamExchange Hash([0]) from 8
 
-    Fragment 5
-    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t2.v2, output: all }
-    ├── tables: [ HashJoinLeft: 16, HashJoinDegreeLeft: 17, HashJoinRight: 18, HashJoinDegreeRight: 19 ]
-    ├── StreamExchange Hash([0]) from 6
+    Fragment 3
+    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t3.v3, output: all }
+    ├── tables: [ HashJoinLeft: 12, HashJoinDegreeLeft: 13, HashJoinRight: 14, HashJoinDegreeRight: 15 ]
+    ├── StreamExchange NoShuffle from 4
     └── StreamExchange Hash([0]) from 7
 
-    Fragment 6
+    Fragment 4
+    StreamHashJoin { type: LeftOuter, predicate: t1.v1 = t2.v2, output: all }
+    ├── tables: [ HashJoinLeft: 16, HashJoinDegreeLeft: 17, HashJoinRight: 18, HashJoinDegreeRight: 19 ]
+    ├── StreamExchange Hash([0]) from 5
+    └── StreamExchange Hash([0]) from 6
+
+    Fragment 5
     StreamTableScan { table: t1, columns: [t1.v1], stream_scan_type: SnapshotBackfill, stream_key: [t1.v1], pk: [v1], dist: UpstreamHashShard(t1.v1) }
     ├── tables: [ StreamScan: 20 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 7
+    Fragment 6
     StreamTableScan { table: t2, columns: [t2.v2], stream_scan_type: SnapshotBackfill, stream_key: [t2.v2], pk: [v2], dist: UpstreamHashShard(t2.v2) }
     ├── tables: [ StreamScan: 21 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 8
+    Fragment 7
     StreamTableScan { table: t3, columns: [t3.v3], stream_scan_type: SnapshotBackfill, stream_key: [t3.v3], pk: [v3], dist: UpstreamHashShard(t3.v3) }
     ├── tables: [ StreamScan: 22 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 9
+    Fragment 8
     StreamTableScan { table: t4, columns: [t4.v4], stream_scan_type: SnapshotBackfill, stream_key: [t4.v4], pk: [v4], dist: UpstreamHashShard(t4.v4) }
     ├── tables: [ StreamScan: 23 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 10
+    Fragment 9
     StreamTableScan { table: t5, columns: [t5.v5], stream_scan_type: SnapshotBackfill, stream_key: [t5.v5], pk: [v5], dist: UpstreamHashShard(t5.v5) }
     ├── tables: [ StreamScan: 24 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 11
+    Fragment 10
     StreamTableScan { table: t6, columns: [t6.v6], stream_scan_type: SnapshotBackfill, stream_key: [t6.v6], pk: [v6], dist: UpstreamHashShard(t6.v6) }
     ├── tables: [ StreamScan: 25 ]
     ├── Upstream
@@ -1122,11 +1144,7 @@
     StreamMaterialize { columns: [v, cnt], stream_key: [v], pk_columns: [v], pk_conflict: NoCheck }
     └─StreamHashAgg { group_key: [t1.v], aggs: [count] }
       └─StreamExchange { dist: HashShard(t1.v) }
-        └─StreamHashJoin { type: LeftOuter, predicate: t1.k = t2.k AND false:Boolean, output: [t1.v, t1._row_id, t1.k, t2._row_id] }
-          ├─StreamExchange { dist: HashShard(t1.k) }
-          │ └─StreamTableScan { table: t1, columns: [t1.k, t1.v, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
-          └─StreamExchange { dist: HashShard(t2.k) }
-            └─StreamTableScan { table: t2, columns: [t2.k, t2._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t2._row_id], pk: [_row_id], dist: UpstreamHashShard(t2._row_id) }
+        └─StreamTableScan { table: t1, columns: [t1.v, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [v, cnt], stream_key: [v], pk_columns: [v], pk_conflict: NoCheck }
@@ -1134,42 +1152,14 @@
         └── StreamExchange Hash([0]) from 1
 
     Fragment 1
-    StreamHashJoin { type: LeftOuter, predicate: t1.k = t2.k AND false:Boolean, output: [t1.v, t1._row_id, t1.k, t2._row_id] }
-    ├── tables: [ HashJoinLeft: 1, HashJoinDegreeLeft: 2, HashJoinRight: 3, HashJoinDegreeRight: 4 ]
-    ├── StreamExchange Hash([0]) from 2
-    └── StreamExchange Hash([0]) from 3
-
-    Fragment 2
-    StreamTableScan { table: t1, columns: [t1.k, t1.v, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
-    ├── tables: [ StreamScan: 5 ]
-    ├── Upstream
-    └── BatchPlanNode
-
-    Fragment 3
-    StreamTableScan { table: t2, columns: [t2.k, t2._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t2._row_id], pk: [_row_id], dist: UpstreamHashShard(t2._row_id) }
-    ├── tables: [ StreamScan: 6 ]
+    StreamTableScan { table: t1, columns: [t1.v, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
+    ├── tables: [ StreamScan: 1 ]
     ├── Upstream
     └── BatchPlanNode
 
     Table 0 { columns: [ t1_v, count, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
 
-    Table 1 { columns: [ t1_k, t1_v, t1__row_id, _rw_timestamp ], primary key: [ $0 ASC, $2 ASC ], value indices: [ 0, 1, 2 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
-
-    Table 2 { columns: [ t1_k, t1__row_id, _degree, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC ], value indices: [ 2 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
-
-    Table 3 { columns: [ t2_k, t2__row_id, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC ], value indices: [ 0, 1 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
-
-    Table 4 { columns: [ t2_k, t2__row_id, _degree, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC ], value indices: [ 2 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
-
-    Table 5
-    ├── columns: [ vnode, epoch, row_count, is_epoch_finished, _row_id, _rw_timestamp ]
-    ├── primary key: [ $0 ASC ]
-    ├── value indices: [ 1, 2, 3, 4 ]
-    ├── distribution key: [ 0 ]
-    ├── read pk prefix len hint: 1
-    └── vnode column idx: 0
-
-    Table 6
+    Table 1
     ├── columns: [ vnode, epoch, row_count, is_epoch_finished, _row_id, _rw_timestamp ]
     ├── primary key: [ $0 ASC ]
     ├── value indices: [ 1, 2, 3, 4 ]

@@ -17,7 +17,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.k1 = bk1.k1, output: [a.v, bk1.v], lookup table: bk1 }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.k1) }
-        └─BatchScan { table: a, columns: [a.k1, a.v], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(a.k1) }
+          └─BatchScan { table: a, columns: [a.k1, a.v], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [v, bv, ak1.k1(hidden), ak1.a._row_id(hidden), bk1.k1(hidden), bk1.b._row_id(hidden)], stream_key: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_columns: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1, ak1.a._row_id, bk1.b._row_id) }
@@ -70,7 +71,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: ak1.k1 = bk1.k1, output: [ak1.v, bk1.v], lookup table: bk1 }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ak1.k1) }
-        └─BatchScan { table: ak1, columns: [ak1.k1, ak1.v], distribution: UpstreamHashShard(ak1.k1) }
+        └─BatchFilter { predicate: IsNotNull(ak1.k1) }
+          └─BatchScan { table: ak1, columns: [ak1.k1, ak1.v], distribution: UpstreamHashShard(ak1.k1) }
   stream_plan: |-
     StreamMaterialize { columns: [v, bv, ak1.k1(hidden), ak1.a._row_id(hidden), bk1.k1(hidden), bk1.b._row_id(hidden)], stream_key: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_columns: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1, ak1.a._row_id, bk1.b._row_id) }
@@ -123,7 +125,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: a.k1 = bk1.k1, output: [a.v, bk1.v], lookup table: bk1 }
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.k1) }
-        └─BatchScan { table: a, columns: [a.k1, a.v], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(a.k1) }
+          └─BatchScan { table: a, columns: [a.k1, a.v], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [v, bv, ak1.k1(hidden), ak1.a._row_id(hidden), bk1.k1(hidden), bk1.b._row_id(hidden)], stream_key: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_columns: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1, ak1.a._row_id, bk1.b._row_id) }
@@ -176,7 +179,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: ak1.k1 = bk1.k1, output: [ak1.v, bk1.v], lookup table: bk1 }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ak1.k1) }
-        └─BatchScan { table: ak1, columns: [ak1.k1, ak1.v], distribution: UpstreamHashShard(ak1.k1) }
+        └─BatchFilter { predicate: IsNotNull(ak1.k1) }
+          └─BatchScan { table: ak1, columns: [ak1.k1, ak1.v], distribution: UpstreamHashShard(ak1.k1) }
   stream_plan: |-
     StreamMaterialize { columns: [v, bv, ak1.k1(hidden), ak1.a._row_id(hidden), bk1.k1(hidden), bk1.b._row_id(hidden)], stream_key: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_columns: [ak1.k1, ak1.a._row_id, bk1.b._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1, ak1.a._row_id, bk1.b._row_id) }
@@ -470,35 +474,28 @@
     group by k1;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [max(count)] }
-      └─BatchHashAgg { group_key: [a.k1], aggs: [max(count)] }
-        └─BatchHashAgg { group_key: [a.k1], aggs: [count] }
-          └─BatchExchange { order: [], dist: HashShard(a.k1) }
-            └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
+    └─BatchProject { exprs: [count] }
+      └─BatchHashAgg { group_key: [a.k1], aggs: [count] }
+        └─BatchExchange { order: [], dist: HashShard(a.k1) }
+          └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [max_num, ak1.k1(hidden)], stream_key: [ak1.k1], pk_columns: [ak1.k1], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [max(count), ak1.k1] }
-      └─StreamHashAgg { group_key: [ak1.k1], aggs: [max(count), count] }
-        └─StreamHashAgg { group_key: [ak1.k1], aggs: [count] }
-          └─StreamTableScan { table: ak1, columns: [ak1.k1, ak1.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1.k1, ak1.a._row_id], pk: [k1, a._row_id], dist: UpstreamHashShard(ak1.k1) }
+    └─StreamProject { exprs: [count, ak1.k1] }
+      └─StreamHashAgg { group_key: [ak1.k1], aggs: [count] }
+        └─StreamTableScan { table: ak1, columns: [ak1.k1, ak1.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1.k1, ak1.a._row_id], pk: [k1, a._row_id], dist: UpstreamHashShard(ak1.k1) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [max_num, ak1.k1(hidden)], stream_key: [ak1.k1], pk_columns: [ak1.k1], pk_conflict: NoCheck }
-    └── StreamProject { exprs: [max(count), ak1.k1] }
-        └── StreamHashAgg { group_key: [ak1.k1], aggs: [max(count), count] } { tables: [ HashAggState: 1, HashAggCall0: 0 ] }
-            └── StreamHashAgg { group_key: [ak1.k1], aggs: [count] } { tables: [ HashAggState: 2 ] }
-                └── StreamTableScan { table: ak1, columns: [ak1.k1, ak1.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1.k1, ak1.a._row_id], pk: [k1, a._row_id], dist: UpstreamHashShard(ak1.k1) }
-                    ├── tables: [ StreamScan: 3 ]
-                    ├── Upstream
-                    └── BatchPlanNode
+    └── StreamProject { exprs: [count, ak1.k1] }
+        └── StreamHashAgg { group_key: [ak1.k1], aggs: [count] } { tables: [ HashAggState: 0 ] }
+            └── StreamTableScan { table: ak1, columns: [ak1.k1, ak1.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1.k1, ak1.a._row_id], pk: [k1, a._row_id], dist: UpstreamHashShard(ak1.k1) }
+                ├── tables: [ StreamScan: 1 ]
+                ├── Upstream
+                └── BatchPlanNode
 
-    Table 0 { columns: [ ak1_k1, count, _rw_timestamp ], primary key: [ $0 ASC, $1 DESC ], value indices: [ 0, 1 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
+    Table 0 { columns: [ ak1_k1, count, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
 
-    Table 1 { columns: [ ak1_k1, max(count), count, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
-
-    Table 2 { columns: [ ak1_k1, count, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
-
-    Table 3
+    Table 1
     ├── columns: [ vnode, epoch, row_count, is_epoch_finished, k1, a__row_id, _rw_timestamp ]
     ├── primary key: [ $0 ASC ]
     ├── value indices: [ 1, 2, 3, 4, 5 ]
@@ -655,35 +652,28 @@
     group by k1, k2;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [max(count)] }
-      └─BatchHashAgg { group_key: [a.k1, a.k2], aggs: [max(count)] }
-        └─BatchHashAgg { group_key: [a.k1, a.k2], aggs: [count] }
-          └─BatchExchange { order: [], dist: HashShard(a.k1, a.k2) }
-            └─BatchScan { table: a, columns: [a.k1, a.k2], distribution: SomeShard }
+    └─BatchProject { exprs: [count] }
+      └─BatchHashAgg { group_key: [a.k1, a.k2], aggs: [count] }
+        └─BatchExchange { order: [], dist: HashShard(a.k1, a.k2) }
+          └─BatchScan { table: a, columns: [a.k1, a.k2], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [max_num, ak1k2.k1(hidden), ak1k2.k2(hidden)], stream_key: [ak1k2.k1, ak1k2.k2], pk_columns: [ak1k2.k1, ak1k2.k2], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [max(count), ak1k2.k1, ak1k2.k2] }
-      └─StreamHashAgg { group_key: [ak1k2.k1, ak1k2.k2], aggs: [max(count), count] }
-        └─StreamHashAgg { group_key: [ak1k2.k1, ak1k2.k2], aggs: [count] }
-          └─StreamTableScan { table: ak1k2, columns: [ak1k2.k1, ak1k2.k2, ak1k2.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1k2.k1, ak1k2.a._row_id, ak1k2.k2], pk: [k1, k2, a._row_id], dist: UpstreamHashShard(ak1k2.k1) }
+    └─StreamProject { exprs: [count, ak1k2.k1, ak1k2.k2] }
+      └─StreamHashAgg { group_key: [ak1k2.k1, ak1k2.k2], aggs: [count] }
+        └─StreamTableScan { table: ak1k2, columns: [ak1k2.k1, ak1k2.k2, ak1k2.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1k2.k1, ak1k2.a._row_id, ak1k2.k2], pk: [k1, k2, a._row_id], dist: UpstreamHashShard(ak1k2.k1) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [max_num, ak1k2.k1(hidden), ak1k2.k2(hidden)], stream_key: [ak1k2.k1, ak1k2.k2], pk_columns: [ak1k2.k1, ak1k2.k2], pk_conflict: NoCheck }
-    └── StreamProject { exprs: [max(count), ak1k2.k1, ak1k2.k2] }
-        └── StreamHashAgg { group_key: [ak1k2.k1, ak1k2.k2], aggs: [max(count), count] } { tables: [ HashAggState: 1, HashAggCall0: 0 ] }
-            └── StreamHashAgg { group_key: [ak1k2.k1, ak1k2.k2], aggs: [count] } { tables: [ HashAggState: 2 ] }
-                └── StreamTableScan { table: ak1k2, columns: [ak1k2.k1, ak1k2.k2, ak1k2.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1k2.k1, ak1k2.a._row_id, ak1k2.k2], pk: [k1, k2, a._row_id], dist: UpstreamHashShard(ak1k2.k1) }
-                    ├── tables: [ StreamScan: 3 ]
-                    ├── Upstream
-                    └── BatchPlanNode
+    └── StreamProject { exprs: [count, ak1k2.k1, ak1k2.k2] }
+        └── StreamHashAgg { group_key: [ak1k2.k1, ak1k2.k2], aggs: [count] } { tables: [ HashAggState: 0 ] }
+            └── StreamTableScan { table: ak1k2, columns: [ak1k2.k1, ak1k2.k2, ak1k2.a._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ak1k2.k1, ak1k2.a._row_id, ak1k2.k2], pk: [k1, k2, a._row_id], dist: UpstreamHashShard(ak1k2.k1) }
+                ├── tables: [ StreamScan: 1 ]
+                ├── Upstream
+                └── BatchPlanNode
 
-    Table 0 { columns: [ ak1k2_k1, ak1k2_k2, count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 DESC ], value indices: [ 0, 1, 2 ], distribution key: [ 0 ], read pk prefix len hint: 2 }
+    Table 0 { columns: [ ak1k2_k1, ak1k2_k2, count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC ], value indices: [ 2 ], distribution key: [ 0 ], read pk prefix len hint: 2 }
 
-    Table 1 { columns: [ ak1k2_k1, ak1k2_k2, max(count), count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC ], value indices: [ 2, 3 ], distribution key: [ 0 ], read pk prefix len hint: 2 }
-
-    Table 2 { columns: [ ak1k2_k1, ak1k2_k2, count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC ], value indices: [ 2 ], distribution key: [ 0 ], read pk prefix len hint: 2 }
-
-    Table 3 { columns: [ vnode, epoch, row_count, is_epoch_finished, k1, k2, a__row_id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+    Table 1 { columns: [ vnode, epoch, row_count, is_epoch_finished, k1, k2, a__row_id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4, 5, 6 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
 
     Table 4294967294 { columns: [ max_num, ak1k2.k1, ak1k2.k2, _rw_timestamp ], primary key: [ $1 ASC, $2 ASC ], value indices: [ 0, 1, 2 ], distribution key: [ 1 ], read pk prefix len hint: 2 }
 
@@ -711,10 +701,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ak1.k1 = a.k1, output: [ak1.v, count] }
       ├─BatchExchange { order: [], dist: HashShard(ak1.k1) }
-      │ └─BatchScan { table: ak1, columns: [ak1.k1, ak1.v], distribution: UpstreamHashShard(ak1.k1) }
+      │ └─BatchFilter { predicate: IsNotNull(ak1.k1) }
+      │   └─BatchScan { table: ak1, columns: [ak1.k1, ak1.v], distribution: UpstreamHashShard(ak1.k1) }
       └─BatchHashAgg { group_key: [a.k1], aggs: [count] }
         └─BatchExchange { order: [], dist: HashShard(a.k1) }
-          └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(a.k1) }
+            └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [v, bv, ak1.k1(hidden), ak1.a._row_id(hidden), ak1.k1#1(hidden)], stream_key: [ak1.k1, ak1.a._row_id], pk_columns: [ak1.k1, ak1.a._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1, ak1.a._row_id) }
@@ -807,7 +799,8 @@
       └─BatchExchange { order: [], dist: UpstreamHashShard(a.k1) }
         └─BatchHashAgg { group_key: [a.k1], aggs: [count] }
           └─BatchExchange { order: [], dist: HashShard(a.k1) }
-            └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(a.k1) }
+              └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [v, bv, ak1.k1(hidden), ak1.k1#1(hidden), ak1.a._row_id(hidden)], stream_key: [ak1.k1, ak1.a._row_id], pk_columns: [ak1.k1, ak1.a._row_id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1, ak1.a._row_id) }
@@ -908,10 +901,12 @@
     └─BatchHashJoin { type: Inner, predicate: a.k1 = b.k1, output: [count, count] }
       ├─BatchHashAgg { group_key: [a.k1], aggs: [count] }
       │ └─BatchExchange { order: [], dist: HashShard(a.k1) }
-      │   └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(a.k1) }
+      │     └─BatchScan { table: a, columns: [a.k1], distribution: SomeShard }
       └─BatchHashAgg { group_key: [b.k1], aggs: [count] }
         └─BatchExchange { order: [], dist: HashShard(b.k1) }
-          └─BatchScan { table: b, columns: [b.k1], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(b.k1) }
+            └─BatchScan { table: b, columns: [b.k1], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [num, bv, ak1.k1(hidden), bk1.k1(hidden)], stream_key: [ak1.k1], pk_columns: [ak1.k1], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ak1.k1) }

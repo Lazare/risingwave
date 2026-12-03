@@ -36,9 +36,8 @@
   sql: |
     select * from t where v3 is null and v3 in ('a', 'b');
   stream_plan: |-
-    StreamMaterialize { columns: [v1, v2, v3, t._row_id(hidden)], stream_key: [t._row_id], pk_columns: [t._row_id], pk_conflict: NoCheck }
-    └─StreamFilter { predicate: IsNull(t.v3) AND In(t.v3, 'a':Varchar, 'b':Varchar) }
-      └─StreamTableScan { table: t, columns: [t.v1, t.v2, t.v3, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
+    StreamMaterialize { columns: [v1, v2, v3, _row_id(hidden)], stream_key: [_row_id], pk_columns: [_row_id], pk_conflict: NoCheck }
+    └─StreamValues { rows: [] }
 - name: conjuncts merged by predicate pushdown through a subquery
   before:
   - create_tables
@@ -204,12 +203,8 @@
   - create_tables
   sql: |
     select count(*), sum(v2) from t where v1 is null and v1 = 1;
-  optimized_logical_plan_for_batch: |-
-    LogicalAgg { aggs: [count, sum(t.v2)] }
-    └─LogicalValues { rows: [], schema: Schema { fields: [t.v2:Int32] } }
-  batch_plan: |-
-    BatchSimpleAgg { aggs: [count, sum(t.v2)] }
-    └─BatchValues { rows: [] }
+  optimized_logical_plan_for_batch: 'LogicalValues { rows: [[0:Int64, null:Int64]], schema: Schema { fields: [count:Int64, sum(t.v2):Int64] } }'
+  batch_plan: 'BatchValues { rows: [[0:Int64, null:Int64]] }'
 - name: contradiction under NOT must not be folded
   before:
   - create_tables
@@ -287,10 +282,7 @@
   - create_tables
   sql: |
     select * from t where v1 = 1 and v1 is not distinct from null::int;
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchFilter { predicate: (t.v1 = 1:Int32) AND IsNotDistinctFrom(t.v1, null:Int32) }
-      └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: nullable column compared through a non-strict function must not be folded
   before:
   - create_tables
@@ -305,10 +297,7 @@
   - create_tables
   sql: |
     select * from t where v1 is null and v1 + 1 = 2 and v1::varchar in ('1', '2');
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchFilter { predicate: IsNull(t.v1) AND ((t.v1 + 1:Int32) = 2:Int32) AND In(t.v1::Varchar, '1':Varchar, '2':Varchar) }
-      └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: equals any(array) is not recognized
   before:
   - create_tables
@@ -323,10 +312,7 @@
   - create_tables
   sql: |
     select * from t where v1 is null and v1 not in (1, 2);
-  batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchFilter { predicate: IsNull(t.v1) AND Not(In(t.v1, 1:Int32, 2:Int32)) }
-      └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
+  batch_plan: 'BatchValues { rows: [] }'
 - name: is null of an expression is not recognized
   before:
   - create_tables
@@ -334,7 +320,7 @@
     select * from t where (v1 + v2) is null and v1 = 1;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchFilter { predicate: IsNull((t.v1 + t.v2)) AND (t.v1 = 1:Int32) }
+    └─BatchFilter { predicate: IsNull((1:Int32 + t.v2)) AND (t.v1 = 1:Int32) }
       └─BatchScan { table: t, columns: [t.v1, t.v2, t.v3], distribution: SomeShard }
 - name: left outer join with an empty right input keeps the left rows
   before:
@@ -343,11 +329,8 @@
     select * from s left join (select * from t where v1 is null and v1 = 1) e on e.v1 = s.k;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: s.k = t.v1, output: all }
-      ├─BatchExchange { order: [], dist: HashShard(s.k) }
-      │ └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: HashShard(t.v1) }
-        └─BatchValues { rows: [] }
+    └─BatchProject { exprs: [s.k, s.w, null:Int32, null:Int32, null:Varchar] }
+      └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
 - name: right outer join with an empty left input keeps the right rows
   before:
   - create_tables
@@ -355,11 +338,8 @@
     select * from (select * from t where v1 is null and v1 = 1) e right join s on e.v1 = s.k;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: s.k = t.v1, output: [t.v1, t.v2, t.v3, s.k, s.w] }
-      ├─BatchExchange { order: [], dist: HashShard(s.k) }
-      │ └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: HashShard(t.v1) }
-        └─BatchValues { rows: [] }
+    └─BatchProject { exprs: [null:Int32, null:Int32, null:Varchar, s.k, s.w] }
+      └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
 - name: full outer join with an empty input keeps the other side
   before:
   - create_tables
@@ -367,11 +347,8 @@
     select * from s full join (select * from t where v1 is null and v1 = 1) e on e.v1 = s.k;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: FullOuter, predicate: s.k = t.v1, output: all }
-      ├─BatchExchange { order: [], dist: HashShard(s.k) }
-      │ └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: HashShard(t.v1) }
-        └─BatchValues { rows: [] }
+    └─BatchProject { exprs: [s.k, s.w, null:Int32, null:Int32, null:Varchar] }
+      └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
 - name: anti join with an empty right input keeps the left rows
   before:
   - create_tables
@@ -379,11 +356,7 @@
     select * from s where not exists (select 1 from t where t.v2 = s.k and t.v1 is null and t.v1 = 1);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftAnti, predicate: s.k = t.v2, output: all }
-      ├─BatchExchange { order: [], dist: HashShard(s.k) }
-      │ └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: HashShard(t.v2) }
-        └─BatchValues { rows: [] }
+    └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
 - name: contradiction in a left join ON condition only empties the right side
   before:
   - create_tables
@@ -391,11 +364,8 @@
     select * from s left join t on s.k = t.v2 and t.v1 is null and t.v1 = 1;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: s.k = t.v2, output: all }
-      ├─BatchExchange { order: [], dist: HashShard(s.k) }
-      │ └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: HashShard(t.v2) }
-        └─BatchValues { rows: [] }
+    └─BatchProject { exprs: [s.k, s.w, null:Int32, null:Int32, null:Varchar] }
+      └─BatchScan { table: s, columns: [s.k, s.w], distribution: SomeShard }
 - name: scalar subquery over an empty input still yields a NULL row
   before:
   - create_tables
@@ -405,8 +375,7 @@
     BatchNestedLoopJoin { type: LeftOuter, predicate: true, output: all }
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchScan { table: s, columns: [s.k], distribution: SomeShard }
-    └─BatchSimpleAgg { aggs: [max(t.v2)] }
-      └─BatchValues { rows: [] }
+    └─BatchValues { rows: [[null:Int32]] }
 - name: dml over a contradictory filter keeps the dml node
   before:
   - create_tables

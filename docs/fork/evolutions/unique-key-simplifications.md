@@ -5,7 +5,7 @@
 | Kind | optimizer rule (streaming and batch) |
 | Branch | `proto/streaming-prune-empty-relation` (streaming), `proto/plan-reduction-batch-keys` (batch) |
 | Status | prototype; streaming in rc4, batch in rc5; present in rc8 |
-| Variables | `streaming_simplify_on_unique_key` (false), `batch_simplify_on_unique_key` (false) |
+| Variables | `streaming_simplify_on_unique_key` (true since rc16), `batch_simplify_on_unique_key` (true since rc16) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), ideas 4, 1 and 2 |
 
 ## Summary
@@ -48,7 +48,8 @@ SELECT id, sum(amt), count(*) FROM f GROUP BY id;
 ## Configuration
 
 `streaming_simplify_on_unique_key` (new streaming jobs), `batch_simplify_on_unique_key` (batch
-queries). Default false. A separate variable from the column facts because the result then relies
+queries). Default true since rc16 (false before), together with `streaming_preserve_mv_key`, which
+keeps the operator that gives a new materialized view its key. A separate variable from the column facts because the result then relies
 on the keys being exact.
 
 ## Correctness / safety argument

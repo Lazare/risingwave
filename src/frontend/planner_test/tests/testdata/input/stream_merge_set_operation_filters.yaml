@@ -17,9 +17,11 @@
   expected_outputs: []
 
 # The variables are off by default.
-- name: off by default - intersect of two filters
+- name: off - intersect of two filters
   before: [setup_off]
   sql: |
+    set streaming_merge_set_operation_filters = false;
+    set batch_merge_set_operation_filters = false;
     select k, a from t where a > 1 intersect select k, a from t where b < 5;
   expected_outputs:
   - batch_plan
