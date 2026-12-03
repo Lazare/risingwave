@@ -137,6 +137,10 @@ out.append(f"""# Differential test of `{VAR}`: every query is materialized twice
 stmt("SET RW_IMPLICIT_FLUSH TO true")
 stmt("set streaming_simplify_on_unique_key = true")
 stmt("set streaming_reduce_group_keys = true")
+# On by default since rc16, these would keep the aggregation that gives a view its key, and merge
+# the branches of a union over one input into an expand, before the extended keys are used.
+stmt("set streaming_preserve_mv_key = false")
+stmt("set streaming_merge_union_scans = false")
 for sql in FUNCTIONS:
     stmt(sql)
 for name, columns in TABLES:
@@ -178,7 +182,8 @@ for name, _ in reversed(TABLES):
 stmt(f"drop function {P}hid")
 stmt(f"drop function {P}hid_inner")
 for v in (VAR, 'batch_extended_unique_keys', 'batch_simplify_on_unique_key', 'batch_reduce_group_keys',
-          'streaming_simplify_on_unique_key', 'streaming_reduce_group_keys'):
+          'streaming_simplify_on_unique_key', 'streaming_reduce_group_keys',
+          'streaming_preserve_mv_key', 'streaming_merge_union_scans'):
     stmt(f"set {v} = default")
 
 open(sys.argv[1], 'w').write("\n".join(out))
