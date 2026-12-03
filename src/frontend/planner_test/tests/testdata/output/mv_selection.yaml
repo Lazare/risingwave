@@ -140,14 +140,16 @@
     └─BatchSort { order: [supplier.s_suppkey ASC] }
       └─BatchHashJoin { type: Inner, predicate: sub.sum = max(max(sub.sum)), output: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, sub.sum] }
         ├─BatchExchange { order: [], dist: HashShard(sub.sum) }
-        │ └─BatchLookupJoin { type: Inner, predicate: supplier.s_suppkey = sub.l_suppkey, output: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, sub.sum], lookup table: sub }
+        │ └─BatchLookupJoin { type: Inner, predicate: supplier.s_suppkey = sub.l_suppkey AND IsNotNull(sub.sum), output: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone, sub.sum], lookup table: sub }
         │   └─BatchExchange { order: [], dist: UpstreamHashShard(supplier.s_suppkey) }
-        │     └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone], distribution: UpstreamHashShard(supplier.s_suppkey) }
+        │     └─BatchFilter { predicate: IsNotNull(supplier.s_suppkey) }
+        │       └─BatchScan { table: supplier, columns: [supplier.s_suppkey, supplier.s_name, supplier.s_address, supplier.s_phone], distribution: UpstreamHashShard(supplier.s_suppkey) }
         └─BatchExchange { order: [], dist: HashShard(max(max(sub.sum))) }
-          └─BatchSimpleAgg { aggs: [max(max(sub.sum))] }
-            └─BatchExchange { order: [], dist: Single }
-              └─BatchSimpleAgg { aggs: [max(sub.sum)] }
-                └─BatchScan { table: sub, columns: [sub.sum], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(max(max(sub.sum))) }
+            └─BatchSimpleAgg { aggs: [max(max(sub.sum))] }
+              └─BatchExchange { order: [], dist: Single }
+                └─BatchSimpleAgg { aggs: [max(sub.sum)] }
+                  └─BatchScan { table: sub, columns: [sub.sum], distribution: SomeShard }
 - id: tpch_q1
   before:
   - create_tables

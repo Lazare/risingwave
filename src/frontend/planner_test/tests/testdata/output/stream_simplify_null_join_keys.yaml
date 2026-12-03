@@ -12,10 +12,11 @@
     create table e (p int primary key, u int, w int);
     create table t (k int, ts timestamp, watermark for ts as ts - interval '5 minutes') append only;
     create view v as select a.id, a.x, b.k as b_k, b.label from a join b on a.bk = b.k;
-- name: off by default - inner join on a key known to be null is kept
+- name: off - inner join on a key known to be null is kept
   before:
   - setup_off
   sql: |
+    set streaming_simplify_null_join_keys = false;
     select a.id, b.label from a join b on a.bk = b.k where b.k is null;
   stream_plan: |-
     StreamMaterialize { columns: [id, label, a.bk(hidden), b.id(hidden)], stream_key: [id, b.id, a.bk], pk_columns: [id, b.id, a.bk], pk_conflict: NoCheck }
@@ -195,14 +196,13 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, v], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [a.id, null:Int32] }
-      └─StreamGroupTopN { order: [b.id ASC], limit: 1, offset: 0, group_key: [a.id] }
-        └─StreamHashJoin { type: Inner, predicate: a.id = b.id, output: all }
-          ├─StreamExchange { dist: HashShard(a.id) }
-          │ └─StreamProject { exprs: [a.id] }
-          │   └─StreamFilter { predicate: IsNull(a.bk) }
-          │     └─StreamTableScan { table: a, columns: [a.id, a.bk], stream_scan_type: SnapshotBackfill, stream_key: [a.id], pk: [id], dist: UpstreamHashShard(a.id) }
-          └─StreamExchange { dist: HashShard(b.id) }
-            └─StreamTableScan { table: b, columns: [b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+      └─StreamHashJoin { type: Inner, predicate: a.id = b.id, output: all }
+        ├─StreamExchange { dist: HashShard(a.id) }
+        │ └─StreamProject { exprs: [a.id] }
+        │   └─StreamFilter { predicate: IsNull(a.bk) }
+        │     └─StreamTableScan { table: a, columns: [a.id, a.bk], stream_scan_type: SnapshotBackfill, stream_key: [a.id], pk: [id], dist: UpstreamHashShard(a.id) }
+        └─StreamExchange { dist: HashShard(b.id) }
+          └─StreamTableScan { table: b, columns: [b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
 - name: right join - the key of the right (preserved) side is null
   before:
   - setup
@@ -333,14 +333,13 @@
   sql: |
     select a.id from a left join b on a.bk = b.k where b.k is null;
   stream_plan: |-
-    StreamMaterialize { columns: [id, b.id(hidden), a.bk(hidden)], stream_key: [id, b.id, a.bk], pk_columns: [id, b.id, a.bk], pk_conflict: NoCheck }
-    └─StreamProject { exprs: [a.id, b.id, a.bk] }
-      └─StreamFilter { predicate: IsNull(b.k) }
-        └─StreamHashJoin { type: LeftOuter, predicate: a.bk = b.k, output: [a.id, b.k, a.bk, b.id] }
-          ├─StreamExchange { dist: HashShard(a.bk) }
-          │ └─StreamTableScan { table: a, columns: [a.id, a.bk], stream_scan_type: SnapshotBackfill, stream_key: [a.id], pk: [id], dist: UpstreamHashShard(a.id) }
-          └─StreamExchange { dist: HashShard(b.k) }
-            └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
+    StreamMaterialize { columns: [id, a.bk(hidden)], stream_key: [id, a.bk], pk_columns: [id, a.bk], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(a.id, a.bk) }
+      └─StreamHashJoin { type: LeftAnti, predicate: a.bk = b.k, output: all }
+        ├─StreamExchange { dist: HashShard(a.bk) }
+        │ └─StreamTableScan { table: a, columns: [a.id, a.bk], stream_scan_type: SnapshotBackfill, stream_key: [a.id], pk: [id], dist: UpstreamHashShard(a.id) }
+        └─StreamExchange { dist: HashShard(b.k) }
+          └─StreamTableScan { table: b, columns: [b.k, b.id], stream_scan_type: SnapshotBackfill, stream_key: [b.id], pk: [id], dist: UpstreamHashShard(b.id) }
 - name: kept - a removed side may carry a watermark (table with a watermark)
   before:
   - setup
@@ -421,10 +420,11 @@
     create view ej as select p, u, w, jsonb_build_object('w', w) as doc from e;
     create view chain as select a.id, a.bk, b.label from a
       left join ej on a.bk = ej.p left join b on (ej.doc->>'w')::int = b.k;
-- name: off by default - left join on an expression of a padded column
+- name: off - left join on an expression of a padded column
   before:
   - setup_expr_off
   sql: |
+    set streaming_simplify_null_join_keys = false;
     select * from chain where bk is null;
   stream_plan: |-
     StreamMaterialize { columns: [id, bk, label, $expr2(hidden), b.id(hidden)], stream_key: [id, bk, b.id, $expr2], pk_columns: [id, bk, b.id, $expr2], pk_conflict: NoCheck }

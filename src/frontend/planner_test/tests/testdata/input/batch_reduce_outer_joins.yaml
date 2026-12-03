@@ -17,9 +17,10 @@
   expected_outputs: []
 
 # The variable is off by default: nothing changes.
-- name: off by default - left join filtered with like
+- name: off - left join filtered with like
   before: [setup_off]
   sql: |
+    set batch_reduce_outer_joins = false;
     select t.id, r.name from t left join r on t.k = r.id where r.name like 'a%';
   expected_outputs:
   - batch_plan

@@ -14,6 +14,11 @@
 statement ok
 SET RW_IMPLICIT_FLUSH TO true;
 
+# The counts and plans below are those of the written queries: no `IS NOT NULL` filter on the join
+# keys (`batch_join_keys_not_null`, on by default).
+statement ok
+set batch_join_keys_not_null = false;
+
 statement ok
 create table cfl_big (id int primary key, k int, v int);
 

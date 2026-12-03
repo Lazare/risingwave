@@ -8,10 +8,11 @@
     create table t (k int primary key, code varchar, x int);
     create table w (ts timestamp, code varchar, watermark for ts as ts - interval '1 minute') append only;
     create table td (k int primary key, d decimal);
-- name: off by default - semi join with constant rows is kept
+- name: off - semi join with constant rows is kept
   before:
   - setup_off
   sql: |
+    set streaming_inline_values_join = false;
     select * from t where t.code in (select c from (values ('a'), ('b')) v(c));
   stream_plan: |-
     StreamMaterialize { columns: [k, code, x], stream_key: [k, code], pk_columns: [k, code], pk_conflict: NoCheck }

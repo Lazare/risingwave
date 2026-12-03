@@ -10,10 +10,11 @@
     create table t (id int primary key, k int, x int not null, y int);
     create table r (id int primary key, k int not null, c int, name varchar);
     create table s (id int primary key, k int, v int);
-- name: off by default - left join filtered with like
+- name: off - left join filtered with like
   before:
   - setup_off
   sql: |
+    set streaming_reduce_outer_joins = false;
     select t.id, r.name from t left join r on t.k = r.id where r.name like 'a%';
   stream_plan: |-
     StreamMaterialize { columns: [id, name, t.k(hidden), r.id(hidden)], stream_key: [id, t.k], pk_columns: [id, t.k], pk_conflict: NoCheck }
@@ -294,12 +295,11 @@
     select r.id, r.name from t right join r on t.k = r.id where t.k is null;
   stream_plan: |-
     StreamMaterialize { columns: [id, name], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(r.id) }
-      └─StreamHashJoin { type: LeftAnti, predicate: r.id = t.k, output: all }
-        ├─StreamExchange { dist: HashShard(r.id) }
-        │ └─StreamTableScan { table: r, columns: [r.id, r.name], stream_scan_type: SnapshotBackfill, stream_key: [r.id], pk: [id], dist: UpstreamHashShard(r.id) }
-        └─StreamExchange { dist: HashShard(t.k) }
-          └─StreamTableScan { table: t, columns: [t.k, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+    └─StreamHashJoin { type: LeftAnti, predicate: r.id = t.k, output: all }
+      ├─StreamExchange { dist: HashShard(r.id) }
+      │ └─StreamTableScan { table: r, columns: [r.id, r.name], stream_scan_type: SnapshotBackfill, stream_key: [r.id], pk: [id], dist: UpstreamHashShard(r.id) }
+      └─StreamExchange { dist: HashShard(t.k) }
+        └─StreamTableScan { table: t, columns: [t.k, t.id], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: full join filtered on a not null column
   before:
   - setup
@@ -562,17 +562,17 @@
             └─StreamHashJoin { type: FullOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, $expr1, $expr2, t1.a, t1.b] }
               ├─StreamProject { exprs: [t1.a, t1.b, Case((count(t2.d) = 0:Int64), null:Int64, sum(t2.d)) as $expr1] }
               │ └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [sum(t2.d), count(t2.d), count] }
-              │   └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+              │   └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
               │     ├─StreamExchange { dist: HashShard(t1.b) }
               │     │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }
               │     │   └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [count] }
               │     │     └─StreamExchange { dist: HashShard(t1.a, t1.b) }
               │     │       └─StreamTableScan { table: t1, columns: [t1.a, t1.b, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
-              │     └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+              │     └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a = t1.a AND t1.b = t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
               │       ├─StreamExchange { dist: HashShard(t1.b) }
-              │       │ └─StreamHashJoin { type: Inner, predicate: t2.c = t5.j AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
-              │       │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
-              │       │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
+              │       │ └─StreamHashJoin { type: Inner, predicate: t2.c = t5.j AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
+              │       │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
+              │       │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
               │       │   │ │ ├─StreamHashJoin { type: Inner, predicate: t1.a = t2.c, output: all }
               │       │   │ │ │ ├─StreamExchange { dist: HashShard(t1.a) }
               │       │   │ │ │ │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }
@@ -615,17 +615,17 @@
               │           └─StreamTableScan { table: t6, columns: [t6.k, t6.l, t6._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t6._row_id], pk: [_row_id], dist: UpstreamHashShard(t6._row_id) }
               └─StreamProject { exprs: [t1.a, t1.b, Case((count(t2.d) = 0:Int64), null:Int64, sum(t2.d)) as $expr2] }
                 └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [sum(t2.d), count(t2.d), count] }
-                  └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+                  └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t1.a, t1.b, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
                     ├─StreamExchange { dist: HashShard(t1.b) }
                     │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }
                     │   └─StreamHashAgg { group_key: [t1.a, t1.b], aggs: [count] }
                     │     └─StreamExchange { dist: HashShard(t1.a, t1.b) }
                     │       └─StreamTableScan { table: t1, columns: [t1.a, t1.b, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
-                    └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
+                    └─StreamHashJoin { type: LeftSemi, predicate: t5.j = t6.k AND t1.a = t1.a AND t1.b = t1.b, output: [t1.a, t1.b, t2.d, t3._row_id, t2.c, t4._row_id, t5._row_id, t5.j] }
                       ├─StreamExchange { dist: HashShard(t1.b) }
-                      │ └─StreamHashJoin { type: Inner, predicate: t2.c = t5.j AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
-                      │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
-                      │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
+                      │ └─StreamHashJoin { type: Inner, predicate: t2.c = t5.j AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.d, t5.j, t3._row_id, t2.c, t4._row_id, t1.a, t1.b, t5._row_id] }
+                      │   ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t4.h AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t3._row_id, t1.a, t1.b, t4._row_id] }
+                      │   │ ├─StreamHashJoin { type: LeftOuter, predicate: t2.c = t3.f AND t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b, output: [t1.a, t1.b, t2.c, t2.d, t1.a, t1.b, t3._row_id] }
                       │   │ │ ├─StreamHashJoin { type: Inner, predicate: t1.a = t2.c, output: all }
                       │   │ │ │ ├─StreamExchange { dist: HashShard(t1.a) }
                       │   │ │ │ │ └─StreamProject { exprs: [t1.a, t1.b], noop_update_hint: true }

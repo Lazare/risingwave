@@ -23,15 +23,17 @@
   expected_outputs: []
 
 # Variable off: the default plan.
-- name: off by default - hash aggregation over a union on its key
+- name: off - hash aggregation over a union on its key
   before: [setup_off]
   sql: |
+    set streaming_distributed_union = false;
     select id, count(*) as cnt, sum(v) as s from (select id, v from a union all select id, v from b) u group by id;
   expected_outputs:
   - stream_plan
-- name: off by default - hash join over a union on its key
+- name: off - hash join over a union on its key
   before: [setup_off]
   sql: |
+    set streaming_distributed_union = false;
     select u.id, u.v, d.w from (select id, v from a union all select id, v from b) u join d on u.id = d.id;
   expected_outputs:
   - stream_plan

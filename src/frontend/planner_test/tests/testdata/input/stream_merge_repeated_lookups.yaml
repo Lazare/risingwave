@@ -3,6 +3,7 @@
 - id: setup
   sql: |
     set streaming_merge_repeated_lookups = true;
+    set streaming_preserve_mv_key = false;
     create table f (id int primary key, dim_id int, other_id int, amt int, label varchar);
     create table d (id int primary key, name varchar, grp int, active boolean);
     create table e (id int primary key, code varchar);
@@ -356,6 +357,7 @@
 - id: setup_flat
   sql: |
     set streaming_merge_repeated_lookups = true;
+    set streaming_preserve_mv_key = false;
     create table f (id int primary key, dim_id int, other_id int, amt int, label varchar);
     create table d (id int primary key, name varchar, grp int, active boolean);
     create table e (id int primary key, code varchar);

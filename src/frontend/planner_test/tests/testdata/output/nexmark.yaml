@@ -151,7 +151,7 @@
     └─BatchLookupJoin { type: Inner, predicate: auction.seller = person.id AND (((person.state = 'or':Varchar) OR (person.state = 'id':Varchar)) OR (person.state = 'ca':Varchar)), output: [person.name, person.city, person.state, auction.id], lookup table: person }
       └─BatchExchange { order: [], dist: UpstreamHashShard(auction.seller) }
         └─BatchProject { exprs: [auction.id, auction.seller] }
-          └─BatchFilter { predicate: (auction.category = 10:Int32) }
+          └─BatchFilter { predicate: IsNotNull(auction.seller) AND (auction.category = 10:Int32) }
             └─BatchScan { table: auction, columns: [auction.id, auction.seller, auction.category], distribution: UpstreamHashShard(auction.id) }
   stream_plan: |-
     StreamMaterialize { columns: [name, city, state, id, auction.seller(hidden), person.id(hidden)], stream_key: [id, auction.seller], pk_columns: [id, auction.seller], pk_conflict: NoCheck }
@@ -243,9 +243,11 @@
           └─BatchHashAgg { group_key: [auction.id, auction.category], aggs: [max(bid.price)] }
             └─BatchHashJoin { type: Inner, predicate: auction.id = bid.auction AND (bid.date_time >= auction.date_time) AND (bid.date_time <= auction.expires), output: [auction.id, auction.category, bid.price] }
               ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-              │ └─BatchScan { table: auction, columns: [auction.id, auction.date_time, auction.expires, auction.category], distribution: UpstreamHashShard(auction.id) }
+              │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+              │   └─BatchScan { table: auction, columns: [auction.id, auction.date_time, auction.expires, auction.category], distribution: UpstreamHashShard(auction.id) }
               └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-                └─BatchScan { table: bid, columns: [bid.auction, bid.price, bid.date_time], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(bid.auction) }
+                  └─BatchScan { table: bid, columns: [bid.auction, bid.price, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [category, avg], stream_key: [category], pk_columns: [category], pk_conflict: NoCheck }
     └─StreamProject { exprs: [auction.category, Case((count(max(bid.price)) = 0:Int32), null:Decimal, (Case((count(max(bid.price)) = 0:Int64), null:Decimal, sum(max(bid.price))) / count(max(bid.price))::Decimal)) as $expr1] }
@@ -363,17 +365,19 @@
     └─BatchHashJoin { type: Inner, predicate: window_start = window_start AND (count >= max(count)), output: [bid.auction, count] }
       ├─BatchExchange { order: [], dist: HashShard(window_start) }
       │ └─BatchHashAgg { group_key: [bid.auction, window_start], aggs: [count] }
-      │   └─BatchHopWindow { time_col: bid.date_time, slide: 00:00:02, size: 00:00:10, output: [bid.auction, window_start] }
-      │     └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-      │       └─BatchFilter { predicate: IsNotNull(bid.date_time) }
-      │         └─BatchScan { table: bid, columns: [bid.auction, bid.date_time], distribution: SomeShard }
+      │   └─BatchExchange { order: [], dist: HashShard(bid.auction, window_start) }
+      │     └─BatchFilter { predicate: IsNotNull(window_start) }
+      │       └─BatchHopWindow { time_col: bid.date_time, slide: 00:00:02, size: 00:00:10, output: [bid.auction, window_start] }
+      │         └─BatchFilter { predicate: IsNotNull(bid.date_time) }
+      │           └─BatchScan { table: bid, columns: [bid.auction, bid.date_time], distribution: SomeShard }
       └─BatchHashAgg { group_key: [window_start], aggs: [max(count)] }
         └─BatchExchange { order: [], dist: HashShard(window_start) }
           └─BatchHashAgg { group_key: [bid.auction, window_start], aggs: [count] }
-            └─BatchHopWindow { time_col: bid.date_time, slide: 00:00:02, size: 00:00:10, output: [bid.auction, window_start] }
-              └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-                └─BatchFilter { predicate: IsNotNull(bid.date_time) }
-                  └─BatchScan { table: bid, columns: [bid.auction, bid.date_time], distribution: SomeShard }
+            └─BatchExchange { order: [], dist: HashShard(bid.auction, window_start) }
+              └─BatchFilter { predicate: IsNotNull(window_start) }
+                └─BatchHopWindow { time_col: bid.date_time, slide: 00:00:02, size: 00:00:10, output: [bid.auction, window_start] }
+                  └─BatchFilter { predicate: IsNotNull(bid.date_time) }
+                    └─BatchScan { table: bid, columns: [bid.auction, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [auction, num, window_start(hidden), window_start#1(hidden)], stream_key: [auction, window_start], pk_columns: [auction, window_start], pk_conflict: NoCheck }
     └─StreamProject { exprs: [bid.auction, count, window_start, window_start] }
@@ -557,9 +561,11 @@
                   └─BatchSort { order: [auction.id ASC, auction.seller ASC, bid.price ASC] }
                     └─BatchHashJoin { type: Inner, predicate: auction.id = bid.auction AND (bid.date_time >= auction.date_time) AND (bid.date_time <= auction.expires), output: [auction.id, auction.seller, bid.price, bid.date_time] }
                       ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-                      │ └─BatchScan { table: auction, columns: [auction.id, auction.date_time, auction.expires, auction.seller], distribution: UpstreamHashShard(auction.id) }
+                      │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+                      │   └─BatchScan { table: auction, columns: [auction.id, auction.date_time, auction.expires, auction.seller], distribution: UpstreamHashShard(auction.id) }
                       └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-                        └─BatchScan { table: bid, columns: [bid.auction, bid.price, bid.date_time], distribution: SomeShard }
+                        └─BatchFilter { predicate: IsNotNull(bid.auction) }
+                          └─BatchScan { table: bid, columns: [bid.auction, bid.price, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [seller, avg, auction.id(hidden)], stream_key: [auction.id, seller], pk_columns: [auction.id, seller], pk_conflict: NoCheck }
     └─StreamProject { exprs: [auction.seller, Case((count = 0:Int32), null:Decimal, (sum / count::Decimal)) as $expr1, auction.id] }
@@ -646,13 +652,15 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: bid.price = max(bid.price) AND (bid.date_time >= $expr2) AND (bid.date_time <= $expr1), output: [bid.auction, bid.price, bid.bidder, bid.date_time] }
       ├─BatchExchange { order: [], dist: HashShard(bid.price) }
-      │ └─BatchScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.date_time], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(bid.price) }
+      │   └─BatchScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.date_time], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(max(bid.price)) }
         └─BatchProject { exprs: [max(bid.price), $expr1, ($expr1 - '00:00:10':Interval) as $expr2] }
-          └─BatchHashAgg { group_key: [$expr1], aggs: [max(bid.price)] }
-            └─BatchExchange { order: [], dist: HashShard($expr1) }
-              └─BatchProject { exprs: [(TumbleStart(bid.date_time, '00:00:10':Interval) + '00:00:10':Interval) as $expr1, bid.price] }
-                └─BatchScan { table: bid, columns: [bid.price, bid.date_time], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(max(bid.price)) }
+            └─BatchHashAgg { group_key: [$expr1], aggs: [max(bid.price)] }
+              └─BatchExchange { order: [], dist: HashShard($expr1) }
+                └─BatchProject { exprs: [(TumbleStart(bid.date_time, '00:00:10':Interval) + '00:00:10':Interval) as $expr1, bid.price] }
+                  └─BatchScan { table: bid, columns: [bid.price, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [auction, price, bidder, date_time, bid._row_id(hidden), $expr1(hidden)], stream_key: [bid._row_id, $expr1, price], pk_columns: [bid._row_id, $expr1, price], pk_conflict: NoCheck }
     └─StreamProject { exprs: [bid.auction, bid.price, bid.bidder, bid.date_time, bid._row_id, $expr1] }
@@ -757,27 +765,26 @@
       AND P.endtime = A.endtime;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: person.id = auction.seller AND $expr1 = $expr3 AND $expr2 = $expr4, output: [person.id, internal_last_seen_value(person.name), $expr1] }
+    └─BatchHashJoin { type: Inner, predicate: person.id = auction.seller AND $expr1 = $expr3 AND $expr2 = $expr4, output: [person.id, person.name, $expr1] }
       ├─BatchExchange { order: [], dist: HashShard(person.id, $expr1, $expr2) }
-      │ └─BatchHashAgg { group_key: [person.id, $expr1, $expr2], aggs: [internal_last_seen_value(person.name)] }
-      │   └─BatchProject { exprs: [person.id, person.name, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
-      │     └─BatchProject { exprs: [person.id, person.name, person.date_time, TumbleStart(person.date_time, '00:00:10':Interval) as $expr1] }
+      │ └─BatchProject { exprs: [person.id, person.name, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
+      │   └─BatchProject { exprs: [person.id, person.name, person.date_time, TumbleStart(person.date_time, '00:00:10':Interval) as $expr1] }
+      │     └─BatchFilter { predicate: IsNotNull(TumbleStart(person.date_time, '00:00:10':Interval)) AND IsNotNull((TumbleStart(person.date_time, '00:00:10':Interval) + '00:00:10':Interval)) AND IsNotNull(person.id) }
       │       └─BatchScan { table: person, columns: [person.id, person.name, person.date_time], distribution: UpstreamHashShard(person.id) }
       └─BatchHashAgg { group_key: [auction.seller, $expr3, $expr4], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(auction.seller, $expr3, $expr4) }
           └─BatchProject { exprs: [auction.seller, $expr3, ($expr3 + '00:00:10':Interval) as $expr4] }
             └─BatchProject { exprs: [auction.date_time, auction.seller, TumbleStart(auction.date_time, '00:00:10':Interval) as $expr3] }
-              └─BatchScan { table: auction, columns: [auction.date_time, auction.seller], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(auction.seller) AND IsNotNull(TumbleStart(auction.date_time, '00:00:10':Interval)) AND IsNotNull((TumbleStart(auction.date_time, '00:00:10':Interval) + '00:00:10':Interval)) }
+                └─BatchScan { table: auction, columns: [auction.date_time, auction.seller], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, name, starttime, $expr2(hidden), auction.seller(hidden), $expr3(hidden), $expr4(hidden)], stream_key: [id, starttime, $expr2], pk_columns: [id, starttime, $expr2], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(person.id, $expr1, $expr2) }
-      └─StreamHashJoin { type: Inner, predicate: person.id = auction.seller AND $expr1 = $expr3 AND $expr2 = $expr4, output: [person.id, internal_last_seen_value(person.name), $expr1, $expr2, auction.seller, $expr3, $expr4] }
+      └─StreamHashJoin { type: Inner, predicate: person.id = auction.seller AND $expr1 = $expr3 AND $expr2 = $expr4, output: all }
         ├─StreamExchange { dist: HashShard(person.id, $expr1, $expr2) }
-        │ └─StreamProject { exprs: [person.id, $expr1, $expr2, internal_last_seen_value(person.name)] }
-        │   └─StreamHashAgg { group_key: [person.id, $expr1, $expr2], aggs: [internal_last_seen_value(person.name), count] }
-        │     └─StreamProject { exprs: [person.id, person.name, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
-        │       └─StreamProject { exprs: [person.id, person.name, person.date_time, TumbleStart(person.date_time, '00:00:10':Interval) as $expr1] }
-        │         └─StreamTableScan { table: person, columns: [person.id, person.name, person.date_time], stream_scan_type: SnapshotBackfill, stream_key: [person.id], pk: [id], dist: UpstreamHashShard(person.id) }
+        │ └─StreamProject { exprs: [person.id, person.name, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
+        │   └─StreamProject { exprs: [person.id, person.name, person.date_time, TumbleStart(person.date_time, '00:00:10':Interval) as $expr1] }
+        │     └─StreamTableScan { table: person, columns: [person.id, person.name, person.date_time], stream_scan_type: SnapshotBackfill, stream_key: [person.id], pk: [id], dist: UpstreamHashShard(person.id) }
         └─StreamProject { exprs: [auction.seller, $expr3, $expr4], noop_update_hint: true }
           └─StreamHashAgg { group_key: [auction.seller, $expr3, $expr4], aggs: [count] }
             └─StreamExchange { dist: HashShard(auction.seller, $expr3, $expr4) }
@@ -790,37 +797,29 @@
     └── StreamExchange Hash([0, 2, 3]) from 1
 
     Fragment 1
-    StreamHashJoin { type: Inner, predicate: person.id = auction.seller AND $expr1 = $expr3 AND $expr2 = $expr4, output: [person.id, internal_last_seen_value(person.name), $expr1, $expr2, auction.seller, $expr3, $expr4] }
-    ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
-    ├── StreamExchange Hash([0, 1, 2]) from 2
+    StreamHashJoin { type: Inner, predicate: person.id = auction.seller AND $expr1 = $expr3 AND $expr2 = $expr4, output: all } { tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ] }
+    ├── StreamExchange Hash([0, 2, 3]) from 2
     └── StreamProject { exprs: [auction.seller, $expr3, $expr4], noop_update_hint: true }
-        └── StreamHashAgg { group_key: [auction.seller, $expr3, $expr4], aggs: [count] } { tables: [ HashAggState: 6 ] }
+        └── StreamHashAgg { group_key: [auction.seller, $expr3, $expr4], aggs: [count] } { tables: [ HashAggState: 5 ] }
             └── StreamExchange Hash([0, 1, 2]) from 3
 
     Fragment 2
-    StreamProject { exprs: [person.id, $expr1, $expr2, internal_last_seen_value(person.name)] }
-    └── StreamHashAgg { group_key: [person.id, $expr1, $expr2], aggs: [internal_last_seen_value(person.name), count] } { tables: [ HashAggState: 4 ] }
-        └── StreamProject { exprs: [person.id, person.name, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
-            └── StreamProject { exprs: [person.id, person.name, person.date_time, TumbleStart(person.date_time, '00:00:10':Interval) as $expr1] }
-                └── StreamTableScan { table: person, columns: [person.id, person.name, person.date_time], stream_scan_type: SnapshotBackfill, stream_key: [person.id], pk: [id], dist: UpstreamHashShard(person.id) }
-                    ├── tables: [ StreamScan: 5 ]
-                    ├── Upstream
-                    └── BatchPlanNode
+    StreamProject { exprs: [person.id, person.name, $expr1, ($expr1 + '00:00:10':Interval) as $expr2] }
+    └── StreamProject { exprs: [person.id, person.name, person.date_time, TumbleStart(person.date_time, '00:00:10':Interval) as $expr1] }
+        └── StreamTableScan { table: person, columns: [person.id, person.name, person.date_time], stream_scan_type: SnapshotBackfill, stream_key: [person.id], pk: [id], dist: UpstreamHashShard(person.id) }
+            ├── tables: [ StreamScan: 4 ]
+            ├── Upstream
+            └── BatchPlanNode
 
     Fragment 3
     StreamProject { exprs: [auction.seller, $expr3, ($expr3 + '00:00:10':Interval) as $expr4, auction.id] }
     └── StreamProject { exprs: [auction.date_time, auction.seller, TumbleStart(auction.date_time, '00:00:10':Interval) as $expr3, auction.id] }
         └── StreamTableScan { table: auction, columns: [auction.date_time, auction.seller, auction.id], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
-            ├── tables: [ StreamScan: 7 ]
+            ├── tables: [ StreamScan: 6 ]
             ├── Upstream
             └── BatchPlanNode
 
-    Table 0
-    ├── columns: [ person_id, $expr1, $expr2, internal_last_seen_value(person_name), _rw_timestamp ]
-    ├── primary key: [ $0 ASC, $1 ASC, $2 ASC ]
-    ├── value indices: [ 0, 1, 2, 3 ]
-    ├── distribution key: [ 0, 1, 2 ]
-    └── read pk prefix len hint: 3
+    Table 0 { columns: [ person_id, person_name, $expr1, $expr2, _rw_timestamp ], primary key: [ $0 ASC, $2 ASC, $3 ASC ], value indices: [ 0, 1, 2, 3 ], distribution key: [ 0, 2, 3 ], read pk prefix len hint: 3 }
 
     Table 1 { columns: [ person_id, $expr1, $expr2, _degree, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC ], value indices: [ 3 ], distribution key: [ 0, 1, 2 ], read pk prefix len hint: 3 }
 
@@ -828,18 +827,11 @@
 
     Table 3 { columns: [ auction_seller, $expr3, $expr4, _degree, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC ], value indices: [ 3 ], distribution key: [ 0, 1, 2 ], read pk prefix len hint: 3 }
 
-    Table 4
-    ├── columns: [ person_id, $expr1, $expr2, internal_last_seen_value(person_name), count, _rw_timestamp ]
-    ├── primary key: [ $0 ASC, $1 ASC, $2 ASC ]
-    ├── value indices: [ 3, 4 ]
-    ├── distribution key: [ 0 ]
-    └── read pk prefix len hint: 3
+    Table 4 { columns: [ vnode, epoch, row_count, is_epoch_finished, id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
 
-    Table 5 { columns: [ vnode, epoch, row_count, is_epoch_finished, id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+    Table 5 { columns: [ auction_seller, $expr3, $expr4, count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC ], value indices: [ 3 ], distribution key: [ 0, 1, 2 ], read pk prefix len hint: 3 }
 
-    Table 6 { columns: [ auction_seller, $expr3, $expr4, count, _rw_timestamp ], primary key: [ $0 ASC, $1 ASC, $2 ASC ], value indices: [ 3 ], distribution key: [ 0, 1, 2 ], read pk prefix len hint: 3 }
-
-    Table 7 { columns: [ vnode, epoch, row_count, is_epoch_finished, id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
+    Table 6 { columns: [ vnode, epoch, row_count, is_epoch_finished, id, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 1, 2, 3, 4 ], distribution key: [ 0 ], read pk prefix len hint: 1, vnode column idx: 0 }
 
     Table 4294967294
     ├── columns: [ id, name, starttime, $expr2, auction.seller, $expr3, $expr4, _rw_timestamp ]
@@ -877,8 +869,8 @@
     └─LogicalFilter { predicate: (row_number <= 1:Int32) }
       └─LogicalOverWindow { window_functions: [row_number() OVER(PARTITION BY auction.id ORDER BY bid.price DESC, bid.date_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
         └─LogicalJoin { type: Inner, on: (auction.id = bid.auction) AND (bid.date_time >= auction.date_time) AND (bid.date_time <= auction.expires), output: all }
-          ├─LogicalScan { table: auction, columns: [auction.id, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category] }
-          └─LogicalScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.date_time] }
+          ├─LogicalScan { table: auction, columns: [auction.id, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category], predicate: IsNotNull(auction.id) }
+          └─LogicalScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.date_time], predicate: IsNotNull(bid.auction) }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [auction.id, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category, bid.auction, bid.bidder, bid.price, bid.date_time] }
@@ -887,9 +879,11 @@
           └─BatchSort { order: [auction.id ASC, bid.price DESC, bid.date_time ASC] }
             └─BatchHashJoin { type: Inner, predicate: auction.id = bid.auction AND (bid.date_time >= auction.date_time) AND (bid.date_time <= auction.expires), output: all }
               ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-              │ └─BatchScan { table: auction, columns: [auction.id, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category], distribution: UpstreamHashShard(auction.id) }
+              │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+              │   └─BatchScan { table: auction, columns: [auction.id, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category], distribution: UpstreamHashShard(auction.id) }
               └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-                └─BatchScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.date_time], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(bid.auction) }
+                  └─BatchScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, item_name, description, initial_bid, reserve, date_time, expires, seller, category, auction, bidder, price, bid_date_time], stream_key: [id], pk_columns: [id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [auction.id, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category, bid.auction, bid.bidder, bid.price, bid.date_time] }
@@ -1699,7 +1693,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: Inner, predicate: bid.auction = auction.id AND (auction.category = 10:Int32), output: [bid.auction, bid.bidder, bid.price, bid.channel, bid.url, bid.date_time, auction.item_name, auction.description, auction.initial_bid, auction.reserve, auction.date_time, auction.expires, auction.seller, auction.category], lookup table: auction }
       └─BatchExchange { order: [], dist: UpstreamHashShard(bid.auction) }
-        └─BatchScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.channel, bid.url, bid.date_time], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(bid.auction) }
+          └─BatchScan { table: bid, columns: [bid.auction, bid.bidder, bid.price, bid.channel, bid.url, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [auction, bidder, price, channel, url, date_timeb, item_name, description, initial_bid, reserve, date_timea, expires, seller, category, bid._row_id(hidden), auction.id(hidden)], stream_key: [bid._row_id, auction], pk_columns: [bid._row_id, auction], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(bid.auction, bid._row_id) }
@@ -1851,37 +1846,34 @@
       │ └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
       └─BatchHashAgg { group_key: [bid.auction], aggs: [max(bid.price)] }
         └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-          └─BatchScan { table: bid, columns: [bid.auction, bid.price], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(bid.auction) }
+            └─BatchScan { table: bid, columns: [bid.auction, bid.price], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [auction_id, auction_item_name, current_highest_bid, bid.auction(hidden)], stream_key: [auction_id], pk_columns: [auction_id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(auction.id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: auction.id = bid.auction, output: [auction.id, auction.item_name, max(bid.price), bid.auction] }
-        ├─StreamExchange { dist: HashShard(auction.id) }
-        │ └─StreamTableScan { table: auction, columns: [auction.id, auction.item_name], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
-        └─StreamProject { exprs: [bid.auction, max(bid.price)] }
-          └─StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [max(bid.price), count] }
-            └─StreamExchange { dist: HashShard(bid.auction) }
-              └─StreamTableScan { table: bid, columns: [bid.auction, bid.price, bid._row_id], stream_scan_type: SnapshotBackfill, stream_key: [bid._row_id], pk: [_row_id], dist: UpstreamHashShard(bid._row_id) }
+    └─StreamHashJoin { type: LeftOuter, predicate: auction.id = bid.auction, output: [auction.id, auction.item_name, max(bid.price), bid.auction] }
+      ├─StreamExchange { dist: HashShard(auction.id) }
+      │ └─StreamTableScan { table: auction, columns: [auction.id, auction.item_name], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
+      └─StreamProject { exprs: [bid.auction, max(bid.price)] }
+        └─StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [max(bid.price), count] }
+          └─StreamExchange { dist: HashShard(bid.auction) }
+            └─StreamTableScan { table: bid, columns: [bid.auction, bid.price, bid._row_id], stream_scan_type: SnapshotBackfill, stream_key: [bid._row_id], pk: [_row_id], dist: UpstreamHashShard(bid._row_id) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [auction_id, auction_item_name, current_highest_bid, bid.auction(hidden)], stream_key: [auction_id], pk_columns: [auction_id], pk_conflict: NoCheck }
-    └── StreamExchange Hash([0]) from 1
+    └── StreamHashJoin { type: LeftOuter, predicate: auction.id = bid.auction, output: [auction.id, auction.item_name, max(bid.price), bid.auction] }
+        ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
+        ├── StreamExchange Hash([0]) from 1
+        └── StreamProject { exprs: [bid.auction, max(bid.price)] }
+            └── StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [max(bid.price), count] } { tables: [ HashAggState: 5 ] }
+                └── StreamExchange Hash([0]) from 2
 
     Fragment 1
-    StreamHashJoin { type: LeftOuter, predicate: auction.id = bid.auction, output: [auction.id, auction.item_name, max(bid.price), bid.auction] }
-    ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
-    ├── StreamExchange Hash([0]) from 2
-    └── StreamProject { exprs: [bid.auction, max(bid.price)] }
-        └── StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [max(bid.price), count] } { tables: [ HashAggState: 5 ] }
-            └── StreamExchange Hash([0]) from 3
-
-    Fragment 2
     StreamTableScan { table: auction, columns: [auction.id, auction.item_name], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
     ├── tables: [ StreamScan: 4 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 3
+    Fragment 2
     StreamTableScan { table: bid, columns: [bid.auction, bid.price, bid._row_id], stream_scan_type: SnapshotBackfill, stream_key: [bid._row_id], pk: [_row_id], dist: UpstreamHashShard(bid._row_id) }
     ├── tables: [ StreamScan: 6 ]
     ├── Upstream
@@ -1944,9 +1936,11 @@
     │ └─BatchHashAgg { group_key: [auction.id], aggs: [internal_last_seen_value(auction.item_name), count(bid.auction)] }
     │   └─BatchHashJoin { type: Inner, predicate: auction.id = bid.auction, output: all }
     │     ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-    │     │ └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
+    │     │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+    │     │   └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
     │     └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-    │       └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
+    │       └─BatchFilter { predicate: IsNotNull(bid.auction) }
+    │         └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
     └─BatchProject { exprs: [(sum0(sum0(count)) / sum0(count(bid.auction))) as $expr1] }
       └─BatchSimpleAgg { aggs: [sum0(sum0(count)), sum0(count(bid.auction))] }
         └─BatchExchange { order: [], dist: Single }
@@ -2093,44 +2087,42 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: auction.id = bid.auction, output: all }
       ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-      │ └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
+      │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+      │   └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
       └─BatchProject { exprs: [bid.auction] }
         └─BatchFilter { predicate: (count >= 20:Int32) }
           └─BatchHashAgg { group_key: [bid.auction], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-              └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(bid.auction) }
+                └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [auction_id, auction_item_name], stream_key: [auction_id], pk_columns: [auction_id], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(auction.id) }
-      └─StreamHashJoin { type: LeftSemi, predicate: auction.id = bid.auction, output: all }
-        ├─StreamExchange { dist: HashShard(auction.id) }
-        │ └─StreamTableScan { table: auction, columns: [auction.id, auction.item_name], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
-        └─StreamProject { exprs: [bid.auction] }
-          └─StreamFilter { predicate: (count >= 20:Int32) }
-            └─StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [count] }
-              └─StreamExchange { dist: HashShard(bid.auction) }
-                └─StreamTableScan { table: bid, columns: [bid.auction, bid._row_id], stream_scan_type: SnapshotBackfill, stream_key: [bid._row_id], pk: [_row_id], dist: UpstreamHashShard(bid._row_id) }
+    └─StreamHashJoin { type: LeftSemi, predicate: auction.id = bid.auction, output: all }
+      ├─StreamExchange { dist: HashShard(auction.id) }
+      │ └─StreamTableScan { table: auction, columns: [auction.id, auction.item_name], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
+      └─StreamProject { exprs: [bid.auction] }
+        └─StreamFilter { predicate: (count >= 20:Int32) }
+          └─StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [count] }
+            └─StreamExchange { dist: HashShard(bid.auction) }
+              └─StreamTableScan { table: bid, columns: [bid.auction, bid._row_id], stream_scan_type: SnapshotBackfill, stream_key: [bid._row_id], pk: [_row_id], dist: UpstreamHashShard(bid._row_id) }
   stream_dist_plan: |+
     Fragment 0
     StreamMaterialize { columns: [auction_id, auction_item_name], stream_key: [auction_id], pk_columns: [auction_id], pk_conflict: NoCheck }
-    └── StreamExchange Hash([0]) from 1
+    └── StreamHashJoin { type: LeftSemi, predicate: auction.id = bid.auction, output: all }
+        ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
+        ├── StreamExchange Hash([0]) from 1
+        └── StreamProject { exprs: [bid.auction] }
+            └── StreamFilter { predicate: (count >= 20:Int32) }
+                └── StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [count] } { tables: [ HashAggState: 5 ] }
+                    └── StreamExchange Hash([0]) from 2
 
     Fragment 1
-    StreamHashJoin { type: LeftSemi, predicate: auction.id = bid.auction, output: all }
-    ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
-    ├── StreamExchange Hash([0]) from 2
-    └── StreamProject { exprs: [bid.auction] }
-        └── StreamFilter { predicate: (count >= 20:Int32) }
-            └── StreamHashAgg [append_only] { group_key: [bid.auction], aggs: [count] } { tables: [ HashAggState: 5 ] }
-                └── StreamExchange Hash([0]) from 3
-
-    Fragment 2
     StreamTableScan { table: auction, columns: [auction.id, auction.item_name], stream_scan_type: SnapshotBackfill, stream_key: [auction.id], pk: [id], dist: UpstreamHashShard(auction.id) }
     ├── tables: [ StreamScan: 4 ]
     ├── Upstream
     └── BatchPlanNode
 
-    Fragment 3
+    Fragment 2
     StreamTableScan { table: bid, columns: [bid.auction, bid._row_id], stream_scan_type: SnapshotBackfill, stream_key: [bid._row_id], pk: [_row_id], dist: UpstreamHashShard(bid._row_id) }
     ├── tables: [ StreamScan: 6 ]
     ├── Upstream
@@ -2191,7 +2183,8 @@
     │       └─BatchFilter { predicate: (count < 20:Int32) }
     │         └─BatchHashAgg { group_key: [bid.auction], aggs: [count] }
     │           └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-    │             └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
+    │             └─BatchFilter { predicate: IsNotNull(bid.auction) }
+    │               └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
     └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(bid.auction))) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
       └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(bid.auction)))] }
         └─BatchExchange { order: [], dist: Single }
@@ -2332,9 +2325,11 @@
         └─BatchHashAgg { group_key: [auction.id], aggs: [internal_last_seen_value(auction.item_name), count(bid.auction)] }
           └─BatchHashJoin { type: Inner, predicate: auction.id = bid.auction, output: all }
             ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-            │ └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
+            │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+            │   └─BatchScan { table: auction, columns: [auction.id, auction.item_name], distribution: UpstreamHashShard(auction.id) }
             └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-              └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(bid.auction) }
+                └─BatchScan { table: bid, columns: [bid.auction], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [auction_id, auction_item_name, bid_count], stream_key: [auction_id], pk_columns: [bid_count, auction_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [auction.id, internal_last_seen_value(auction.item_name), count(bid.auction)] }
@@ -2460,9 +2455,11 @@
         └─BatchHashAgg { group_key: [auction.id], aggs: [max(bid.price)] }
           └─BatchHashJoin { type: Inner, predicate: auction.id = bid.auction AND (bid.date_time >= auction.date_time) AND (bid.date_time <= auction.expires), output: [auction.id, bid.price] }
             ├─BatchExchange { order: [], dist: HashShard(auction.id) }
-            │ └─BatchScan { table: auction, columns: [auction.id, auction.date_time, auction.expires], distribution: UpstreamHashShard(auction.id) }
+            │ └─BatchFilter { predicate: IsNotNull(auction.id) }
+            │   └─BatchScan { table: auction, columns: [auction.id, auction.date_time, auction.expires], distribution: UpstreamHashShard(auction.id) }
             └─BatchExchange { order: [], dist: HashShard(bid.auction) }
-              └─BatchScan { table: bid, columns: [bid.auction, bid.price, bid.date_time], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(bid.auction) }
+                └─BatchScan { table: bid, columns: [bid.auction, bid.price, bid.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [min_final], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
     └─StreamProject { exprs: [min(min(max(bid.price)))] }

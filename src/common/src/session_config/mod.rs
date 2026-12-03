@@ -287,15 +287,15 @@ pub struct SessionConfig {
 
     /// Remove from the plan of a new streaming job the sub-plans that are proven to never
     /// produce a row, e.g. below a filter such as `x IS NULL AND x = 1` or `'b' = 'a'`, so that
-    /// their fragments, backfills and states are not created. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// their fragments, backfills and states are not created. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_prune_empty_relation: bool,
 
     /// Remove from the plan of a new streaming job the operators that the unique keys of their
     /// inputs make useless: an outer join whose optional side is not used and is unique on the
     /// join columns, an aggregation, top-n or dedup whose groups hold exactly one row. The
-    /// result then relies on these keys being exact. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// result then relies on these keys being exact. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_simplify_on_unique_key: bool,
 
     /// Remove from the plan of a new streaming job a join that looks up, by its key, a row of a
@@ -311,8 +311,8 @@ pub struct SessionConfig {
     /// left outer joins whose right side is not used below an operator that depends only on the
     /// set of its input rows: `min`, `max`, `bool_and`, `bool_or` or `DISTINCT` aggregations, a
     /// top-1 per group whose tied rows are equal, the right side of a semi or anti join
-    /// (`UnusedJoinUnderDedupRule`). Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// (`UnusedJoinUnderDedupRule`). Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_merge_lookups_under_dedup: bool,
 
     /// In the plan of a new streaming job, join once, above a `UNION ALL`, the table that several
@@ -333,15 +333,15 @@ pub struct SessionConfig {
     // `UnusedOuterJoinEliminateRule`, `AggOnKeyEliminateRule` and `RepeatedLookupMergeRule`).
     /// In the plan of a batch query, simplify the predicates and projections with what is known
     /// about the columns (constants, columns that are never `NULL`, `NOT NULL` constraints of
-    /// tables), and remove the sub-plans whose predicates can never be true. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// tables), and remove the sub-plans whose predicates can never be true. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_simplify_column_facts: bool,
 
     /// In the plan of a batch query, remove the operators that the unique keys of their inputs
     /// make useless: an outer join whose optional side is not used and is unique on the join
     /// columns, an aggregation, `DISTINCT`, `DISTINCT ON` or dedup whose groups hold exactly one
-    /// row. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// row. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_simplify_on_unique_key: bool,
 
     /// In the plan of a batch query, remove a join that looks up, by its key, a row of a table that
@@ -353,8 +353,8 @@ pub struct SessionConfig {
     /// In a batch query, find the duplicates of a column compared with its `lag` over a window
     /// ordered by it (`x = lag(x) OVER (ORDER BY x)`) by counting the rows of each value, grouped
     /// and distributed by the column, instead of sorting each window partition on one node. Only
-    /// when nothing else of the rows is read. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// when nothing else of the rows is read. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_rewrite_lag_duplicates: bool,
 
     // Batch counterparts of `streaming_simplify_subquery_unnesting`,
@@ -426,8 +426,8 @@ pub struct SessionConfig {
     /// In the plan of a new streaming job, read once the table that several branches of a
     /// `UNION ALL` read, each with its own filter and projection: one scan, one copy of each row
     /// per branch, and the filter and projection of each branch applied to its copies. Defaults to
-    /// false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_merge_union_scans: bool,
 
     /// In the plan of a new streaming job, merge an aggregation over another aggregation into one
@@ -477,12 +477,12 @@ pub struct SessionConfig {
     /// BY key ORDER BY priority) = 1` over a `UNION ALL` of branches that output the key and
     /// literals), replace the branches that filter and project the same relation with one branch
     /// that picks the best of them with a `CASE`, and remove the top-n when nothing else is left
-    /// and the relation is unique on the key. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// and the relation is unique on the key. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_status_ladder_case: bool,
 
-    /// The same as `streaming_status_ladder_case`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_status_ladder_case`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_status_ladder_case: bool,
 
     // Late reductions of batch plans: the key reductions run again after the stages that create
@@ -505,12 +505,12 @@ pub struct SessionConfig {
     // Rule `NullKeyJoinRule`.
     /// In the plan of a new streaming job, remove the join whose condition compares with `=` a
     /// column that a filter below requires to be `NULL` (`c IS NULL`): no row can match. The
-    /// join, or its optional side, becomes an empty relation. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// join, or its optional side, becomes an empty relation. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_simplify_null_join_keys: bool,
 
-    /// The same as `streaming_simplify_null_join_keys`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_simplify_null_join_keys`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_simplify_null_join_keys: bool,
 
     // Rules `NarrowValueAggRule` and `NarrowValuePushRule`.
@@ -627,12 +627,12 @@ pub struct SessionConfig {
     /// condition, a filter or a scan predicate (top-level conjuncts only) when `a` or `b` is never
     /// `NULL` (a constant, a `NOT NULL` column, a column filtered with `IS NOT NULL`...):
     /// both then reject the same rows. Subquery decorrelation writes such conditions, and a join
-    /// on `=` keeps no row whose key is `NULL`. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// on `=` keeps no row whose key is `NULL`. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_null_safe_eq_to_eq: bool,
 
-    /// The same as `streaming_null_safe_eq_to_eq`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_null_safe_eq_to_eq`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_null_safe_eq_to_eq: bool,
 
     // Rule `ExistsSubquerySimplifyRule`.
@@ -641,12 +641,12 @@ pub struct SessionConfig {
     /// without `OFFSET` (with its `ORDER BY`), a `DISTINCT` and a `GROUP BY` without aggregates
     /// and without `HAVING`; from a correlated `IN` / `NOT IN` subquery, only the `DISTINCT` and
     /// such a `GROUP BY`. The subquery is then decorrelated without the per-row top-n or
-    /// aggregation. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// aggregation. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_simplify_exists_subquery: bool,
 
-    /// The same as `streaming_simplify_exists_subquery`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_simplify_exists_subquery`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_simplify_exists_subquery: bool,
 
     // Rule `OuterJoinReduceRule`.
@@ -655,12 +655,12 @@ pub struct SessionConfig {
     /// its rows padded with `NULL`s (a function of a padded column, `IS NOT NULL`, `IN`, `OR` of
     /// such conditions...), and `LEFT JOIN r ... WHERE r.c IS NULL` into a left anti join when
     /// `r.c` is never `NULL` in a matched row (a `NOT NULL` column, a column compared with `=` in
-    /// the join condition). Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// the join condition). Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_reduce_outer_joins: bool,
 
-    /// The same as `streaming_reduce_outer_joins`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_reduce_outer_joins`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_reduce_outer_joins: bool,
 
     // Rule `ValuesJoinInlineRule`.
@@ -668,12 +668,12 @@ pub struct SessionConfig {
     /// (`VALUES` of at most 64 rows) with a filter (`IN` list) and a projection (`CASE`) of the
     /// other side: semi and anti joins always; inner and outer joins when a key of the constant
     /// rows, compared with `=`, holds distinct literals (each row matches at most one constant
-    /// row). No join state and no fragment for the constant rows. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// row). No join state and no fragment for the constant rows. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_inline_values_join: bool,
 
-    /// The same as `streaming_inline_values_join`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_inline_values_join`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_inline_values_join: bool,
 
     // Rule `OrRestrictionDeriveRule`.
@@ -681,12 +681,12 @@ pub struct SessionConfig {
     /// (a.x = 3 AND b.y = 4)` of a join a restriction of each side (`a.x = 1 OR a.x = 3`,
     /// `b.y = 2 OR b.y = 4`), pushed into that side, the original condition being kept: fewer
     /// rows in the join states. Only from parts that are deterministic and can not fail. Defaults
-    /// to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_derive_or_restrictions: bool,
 
-    /// The same as `streaming_derive_or_restrictions`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_derive_or_restrictions`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_derive_or_restrictions: bool,
 
     // Rule `OrJoinToUnionRule`.
@@ -695,8 +695,8 @@ pub struct SessionConfig {
     /// b.id2`), into equi-joins on the disjuncts combined with `UNION ALL` (inner and left outer
     /// joins) or chained (semi and anti joins), each pair of rows matched once. Such a join can
     /// not be planned in streaming otherwise (nested-loop join). Each equi-join keeps its own
-    /// state. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// state. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_or_join_to_union: bool,
 
     /// The same as `streaming_or_join_to_union`, for batch queries: hash joins instead of a
@@ -753,8 +753,8 @@ pub struct SessionConfig {
     /// In the plan of a new streaming job, compute `INTERSECT` and `EXCEPT` with one aggregation
     /// that counts the copies of each distinct row in each input, over a `UNION ALL` of the inputs,
     /// instead of semi or anti joins and a `DISTINCT`: one state keeps each distinct row once. Only
-    /// when every column has a type whose equal values are identical. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// when every column has a type whose equal values are identical. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_set_operation_to_count: bool,
 
     /// The same as `streaming_set_operation_to_count`, for batch queries. Defaults to false.
@@ -764,12 +764,12 @@ pub struct SessionConfig {
     // Rule `SetOperationFilterMergeRule` (`*_merge_set_operation_filters`).
     /// In the plan of a new streaming job, turn a `UNION`, `INTERSECT` or `EXCEPT` of branches that
     /// filter the same table (or shared sub-plan) and output the same columns into one filter of it
-    /// (`OR`, `AND`, `AND .. IS NOT TRUE`) and a `DISTINCT`. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// (`OR`, `AND`, `AND .. IS NOT TRUE`) and a `DISTINCT`. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_merge_set_operation_filters: bool,
 
-    /// The same as `streaming_merge_set_operation_filters`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_merge_set_operation_filters`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_merge_set_operation_filters: bool,
 
     // Rule `AggGroupKeyReduceRule` (`*_reduce_group_keys`).
@@ -806,12 +806,12 @@ pub struct SessionConfig {
     /// In the plan of a new streaming job, remove the branches of a `UNION ALL` that only feed
     /// `NULL` to the aggregation above (`sum`, `min`, `max`, `count(x)`... ignore them, no
     /// `count(*)`), or with a group key the `GROUP BY` or `DISTINCT` at the top of such a branch.
-    /// Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_prune_null_union_branches: bool,
 
-    /// The same as `streaming_prune_null_union_branches`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_prune_null_union_branches`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_prune_null_union_branches: bool,
 
     // Batch join rules of the survey of Calcite and PostgreSQL rules.
@@ -825,16 +825,16 @@ pub struct SessionConfig {
     /// In a batch query, filter out below a join the rows whose column compared with `=` to the
     /// other side is `NULL` (`c IS NOT NULL`, pushed into the scans), on the sides whose rows
     /// without a match are not output: such rows are then neither read nor shuffled further.
-    /// Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_join_keys_not_null: bool,
 
     /// In a batch query, turn a comparison of `date_trunc(unit, x)`, `x::date`,
     /// `extract(year from x)` or `date_part('year', x)` with a constant into a range of `x`
     /// (`x >= lo AND x < hi`), which a scan reads as a key range when `x` leads the key of the
     /// table. For `date` and `timestamp` values, and `timestamptz` values in the `UTC` time zone.
-    /// Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_date_range_predicates: bool,
 
     /// In a batch query whose inner joins are ordered by cost (`batch_cost_based_join_ordering`),
@@ -850,8 +850,8 @@ pub struct SessionConfig {
     /// columns that the operator above needs (the group key of an aggregation or a top-n, the key
     /// of a join, the partition key of a window), when those columns are part of the stream key of
     /// the union, instead of shuffling them by the whole stream key and then the union by those
-    /// columns: one exchange and one fragment fewer per union. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// columns: one exchange and one fragment fewer per union. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_distributed_union: bool,
 
     // `optimize_below_key_operator` and `StreamMaterialize` (`streaming_preserve_mv_key`).
@@ -862,8 +862,8 @@ pub struct SessionConfig {
     /// a materialized view keeps the distribution key it would have without the reductions if those
     /// columns are still part of its key. Consumers of the view (batch lookup joins, streaming
     /// joins, the rules that rely on the key of a scanned table) then see the same key. Defaults to
-    /// false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_preserve_mv_key: bool,
 
     // Rules `NullContradictionRule` (`*_fold_null_contradictions`) and
@@ -871,12 +871,12 @@ pub struct SessionConfig {
     /// In the plan of a new streaming job, remove the sub-plans whose filter, scan or join
     /// condition holds both `e IS NULL` and a conjunct that can not be true when `e` is `NULL` (a
     /// comparison, `LIKE`, a regular expression match, arithmetic, a cast... of `e`), for any
-    /// deterministic expression `e`, such as a `COALESCE` of several columns. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// deterministic expression `e`, such as a `COALESCE` of several columns. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_fold_null_contradictions: bool,
 
-    /// The same as `streaming_fold_null_contradictions`, for batch queries. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// The same as `streaming_fold_null_contradictions`, for batch queries. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_fold_null_contradictions: bool,
 
     /// In the plan of a new streaming job, intersect the conjuncts of a filter, scan or join
@@ -919,8 +919,8 @@ pub struct SessionConfig {
     /// group left without order, `WITH TIES` and offset emits the first rows of each group as they
     /// arrive and keeps only the group keys in memory, instead of keeping rows until its input
     /// ends. Which row of a group is returned may then change among rows that are equal in the
-    /// order. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// order. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_streaming_unordered_group_topn: bool,
 
     /// In a batch query, a top-n per group that has an order spills to disk when the memory of its
@@ -964,14 +964,14 @@ pub struct SessionConfig {
     /// In a batch query, push the conjuncts of a filter above a top-n per group (`DISTINCT ON`,
     /// `row_number() <= n` per partition) or a deduplication that read only columns of its group
     /// key (of types whose equal values are identical, without impure function or `now()`) below
-    /// it: they keep or remove whole groups. Defaults to false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// it: they keep or remove whole groups. Defaults to true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     batch_push_filters_below_group_topn: bool,
 
     /// The same as `batch_push_filters_below_group_topn`, in the plan of a new streaming job: the
     /// top-n or deduplication keeps the state of the groups that pass the filter only. Defaults to
-    /// false.
-    #[parameter(default = false, flags = "SESSION_INIT")]
+    /// true.
+    #[parameter(default = true, flags = "SESSION_INIT")]
     streaming_push_filters_below_group_topn: bool,
 
     /// With `batch_narrow_value_aggregates`, also narrow a wide value that a filter right above a

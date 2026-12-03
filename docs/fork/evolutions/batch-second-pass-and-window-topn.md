@@ -39,7 +39,8 @@ WHERE rn = 1;
 
 ## Configuration
 
-Both default false. BP does nothing without the key reduction variables. With
+Both default false (BT: its top-n per group cannot spill, where the sort could; BP: its second
+pass keeps the status ladder rule from applying to some ladders). BP does nothing without the key reduction variables. With
 [learning](cardinality-feedback.md) enabled, BT accepts `n` up to 1000 when the learned group ratio
 shows few rows per group.
 

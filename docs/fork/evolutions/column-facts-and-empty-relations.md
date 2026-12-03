@@ -5,7 +5,7 @@
 | Kind | optimizer rule (streaming and batch) |
 | Branch | `proto/streaming-prune-empty-relation` (streaming), `proto/plan-reduction-batch-keys` (batch) |
 | Status | prototype; streaming in rc4, batch in rc5; present in rc8 |
-| Variables | `streaming_prune_empty_relation` (false), `batch_simplify_column_facts` (false) |
+| Variables | `streaming_prune_empty_relation` (true since rc16), `batch_simplify_column_facts` (true since rc16) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), sections "What the prototype does (A to H)", "8. Aggregate of a constant", "Batch: column facts, unique keys and repeated lookups" |
 
 ## Summary
@@ -58,7 +58,7 @@ fragments, operators and table scans saved.
 ## Configuration
 
 `streaming_prune_empty_relation` for new streaming jobs, `batch_simplify_column_facts` for batch
-queries; both default false, settable with `SET`, `ALTER SYSTEM SET` or `[session_init]`. Existing
+queries; both default true since rc16 (false before), settable with `SET`, `ALTER SYSTEM SET` or `[session_init]`. Existing
 streaming jobs are not re-planned.
 
 ## Correctness / safety argument

@@ -13,10 +13,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ijs_t.k = ijs_u.k, output: [ijs_t.id, ijs_t.k, ijs_t.v] }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: distinct side not read becomes a semi join (the aggregation stays without estimates)
   before:
   - tables
@@ -27,10 +29,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k, output: all }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: distinct side written first becomes a semi join of the other side
   before:
   - tables
@@ -41,10 +45,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k, output: [ijs_t.id, ijs_t.v] }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: table joined on its key, not read, becomes a semi join
   before:
   - tables
@@ -55,7 +61,8 @@
     BatchExchange { order: [], dist: Single }
     └─BatchLookupJoin { type: LeftSemi, predicate: ijs_t.k = ijs_d.id, output: all, lookup table: ijs_d }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ijs_t.k) }
-        └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+        └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+          └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
 - name: count over the join (no column read) becomes a semi join
   before:
   - tables
@@ -68,10 +75,12 @@
       └─BatchSimpleAgg { aggs: [count] }
         └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k, output: [] }
           ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-          │ └─BatchScan { table: ijs_t, columns: [ijs_t.k], distribution: SomeShard }
+          │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+          │   └─BatchScan { table: ijs_t, columns: [ijs_t.k], distribution: SomeShard }
           └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
             └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-              └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+                └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: null-safe equality on the distinct side becomes a semi join
   before:
   - tables
@@ -97,10 +106,12 @@
     └─BatchHashJoin { type: Inner, predicate: $expr1 = ijs_u.k, output: [ijs_t.id, ijs_t.k, ijs_t.v, ijs_u.k] }
       ├─BatchExchange { order: [], dist: HashShard($expr1) }
       │ └─BatchProject { exprs: [ijs_t.id, ijs_t.k, ijs_t.v, (ijs_t.k + 1:Int32) as $expr1] }
-      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │   └─BatchFilter { predicate: IsNotNull((ijs_t.k + 1:Int32)) }
+      │     └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: kept, the distinct side is not unique on the compared column (duplicates multiply rows)
   before:
   - tables
@@ -111,11 +122,13 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ijs_t.k = ijs_u.k, output: [ijs_t.id, ijs_t.k, ijs_t.v] }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
         └─BatchHashAgg { group_key: [ijs_u.k, ijs_u.w], aggs: [] }
           └─BatchExchange { order: [], dist: HashShard(ijs_u.k, ijs_u.w) }
-            └─BatchScan { table: ijs_u, columns: [ijs_u.k, ijs_u.w], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+              └─BatchScan { table: ijs_u, columns: [ijs_u.k, ijs_u.w], distribution: SomeShard }
 - name: kept, table joined on a column that is not its key
   before:
   - tables
@@ -126,9 +139,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ijs_t.k = ijs_u.k, output: [ijs_t.id, ijs_t.k, ijs_t.v] }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-        └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: kept, no equality between the sides
   before:
   - tables
@@ -151,12 +166,7 @@
     select t.* from ijs_t t left join (select distinct k from ijs_u) x on t.k = x.k;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: ijs_t.k = ijs_u.k, output: [ijs_t.id, ijs_t.k, ijs_t.v] }
-      ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
-      └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
-        └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+    └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
 - name: extra conjunct on the distinct side, still at most one match
   before:
   - tables
@@ -167,10 +177,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k AND (ijs_u.k > ijs_t.v), output: all }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
 - name: semi join over a distinct key of the table, with statistics (the aggregation is removed)
   before:
   - tables
@@ -179,9 +191,10 @@
     select * from ijs_t t where t.k in (select distinct id from ijs_u);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchLookupJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.id, output: all, lookup table: ijs_u }
+    └─BatchLookupJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.id AND IsNotNull(ijs_u.id), output: all, lookup table: ijs_u }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ijs_t.k) }
-        └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+        └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+          └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
   table_row_counts:
     ijs_t: 1000
     ijs_u: 100000
@@ -195,10 +208,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k, output: all }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
   table_row_counts:
     ijs_t: 1000
     ijs_u: 100000
@@ -213,9 +228,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k, output: all }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
-      └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-        └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
+        └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
   table_row_counts:
     ijs_t: 1000
     ijs_u: 100000
@@ -237,10 +255,12 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.k, output: all }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
   table_row_counts:
     ijs_t: 1000
     ijs_u: 100000
@@ -259,7 +279,7 @@
     select * from ijs_t t where not exists (select 1 from (select distinct id from ijs_u) x where x.id = t.k);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchLookupJoin { type: LeftAnti, predicate: ijs_t.k = ijs_u.id, output: all, lookup table: ijs_u }
+    └─BatchLookupJoin { type: LeftAnti, predicate: ijs_t.k = ijs_u.id AND IsNotNull(ijs_u.id), output: all, lookup table: ijs_u }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ijs_t.k) }
         └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
   table_row_counts:
@@ -278,7 +298,8 @@
       │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchHashAgg { group_key: [ijs_u.k], aggs: [] }
         └─BatchExchange { order: [], dist: HashShard(ijs_u.k) }
-          └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(ijs_u.k) }
+            └─BatchScan { table: ijs_u, columns: [ijs_u.k], distribution: SomeShard }
   table_row_counts:
     ijs_t: 1000
     ijs_u: 100000
@@ -290,9 +311,10 @@
     select t.v from ijs_t t join (select distinct id from ijs_u) x on t.k = x.id;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchLookupJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.id, output: [ijs_t.v], lookup table: ijs_u }
+    └─BatchLookupJoin { type: LeftSemi, predicate: ijs_t.k = ijs_u.id AND IsNotNull(ijs_u.id), output: [ijs_t.v], lookup table: ijs_u }
       └─BatchExchange { order: [], dist: UpstreamHashShard(ijs_t.k) }
-        └─BatchScan { table: ijs_t, columns: [ijs_t.k, ijs_t.v], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(ijs_t.k) }
+          └─BatchScan { table: ijs_t, columns: [ijs_t.k, ijs_t.v], distribution: SomeShard }
   table_row_counts:
     ijs_t: 1000
     ijs_u: 100000
@@ -307,7 +329,8 @@
     └─BatchHashJoin { type: LeftSemi, predicate: $expr1 = sum0(count), output: [ijs_t.id, ijs_t.k, ijs_t.v] }
       ├─BatchExchange { order: [], dist: HashShard($expr1) }
       │ └─BatchProject { exprs: [ijs_t.id, ijs_t.k, ijs_t.v, ijs_t.k::Int64 as $expr1] }
-      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │   └─BatchFilter { predicate: IsNotNull(ijs_t.k::Int64) }
+      │     └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchExchange { order: [], dist: HashShard(sum0(count)) }
         └─BatchSimpleAgg { aggs: [sum0(count)] }
           └─BatchExchange { order: [], dist: Single }
@@ -324,20 +347,13 @@
     select s.id, s.v from (select id, v, 1 as one from ijs_t union all select id, w, 1 as one from ijs_u) s
     join (values (1)) as c(x) on s.one = c.x and s.v = any(array[1, 2, 3]);
   batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: 1:Int32 = *VALUES*_0.column_0, output: [ijs_t.id, ijs_t.v] }
-      ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
-      │ └─BatchUnion { all: true }
-      │   ├─BatchExchange { order: [], dist: Single }
-      │   │ └─BatchProject { exprs: [ijs_t.id, ijs_t.v, 1:Int32] }
-      │   │   └─BatchFilter { predicate: Some((ijs_t.v = ARRAY[1, 2, 3]:List(Int32))) }
-      │   │     └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
-      │   └─BatchExchange { order: [], dist: Single }
-      │     └─BatchProject { exprs: [ijs_u.id, ijs_u.w, 1:Int32] }
-      │       └─BatchFilter { predicate: Some((ijs_u.w = ARRAY[1, 2, 3]:List(Int32))) }
-      │         └─BatchScan { table: ijs_u, columns: [ijs_u.id, ijs_u.w], distribution: UpstreamHashShard(ijs_u.id) }
-      └─BatchExchange { order: [], dist: HashShard(*VALUES*_0.column_0) }
-        └─BatchValues { rows: [[1:Int32]] }
+    BatchUnion { all: true }
+    ├─BatchExchange { order: [], dist: Single }
+    │ └─BatchFilter { predicate: Some((ijs_t.v = ARRAY[1, 2, 3]:List(Int32))) }
+    │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+    └─BatchExchange { order: [], dist: Single }
+      └─BatchFilter { predicate: Some((ijs_u.w = ARRAY[1, 2, 3]:List(Int32))) }
+        └─BatchScan { table: ijs_u, columns: [ijs_u.id, ijs_u.w], distribution: UpstreamHashShard(ijs_u.id) }
 - name: kept and folded by the reductions on keys and constants, the filter reaches the scans
   before:
   - tables
@@ -377,12 +393,14 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: ijs_t.v = max(max(ijs_u.w)), output: [ijs_t.id, ijs_t.k, ijs_t.v] }
       ├─BatchExchange { order: [], dist: HashShard(ijs_t.v) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(ijs_t.v) }
+      │   └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
       └─BatchExchange { order: [], dist: HashShard(max(max(ijs_u.w))) }
-        └─BatchSimpleAgg { aggs: [max(max(ijs_u.w))] }
-          └─BatchExchange { order: [], dist: Single }
-            └─BatchSimpleAgg { aggs: [max(ijs_u.w)] }
-              └─BatchScan { table: ijs_u, columns: [ijs_u.w], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(max(max(ijs_u.w))) }
+          └─BatchSimpleAgg { aggs: [max(max(ijs_u.w))] }
+            └─BatchExchange { order: [], dist: Single }
+              └─BatchSimpleAgg { aggs: [max(ijs_u.w)] }
+                └─BatchScan { table: ijs_u, columns: [ijs_u.w], distribution: SomeShard }
 - name: kept, the other side is a one-row VALUES compared with a column
   before:
   - tables
@@ -391,8 +409,5 @@
     select t.* from ijs_t t join (values (1)) as c(x) on t.k = c.x;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: ijs_t.k = *VALUES*_0.column_0, output: [ijs_t.id, ijs_t.k, ijs_t.v] }
-      ├─BatchExchange { order: [], dist: HashShard(ijs_t.k) }
-      │ └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }
-      └─BatchExchange { order: [], dist: HashShard(*VALUES*_0.column_0) }
-        └─BatchValues { rows: [[1:Int32]] }
+    └─BatchFilter { predicate: (ijs_t.k = 1:Int32) }
+      └─BatchScan { table: ijs_t, columns: [ijs_t.id, ijs_t.k, ijs_t.v], distribution: UpstreamHashShard(ijs_t.id) }

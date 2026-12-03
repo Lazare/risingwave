@@ -51,22 +51,23 @@
       │ └─BatchScan { table: r, columns: [r.id, r.c1, r.arr], distribution: UpstreamHashShard(r.id) }
       └─BatchExchange { order: [], dist: HashShard($expr2) }
         └─BatchProject { exprs: [a.x, string_agg(b.y, ',':Varchar order_by(b.y ASC)), c.z, Coalesce($expr1, c.rid) as $expr2] }
-          └─BatchHashJoin { type: FullOuter, predicate: $expr1 = c.rid, output: all }
-            ├─BatchExchange { order: [], dist: HashShard($expr1) }
-            │ └─BatchProject { exprs: [a.x, string_agg(b.y, ',':Varchar order_by(b.y ASC)), Coalesce(a.rid, b.rid) as $expr1] }
-            │   └─BatchFilter { predicate: IsNotNull(Coalesce(a.rid, b.rid)) }
-            │     └─BatchHashJoin { type: FullOuter, predicate: a.rid = b.rid, output: all }
-            │       ├─BatchExchange { order: [], dist: HashShard(a.rid) }
-            │       │ └─BatchFilter { predicate: IsNotNull(a.rid) }
-            │       │   └─BatchScan { table: a, columns: [a.rid, a.x], distribution: SomeShard }
-            │       └─BatchHashAgg { group_key: [b.rid], aggs: [string_agg(b.y, ',':Varchar order_by(b.y ASC))] }
-            │         └─BatchExchange { order: [], dist: HashShard(b.rid) }
-            │           └─BatchProject { exprs: [b.rid, b.y, ',':Varchar] }
-            │             └─BatchFilter { predicate: IsNotNull(b.rid) }
-            │               └─BatchScan { table: b, columns: [b.rid, b.y], distribution: SomeShard }
-            └─BatchExchange { order: [], dist: HashShard(c.rid) }
-              └─BatchFilter { predicate: IsNotNull(c.rid) }
-                └─BatchScan { table: c, columns: [c.rid, c.z], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(Coalesce($expr1, c.rid)) }
+            └─BatchHashJoin { type: FullOuter, predicate: $expr1 = c.rid, output: all }
+              ├─BatchExchange { order: [], dist: HashShard($expr1) }
+              │ └─BatchProject { exprs: [a.x, string_agg(b.y, ',':Varchar order_by(b.y ASC)), Coalesce(a.rid, b.rid) as $expr1] }
+              │   └─BatchFilter { predicate: IsNotNull(Coalesce(a.rid, b.rid)) }
+              │     └─BatchHashJoin { type: FullOuter, predicate: a.rid = b.rid, output: all }
+              │       ├─BatchExchange { order: [], dist: HashShard(a.rid) }
+              │       │ └─BatchFilter { predicate: IsNotNull(a.rid) }
+              │       │   └─BatchScan { table: a, columns: [a.rid, a.x], distribution: SomeShard }
+              │       └─BatchHashAgg { group_key: [b.rid], aggs: [string_agg(b.y, ',':Varchar order_by(b.y ASC))] }
+              │         └─BatchExchange { order: [], dist: HashShard(b.rid) }
+              │           └─BatchProject { exprs: [b.rid, b.y, ',':Varchar] }
+              │             └─BatchFilter { predicate: IsNotNull(b.rid) }
+              │               └─BatchScan { table: b, columns: [b.rid, b.y], distribution: SomeShard }
+              └─BatchExchange { order: [], dist: HashShard(c.rid) }
+                └─BatchFilter { predicate: IsNotNull(c.rid) }
+                  └─BatchScan { table: c, columns: [c.rid, c.z], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, c1, arr, x, ys, z, a.aid(hidden), b.rid(hidden), a.rid(hidden), c.cid(hidden), $expr1(hidden), c.rid(hidden)], stream_key: [id, a.aid, b.rid, a.rid, c.cid, $expr1, c.rid], pk_columns: [id, a.aid, b.rid, a.rid, c.cid, $expr1, c.rid], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(r.id, a.aid, b.rid, a.rid, c.cid, $expr1, c.rid) }

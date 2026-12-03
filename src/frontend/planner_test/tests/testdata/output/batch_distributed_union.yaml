@@ -39,11 +39,14 @@
       ├─BatchExchange { order: [], dist: HashShard(a.k) }
       │ └─BatchUnion { all: true }
       │   ├─BatchExchange { order: [], dist: Single }
-      │   │ └─BatchScan { table: a, columns: [a.k], distribution: SomeShard }
+      │   │ └─BatchFilter { predicate: IsNotNull(a.k) }
+      │   │   └─BatchScan { table: a, columns: [a.k], distribution: SomeShard }
       │   └─BatchExchange { order: [], dist: Single }
-      │     └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(c.k) }
+      │       └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(d.k) }
-        └─BatchScan { table: d, columns: [d.k, d.w], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(d.k) }
+          └─BatchScan { table: d, columns: [d.k, d.w], distribution: SomeShard }
 - name: hash aggregation over a union of scans
   before:
   - setup
@@ -220,9 +223,11 @@
       └─BatchUnion { all: true }
         ├─BatchHashJoin { type: Inner, predicate: a.k = b.k, output: [a.k] }
         │ ├─BatchExchange { order: [], dist: HashShard(a.k) }
-        │ │ └─BatchScan { table: a, columns: [a.k], distribution: SomeShard }
+        │ │ └─BatchFilter { predicate: IsNotNull(a.k) }
+        │ │   └─BatchScan { table: a, columns: [a.k], distribution: SomeShard }
         │ └─BatchExchange { order: [], dist: HashShard(b.k) }
-        │   └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
+        │   └─BatchFilter { predicate: IsNotNull(b.k) }
+        │     └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(c.k) }
           └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
 - name: an input that is values
@@ -320,11 +325,14 @@
     └─BatchHashJoin { type: Inner, predicate: a.k = d.k, output: [a.k, d.w] }
       ├─BatchUnion { all: true }
       │ ├─BatchExchange { order: [], dist: HashShard(a.k) }
-      │ │ └─BatchScan { table: a, columns: [a.k], distribution: SomeShard }
+      │ │ └─BatchFilter { predicate: IsNotNull(a.k) }
+      │ │   └─BatchScan { table: a, columns: [a.k], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: HashShard(c.k) }
-      │   └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.k) }
+      │     └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(d.k) }
-        └─BatchScan { table: d, columns: [d.k, d.w], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(d.k) }
+          └─BatchScan { table: d, columns: [d.k, d.w], distribution: SomeShard }
 - name: hash join of two unions
   before:
   - setup
@@ -335,14 +343,18 @@
     └─BatchHashJoin { type: Inner, predicate: a.k = b.k, output: [a.k, a.v, b.v] }
       ├─BatchUnion { all: true }
       │ ├─BatchExchange { order: [], dist: HashShard(a.k) }
-      │ │ └─BatchScan { table: a, columns: [a.k, a.v], distribution: SomeShard }
+      │ │ └─BatchFilter { predicate: IsNotNull(a.k) }
+      │ │   └─BatchScan { table: a, columns: [a.k, a.v], distribution: SomeShard }
       │ └─BatchExchange { order: [], dist: HashShard(c.k) }
-      │   └─BatchScan { table: c, columns: [c.k, c.v], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(c.k) }
+      │     └─BatchScan { table: c, columns: [c.k, c.v], distribution: SomeShard }
       └─BatchUnion { all: true }
         ├─BatchExchange { order: [], dist: HashShard(b.k) }
-        │ └─BatchScan { table: b, columns: [b.k, b.v], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(b.k) }
+        │   └─BatchScan { table: b, columns: [b.k, b.v], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(c.k) }
-          └─BatchScan { table: c, columns: [c.k, c.v], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(c.k) }
+            └─BatchScan { table: c, columns: [c.k, c.v], distribution: SomeShard }
 - name: lookup join over a union
   before:
   - setup
@@ -353,9 +365,11 @@
     └─BatchLookupJoin { type: Inner, predicate: b.k = a.id, output: [b.k, a.v], lookup table: a }
       └─BatchUnion { all: true }
         ├─BatchExchange { order: [], dist: UpstreamHashShard(b.k) }
-        │ └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(b.k) }
+        │   └─BatchScan { table: b, columns: [b.k], distribution: SomeShard }
         └─BatchExchange { order: [], dist: UpstreamHashShard(c.k) }
-          └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(c.k) }
+            └─BatchScan { table: c, columns: [c.k], distribution: SomeShard }
 - name: window over a union
   before:
   - setup

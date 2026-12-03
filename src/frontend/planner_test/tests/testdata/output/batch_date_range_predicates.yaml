@@ -5,10 +5,11 @@
     create table drp_d (d date primary key, v int);
     create table drp_tz (tz timestamptz primary key, v int);
     create table drp_x (id int primary key, ts timestamp, d date, tz timestamptz);
-- name: variable off by default
+- name: variable off
   before:
   - tables
   sql: |
+    set batch_date_range_predicates = false;
     select * from drp_ts where date_trunc('month', ts) = '2024-05-01 00:00:00';
   batch_plan: |-
     BatchExchange { order: [], dist: Single }

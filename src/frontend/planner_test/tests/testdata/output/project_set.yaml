@@ -148,11 +148,13 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: Unnest($0) = Unnest($0), output: [Unnest($0)] }
       ├─BatchExchange { order: [], dist: HashShard(Unnest($0)) }
-      │ └─BatchProjectSet { select_list: [Unnest($0)] }
-      │   └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(Unnest($0)) }
+      │   └─BatchProjectSet { select_list: [Unnest($0)] }
+      │     └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(Unnest($0)) }
-        └─BatchProjectSet { select_list: [Unnest($0)] }
-          └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(Unnest($0)) }
+          └─BatchProjectSet { select_list: [Unnest($0)] }
+            └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [unnest, t._row_id(hidden), _rw_projected_row_id(hidden), t._row_id#1(hidden), _rw_projected_row_id#1(hidden)], stream_key: [t._row_id, _rw_projected_row_id, t._row_id#1, _rw_projected_row_id#1, unnest], pk_columns: [t._row_id, _rw_projected_row_id, t._row_id#1, _rw_projected_row_id#1, unnest], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(Unnest($0), t._row_id, _rw_projected_row_id, t._row_id, _rw_projected_row_id) }

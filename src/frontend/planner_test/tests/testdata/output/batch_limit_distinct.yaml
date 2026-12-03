@@ -73,9 +73,11 @@
         └─BatchLimitDistinct { group_key: [t1.a], limit: 3 }
           └─BatchHashJoin { type: Inner, predicate: t1.a = t2.a, output: [t1.a] }
             ├─BatchExchange { order: [], dist: HashShard(t1.a) }
-            │ └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
+            │ └─BatchFilter { predicate: IsNotNull(t1.a) }
+            │   └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
             └─BatchExchange { order: [], dist: HashShard(t2.a) }
-              └─BatchScan { table: t2, columns: [t2.a], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(t2.a) }
+                └─BatchScan { table: t2, columns: [t2.a], distribution: SomeShard }
 - name: union with a limit
   before:
   - setup
@@ -141,8 +143,7 @@
     BatchLimit { limit: 3, offset: 0 }
     └─BatchExchange { order: [], dist: Single, sequential: true }
       └─BatchLimit { limit: 3, offset: 0 }
-        └─BatchSortAgg { group_key: [l.id], aggs: [internal_last_seen_value(l.k)] }
-          └─BatchScan { table: l, columns: [l.id, l.k], distribution: UpstreamHashShard(l.id) }
+        └─BatchScan { table: l, columns: [l.id, l.k], limit: 3, distribution: UpstreamHashShard(l.id) }
 - name: kept - aggregation with calls
   before:
   - setup

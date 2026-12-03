@@ -15,9 +15,10 @@
   expected_outputs: []
 
 # The variable is off by default: nothing changes.
-- name: off by default - exists with order by and limit 1
+- name: off - exists with order by and limit 1
   before: [setup_off]
   sql: |
+    set batch_simplify_exists_subquery = false;
     select t.id from t where exists (select 1 from u where u.k = t.k order by u.ts desc limit 1);
   expected_outputs:
   - batch_plan

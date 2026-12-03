@@ -27,9 +27,10 @@
     create table t (k int primary key, a int, b int, x varchar, y varchar, flag boolean, ts timestamptz);
   expected_outputs: []
 
-- name: off by default - each branch scans the table
+- name: off - each branch scans the table
   before: [setup_off]
   sql: |
+    set streaming_merge_union_scans = false;
     select a, x from t where a > 0
     union all
     select b, y from t where b > 0;

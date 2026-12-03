@@ -1127,8 +1127,20 @@ set streaming_prune_empty_relation = false;
 statement ok
 set streaming_simplify_on_unique_key = false;
 
+statement ok
+set streaming_simplify_null_join_keys = false;
+
+statement ok
+set streaming_fold_null_contradictions = false;
+
 statement error LIMIT 0 in streaming mode
 create materialized view per_limit0_off as select v1, v2 from per_t order by v1 limit 0;
+
+statement ok
+set streaming_simplify_null_join_keys = true;
+
+statement ok
+set streaming_fold_null_contradictions = true;
 
 statement ok
 set streaming_prune_empty_relation = true;

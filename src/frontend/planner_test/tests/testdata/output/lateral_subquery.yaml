@@ -30,12 +30,16 @@
       ├─BatchExchange { order: [], dist: HashShard(salesperson.id, max(all_sales.amount)) }
       │ └─BatchHashJoin { type: Inner, predicate: salesperson.id = all_sales.salesperson_id, output: [salesperson.id, salesperson.name, max(all_sales.amount)] }
       │   ├─BatchExchange { order: [], dist: HashShard(salesperson.id) }
-      │   │ └─BatchScan { table: salesperson, columns: [salesperson.id, salesperson.name], distribution: SomeShard }
-      │   └─BatchHashAgg { group_key: [all_sales.salesperson_id], aggs: [max(all_sales.amount)] }
-      │     └─BatchExchange { order: [], dist: HashShard(all_sales.salesperson_id) }
-      │       └─BatchScan { table: all_sales, columns: [all_sales.salesperson_id, all_sales.amount], distribution: SomeShard }
+      │   │ └─BatchFilter { predicate: IsNotNull(salesperson.id) }
+      │   │   └─BatchScan { table: salesperson, columns: [salesperson.id, salesperson.name], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(max(all_sales.amount)) }
+      │     └─BatchHashAgg { group_key: [all_sales.salesperson_id], aggs: [max(all_sales.amount)] }
+      │       └─BatchExchange { order: [], dist: HashShard(all_sales.salesperson_id) }
+      │         └─BatchFilter { predicate: IsNotNull(all_sales.salesperson_id) }
+      │           └─BatchScan { table: all_sales, columns: [all_sales.salesperson_id, all_sales.amount], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(all_sales.salesperson_id, all_sales.amount) }
-        └─BatchScan { table: all_sales, columns: [all_sales.salesperson_id, all_sales.customer_name, all_sales.amount], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(all_sales.salesperson_id) AND IsNotNull(all_sales.amount) }
+          └─BatchScan { table: all_sales, columns: [all_sales.salesperson_id, all_sales.customer_name, all_sales.amount], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [name, amount, customer_name, salesperson._row_id(hidden), salesperson.id(hidden), all_sales._row_id(hidden)], stream_key: [salesperson._row_id, salesperson.id, all_sales._row_id, amount], pk_columns: [salesperson._row_id, salesperson.id, all_sales._row_id, amount], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(max(all_sales.amount), salesperson._row_id, salesperson.id, all_sales._row_id) }
@@ -69,9 +73,10 @@
     AS max_sale;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: salesperson.id IS NOT DISTINCT FROM all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name] }
+    └─BatchHashJoin { type: Inner, predicate: salesperson.id = all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name] }
       ├─BatchExchange { order: [], dist: HashShard(salesperson.id) }
-      │ └─BatchScan { table: salesperson, columns: [salesperson.id, salesperson.name], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(salesperson.id) }
+      │   └─BatchScan { table: salesperson, columns: [salesperson.id, salesperson.name], distribution: SomeShard }
       └─BatchGroupTopN { order: [all_sales.amount DESC], limit: 1, offset: 0, group_key: [all_sales.salesperson_id] }
         └─BatchExchange { order: [], dist: HashShard(all_sales.salesperson_id) }
           └─BatchProject { exprs: [all_sales.salesperson_id, all_sales.amount, all_sales.customer_name] }
@@ -80,7 +85,7 @@
   stream_plan: |-
     StreamMaterialize { columns: [name, amount, customer_name, salesperson._row_id(hidden), salesperson.id(hidden), all_sales.salesperson_id(hidden)], stream_key: [salesperson._row_id, salesperson.id], pk_columns: [salesperson._row_id, salesperson.id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(salesperson._row_id, salesperson.id) }
-      └─StreamHashJoin { type: Inner, predicate: salesperson.id IS NOT DISTINCT FROM all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name, salesperson._row_id, salesperson.id, all_sales.salesperson_id] }
+      └─StreamHashJoin { type: Inner, predicate: salesperson.id = all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name, salesperson._row_id, salesperson.id, all_sales.salesperson_id] }
         ├─StreamExchange { dist: HashShard(salesperson.id) }
         │ └─StreamTableScan { table: salesperson, columns: [salesperson.id, salesperson.name, salesperson._row_id], stream_scan_type: SnapshotBackfill, stream_key: [salesperson._row_id], pk: [_row_id], dist: UpstreamHashShard(salesperson._row_id) }
         └─StreamProject { exprs: [all_sales.salesperson_id, all_sales.amount, all_sales.customer_name] }
@@ -108,7 +113,7 @@
     AS max_sale on true;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: salesperson.id IS NOT DISTINCT FROM all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name] }
+    └─BatchHashJoin { type: LeftOuter, predicate: salesperson.id = all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name] }
       ├─BatchExchange { order: [], dist: HashShard(salesperson.id) }
       │ └─BatchScan { table: salesperson, columns: [salesperson.id, salesperson.name], distribution: SomeShard }
       └─BatchGroupTopN { order: [all_sales.amount DESC], limit: 1, offset: 0, group_key: [all_sales.salesperson_id] }
@@ -119,7 +124,7 @@
   stream_plan: |-
     StreamMaterialize { columns: [name, amount, customer_name, salesperson._row_id(hidden), salesperson.id(hidden), all_sales.salesperson_id(hidden)], stream_key: [salesperson._row_id, salesperson.id], pk_columns: [salesperson._row_id, salesperson.id], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(salesperson._row_id, salesperson.id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: salesperson.id IS NOT DISTINCT FROM all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name, salesperson._row_id, salesperson.id, all_sales.salesperson_id] }
+      └─StreamHashJoin { type: LeftOuter, predicate: salesperson.id = all_sales.salesperson_id, output: [salesperson.name, all_sales.amount, all_sales.customer_name, salesperson._row_id, salesperson.id, all_sales.salesperson_id] }
         ├─StreamExchange { dist: HashShard(salesperson.id) }
         │ └─StreamTableScan { table: salesperson, columns: [salesperson.id, salesperson.name, salesperson._row_id], stream_scan_type: SnapshotBackfill, stream_key: [salesperson._row_id], pk: [_row_id], dist: UpstreamHashShard(salesperson._row_id) }
         └─StreamProject { exprs: [all_sales.salesperson_id, all_sales.amount, all_sales.customer_name] }
@@ -356,7 +361,7 @@
         │ └─StreamTableScan { table: t2, columns: [t2.c5, t2.c6, t2.c7, t2.c8, t2.c1, t2._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t2._row_id], pk: [_row_id], dist: UpstreamHashShard(t2._row_id) }
         └─StreamProject { exprs: [t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1, Case((count($expr4) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8))) = 0:Int64), null:Decimal, sum($expr4) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8)))) as $expr5, Case((count(t1.c2) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8))) = 0:Int64), null:Decimal, sum(t1.c2) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8)))) as $expr6] }
           └─StreamHashAgg { group_key: [t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1], aggs: [sum($expr4) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8))), sum(t1.c2) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8))), count($expr4) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8))), count(t1.c2) filter(((t2.c7 * t1.c3) <= (t2.c7 * t2.c8))), count] }
-            └─StreamHashJoin { type: LeftOuter, predicate: t2.c7 IS NOT DISTINCT FROM t2.c7 AND t2.c8 IS NOT DISTINCT FROM t2.c8 AND t2.c7 IS NOT DISTINCT FROM t2.c7 AND t2.c8 IS NOT DISTINCT FROM t2.c8 AND t2.c5 IS NOT DISTINCT FROM t2.c5 AND t2.c1 IS NOT DISTINCT FROM t2.c1, output: [t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1, t1.c3, $expr4, t1.c2, t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1, t1._row_id, $expr1] }
+            └─StreamHashJoin { type: LeftOuter, predicate: t2.c7 IS NOT DISTINCT FROM t2.c7 AND t2.c8 IS NOT DISTINCT FROM t2.c8 AND t2.c7 IS NOT DISTINCT FROM t2.c7 AND t2.c8 IS NOT DISTINCT FROM t2.c8 AND t2.c5 = t2.c5 AND t2.c1 = t2.c1, output: [t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1, t1.c3, $expr4, t1.c2, t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1, t1._row_id, $expr1] }
               ├─StreamExchange { dist: HashShard(t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1) }
               │ └─StreamProject { exprs: [t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1], noop_update_hint: true }
               │   └─StreamHashAgg { group_key: [t2.c7, t2.c8, t2.c7, t2.c8, t2.c5, t2.c1], aggs: [count] }
@@ -389,19 +394,12 @@
     )d on true;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: '2024-06-20 19:01:00+00:00':Timestamptz IS NOT DISTINCT FROM '2024-06-20 19:01:00+00:00':Timestamptz AND 1:Int32 IS NOT DISTINCT FROM 1:Int32, output: ['2024-06-20 19:01:00+00:00':Timestamptz, r.ts, r.src_id, r.dev_id] }
-      ├─BatchExchange { order: [], dist: HashShard('2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32) }
-      │ └─BatchValues { rows: [['2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32]] }
-      └─BatchExchange { order: [], dist: HashShard('2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32) }
-        └─BatchGroupTopN { order: [r.src_id ASC, r.dev_id ASC, r.ts DESC], limit: 1, offset: 0, group_key: ['2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32, r.src_id, r.dev_id] }
-          └─BatchExchange { order: [], dist: HashShard('2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32, r.src_id, r.dev_id) }
-            └─BatchHashJoin { type: Inner, predicate: 1:Int32 = r.src_id AND (r.ts <= '2024-06-20 19:01:00+00:00':Timestamptz), output: all }
-              ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
-              │ └─BatchHashAgg { group_key: ['2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32], aggs: [] }
-              │   └─BatchExchange { order: [], dist: HashShard('2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32) }
-              │     └─BatchValues { rows: [['2024-06-20 19:01:00+00:00':Timestamptz, 1:Int32]] }
-              └─BatchExchange { order: [], dist: HashShard(r.src_id) }
-                └─BatchScan { table: r, columns: [r.ts, r.src_id, r.dev_id], distribution: SomeShard }
+    └─BatchProject { exprs: ['2024-06-20 19:01:00+00:00':Timestamptz, r.ts, r.src_id, r.dev_id] }
+      └─BatchGroupTopN { order: [r.ts DESC], limit: 1, offset: 0, group_key: ['2024-06-20 19:01:00+00:00':Timestamptz, r.src_id, r.src_id, r.dev_id] }
+        └─BatchExchange { order: [], dist: HashShard('2024-06-20 19:01:00+00:00':Timestamptz, r.src_id, r.src_id, r.dev_id) }
+          └─BatchProject { exprs: ['2024-06-20 19:01:00+00:00':Timestamptz, r.src_id, r.ts, r.src_id, r.dev_id] }
+            └─BatchFilter { predicate: (1:Int32 = r.src_id) AND (r.ts <= '2024-06-20 19:01:00+00:00':Timestamptz) AND (r.src_id = 1:Int32) }
+              └─BatchScan { table: r, columns: [r.ts, r.src_id, r.dev_id], distribution: SomeShard }
 - name: lateral join with CTE
   sql: |
     create table t1(x int, y int);
@@ -411,9 +409,10 @@
     );
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: Inner, predicate: t1.y IS NOT DISTINCT FROM t2.y, output: [t1.x, t1.y, t2.x] }
+    └─BatchHashJoin { type: Inner, predicate: t1.y = t2.y, output: [t1.x, t1.y, t2.x] }
       ├─BatchExchange { order: [], dist: HashShard(t1.y) }
-      │ └─BatchScan { table: t1, columns: [t1.x, t1.y], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(t1.y) }
+      │   └─BatchScan { table: t1, columns: [t1.x, t1.y], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(t2.y) }
         └─BatchFilter { predicate: IsNotNull(t2.y) }
           └─BatchScan { table: t2, columns: [t2.x, t2.y], distribution: SomeShard }
@@ -457,33 +456,25 @@
     ) t2 ON TRUE;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: t1.price_at IS NOT DISTINCT FROM t1.price_at AND t1.qid IS NOT DISTINCT FROM t1.qid, output: [t1.price_at, t1.qid, t1.price, t1.currency, t2.ex_date, t2.factor] }
+    └─BatchHashJoin { type: LeftOuter, predicate: t1.price_at IS NOT DISTINCT FROM t1.price_at AND t1.qid = t1.qid, output: [t1.price_at, t1.qid, t1.price, t1.currency, t2.ex_date, t2.factor] }
       ├─BatchExchange { order: [], dist: HashShard(t1.price_at, t1.qid) }
       │ └─BatchScan { table: t1, columns: [t1.price_at, t1.qid, t1.price, t1.currency], distribution: SomeShard }
       └─BatchGroupTopN { order: [t2.ex_date ASC], limit: 1, offset: 0, group_key: [t1.price_at, t1.qid] }
         └─BatchExchange { order: [], dist: HashShard(t1.price_at, t1.qid) }
-          └─BatchHashJoin { type: LeftSemi, predicate: t1.price_at = max(t3.price_at) AND t2.ex_date IS NOT DISTINCT FROM t2.ex_date AND t2.qid IS NOT DISTINCT FROM t2.qid AND t1.price_at IS NOT DISTINCT FROM t1.price_at AND t1.qid IS NOT DISTINCT FROM internal_last_seen_value(t1.qid), output: [t1.price_at, t1.qid, t2.ex_date, t2.factor] }
+          └─BatchHashJoin { type: LeftSemi, predicate: t1.price_at = max(t3.price_at) AND t2.ex_date IS NOT DISTINCT FROM t2.ex_date AND t2.qid = t2.qid AND t1.price_at = t1.price_at AND t1.qid = internal_last_seen_value(t1.qid), output: [t1.price_at, t1.qid, t2.ex_date, t2.factor] }
             ├─BatchExchange { order: [], dist: HashShard(t2.qid) }
             │ └─BatchHashJoin { type: Inner, predicate: t1.qid = t2.qid, output: all }
             │   ├─BatchExchange { order: [], dist: HashShard(t1.qid) }
             │   │ └─BatchHashAgg { group_key: [t1.price_at, t1.qid], aggs: [] }
             │   │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t1.qid) }
-            │   │     └─BatchScan { table: t1, columns: [t1.price_at, t1.qid], distribution: SomeShard }
+            │   │     └─BatchFilter { predicate: IsNotNull(t1.price_at) AND IsNotNull(t1.qid) }
+            │   │       └─BatchScan { table: t1, columns: [t1.price_at, t1.qid], distribution: SomeShard }
             │   └─BatchExchange { order: [], dist: HashShard(t2.qid) }
-            │     └─BatchScan { table: t2, columns: [t2.ex_date, t2.qid, t2.factor], distribution: SomeShard }
-            └─BatchHashAgg { group_key: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid], aggs: [max(t3.price_at)] }
-              └─BatchHashJoin { type: LeftOuter, predicate: t2.ex_date IS NOT DISTINCT FROM t2.ex_date AND t2.qid IS NOT DISTINCT FROM t2.qid AND t1.price_at IS NOT DISTINCT FROM t1.price_at AND internal_last_seen_value(t1.qid) IS NOT DISTINCT FROM internal_last_seen_value(t1.qid), output: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, t3.price_at] }
-                ├─BatchExchange { order: [], dist: HashShard(t2.qid) }
-                │ └─BatchHashAgg { group_key: [t1.price_at, t2.ex_date, t2.qid], aggs: [internal_last_seen_value(t1.qid)] }
-                │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t2.ex_date, t2.qid) }
-                │     └─BatchHashJoin { type: Inner, predicate: t1.qid = t2.qid, output: all }
-                │       ├─BatchExchange { order: [], dist: HashShard(t1.qid) }
-                │       │ └─BatchHashAgg { group_key: [t1.price_at, t1.qid], aggs: [] }
-                │       │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t1.qid) }
-                │       │     └─BatchScan { table: t1, columns: [t1.price_at, t1.qid], distribution: SomeShard }
-                │       └─BatchExchange { order: [], dist: HashShard(t2.qid) }
-                │         └─BatchScan { table: t2, columns: [t2.ex_date, t2.qid], distribution: SomeShard }
-                └─BatchHashJoin { type: Inner, predicate: t2.qid = t3.qid AND (t3.price_at < t2.ex_date), output: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, t3.price_at] }
+            │     └─BatchFilter { predicate: IsNotNull(t2.qid) }
+            │       └─BatchScan { table: t2, columns: [t2.ex_date, t2.qid, t2.factor], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(max(t3.price_at)) }
+              └─BatchHashAgg { group_key: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid], aggs: [max(t3.price_at)] }
+                └─BatchHashJoin { type: LeftOuter, predicate: t2.ex_date = t2.ex_date AND t2.qid = t2.qid AND t1.price_at IS NOT DISTINCT FROM t1.price_at AND internal_last_seen_value(t1.qid) = internal_last_seen_value(t1.qid), output: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, t3.price_at] }
                   ├─BatchExchange { order: [], dist: HashShard(t2.qid) }
                   │ └─BatchHashAgg { group_key: [t1.price_at, t2.ex_date, t2.qid], aggs: [internal_last_seen_value(t1.qid)] }
                   │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t2.ex_date, t2.qid) }
@@ -491,21 +482,37 @@
                   │       ├─BatchExchange { order: [], dist: HashShard(t1.qid) }
                   │       │ └─BatchHashAgg { group_key: [t1.price_at, t1.qid], aggs: [] }
                   │       │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t1.qid) }
-                  │       │     └─BatchScan { table: t1, columns: [t1.price_at, t1.qid], distribution: SomeShard }
+                  │       │     └─BatchFilter { predicate: IsNotNull(t1.price_at) AND IsNotNull(t1.qid) }
+                  │       │       └─BatchScan { table: t1, columns: [t1.price_at, t1.qid], distribution: SomeShard }
                   │       └─BatchExchange { order: [], dist: HashShard(t2.qid) }
-                  │         └─BatchScan { table: t2, columns: [t2.ex_date, t2.qid], distribution: SomeShard }
-                  └─BatchExchange { order: [], dist: HashShard(t3.qid) }
-                    └─BatchScan { table: t3, columns: [t3.price_at, t3.qid], distribution: SomeShard }
+                  │         └─BatchFilter { predicate: IsNotNull(t2.qid) }
+                  │           └─BatchScan { table: t2, columns: [t2.ex_date, t2.qid], distribution: SomeShard }
+                  └─BatchHashJoin { type: Inner, predicate: t2.qid = t3.qid AND (t3.price_at < t2.ex_date), output: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, t3.price_at] }
+                    ├─BatchExchange { order: [], dist: HashShard(t2.qid) }
+                    │ └─BatchHashAgg { group_key: [t1.price_at, t2.ex_date, t2.qid], aggs: [internal_last_seen_value(t1.qid)] }
+                    │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t2.ex_date, t2.qid) }
+                    │     └─BatchHashJoin { type: Inner, predicate: t1.qid = t2.qid, output: all }
+                    │       ├─BatchExchange { order: [], dist: HashShard(t1.qid) }
+                    │       │ └─BatchHashAgg { group_key: [t1.price_at, t1.qid], aggs: [] }
+                    │       │   └─BatchExchange { order: [], dist: HashShard(t1.price_at, t1.qid) }
+                    │       │     └─BatchFilter { predicate: IsNotNull(t1.price_at) AND IsNotNull(t1.qid) }
+                    │       │       └─BatchScan { table: t1, columns: [t1.price_at, t1.qid], distribution: SomeShard }
+                    │       └─BatchExchange { order: [], dist: HashShard(t2.qid) }
+                    │         └─BatchFilter { predicate: IsNotNull(t2.qid) }
+                    │           └─BatchScan { table: t2, columns: [t2.ex_date, t2.qid], distribution: SomeShard }
+                    └─BatchExchange { order: [], dist: HashShard(t3.qid) }
+                      └─BatchFilter { predicate: IsNotNull(t3.qid) }
+                        └─BatchScan { table: t3, columns: [t3.price_at, t3.qid], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [price_at, qid, price, currency, ex_date, factor, t1._row_id(hidden), t1.price_at(hidden), t1.qid(hidden)], stream_key: [t1._row_id, price_at, qid], pk_columns: [t1._row_id, price_at, qid], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t1.price_at, t1.qid, t1._row_id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t1.price_at IS NOT DISTINCT FROM t1.price_at AND t1.qid IS NOT DISTINCT FROM t1.qid, output: [t1.price_at, t1.qid, t1.price, t1.currency, t2.ex_date, t2.factor, t1._row_id, t1.price_at, t1.qid] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t1.price_at IS NOT DISTINCT FROM t1.price_at AND t1.qid = t1.qid, output: [t1.price_at, t1.qid, t1.price, t1.currency, t2.ex_date, t2.factor, t1._row_id, t1.price_at, t1.qid] }
         ├─StreamExchange { dist: HashShard(t1.price_at, t1.qid) }
         │ └─StreamTableScan { table: t1, columns: [t1.price_at, t1.qid, t1.price, t1.currency, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
         └─StreamProject { exprs: [t1.price_at, t1.qid, t2.ex_date, t2.factor] }
           └─StreamGroupTopN { order: [t2.ex_date ASC], limit: 1, offset: 0, group_key: [t1.price_at, t1.qid] }
             └─StreamExchange { dist: HashShard(t1.price_at, t1.qid) }
-              └─StreamHashJoin { type: LeftSemi, predicate: t1.price_at = max(t3.price_at) AND t2.ex_date IS NOT DISTINCT FROM t2.ex_date AND t2.qid IS NOT DISTINCT FROM t2.qid AND t1.price_at IS NOT DISTINCT FROM t1.price_at AND t1.qid IS NOT DISTINCT FROM internal_last_seen_value(t1.qid), output: [t1.price_at, t1.qid, t2.ex_date, t2.factor, t2._row_id, t2.qid] }
+              └─StreamHashJoin { type: LeftSemi, predicate: t1.price_at = max(t3.price_at) AND t2.ex_date IS NOT DISTINCT FROM t2.ex_date AND t2.qid = t2.qid AND t1.price_at = t1.price_at AND t1.qid = internal_last_seen_value(t1.qid), output: [t1.price_at, t1.qid, t2.ex_date, t2.factor, t2._row_id, t2.qid] }
                 ├─StreamExchange { dist: HashShard(t2.qid) }
                 │ └─StreamHashJoin { type: Inner, predicate: t1.qid = t2.qid, output: all }
                 │   ├─StreamExchange { dist: HashShard(t1.qid) }
@@ -517,7 +524,7 @@
                 │     └─StreamTableScan { table: t2, columns: [t2.ex_date, t2.qid, t2.factor, t2._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t2._row_id], pk: [_row_id], dist: UpstreamHashShard(t2._row_id) }
                 └─StreamProject { exprs: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, max(t3.price_at)] }
                   └─StreamHashAgg { group_key: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid], aggs: [max(t3.price_at), count] }
-                    └─StreamHashJoin { type: LeftOuter, predicate: t2.ex_date IS NOT DISTINCT FROM t2.ex_date AND t2.qid IS NOT DISTINCT FROM t2.qid AND t1.price_at IS NOT DISTINCT FROM t1.price_at AND internal_last_seen_value(t1.qid) IS NOT DISTINCT FROM internal_last_seen_value(t1.qid), output: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, t3.price_at, t1.price_at, t2.ex_date, t2.qid, t3._row_id] }
+                    └─StreamHashJoin { type: LeftOuter, predicate: t2.ex_date = t2.ex_date AND t2.qid = t2.qid AND t1.price_at IS NOT DISTINCT FROM t1.price_at AND internal_last_seen_value(t1.qid) = internal_last_seen_value(t1.qid), output: [t1.price_at, internal_last_seen_value(t1.qid), t2.ex_date, t2.qid, t3.price_at, t1.price_at, t2.ex_date, t2.qid, t3._row_id] }
                       ├─StreamExchange { dist: HashShard(t2.qid) }
                       │ └─StreamProject { exprs: [t1.price_at, t2.ex_date, t2.qid, internal_last_seen_value(t1.qid)] }
                       │   └─StreamHashAgg { group_key: [t1.price_at, t2.ex_date, t2.qid], aggs: [internal_last_seen_value(t1.qid), count] }

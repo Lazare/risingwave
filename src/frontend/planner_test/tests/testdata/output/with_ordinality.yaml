@@ -169,14 +169,16 @@
       └─BatchHashJoin { type: Inner, predicate: t.x IS NOT DISTINCT FROM t.x, output: all }
         ├─BatchExchange { order: [], dist: HashShard(t.x) }
         │ └─BatchScan { table: t, columns: [t.x, t.arr], distribution: SomeShard }
-        └─BatchExchange { order: [], dist: HashShard(t.x) }
-          └─BatchNestedLoopJoin { type: Inner, predicate: true, output: all }
-            ├─BatchExchange { order: [], dist: Single }
-            │ └─BatchHashAgg { group_key: [t.x], aggs: [] }
-            │   └─BatchExchange { order: [], dist: HashShard(t.x) }
-            │     └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
-            └─BatchValues { rows: [[]] }
-  stream_error: |-
-    Not supported: streaming nested-loop join
-    HINT: The non-equal join in the query requires a nested-loop join executor, which could be very expensive to run. Consider rewriting the query to use dynamic filter as a substitute if possible.
-    See also: https://docs.risingwave.com/processing/sql/dynamic-filters
+        └─BatchHashAgg { group_key: [t.x], aggs: [] }
+          └─BatchExchange { order: [], dist: HashShard(t.x) }
+            └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
+  stream_plan: |-
+    StreamMaterialize { columns: [x, arr, abs, ordinality, t._row_id(hidden)], stream_key: [t._row_id, x], pk_columns: [t._row_id, x], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [t.x, t.arr, Abs(t.x) as $expr1, 1:Int64, t._row_id] }
+      └─StreamHashJoin { type: Inner, predicate: t.x IS NOT DISTINCT FROM t.x, output: [t.x, t.arr, t.x, t._row_id] }
+        ├─StreamExchange { dist: HashShard(t.x) }
+        │ └─StreamTableScan { table: t, columns: [t.x, t.arr, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }
+        └─StreamProject { exprs: [t.x], noop_update_hint: true }
+          └─StreamHashAgg { group_key: [t.x], aggs: [count] }
+            └─StreamExchange { dist: HashShard(t.x) }
+              └─StreamTableScan { table: t, columns: [t.x, t._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t._row_id], pk: [_row_id], dist: UpstreamHashShard(t._row_id) }

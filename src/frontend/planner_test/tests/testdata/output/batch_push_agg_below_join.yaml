@@ -40,9 +40,11 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(f.x), count] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, f.x] }
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-        │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(f.k) }
+        │   └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -87,7 +89,8 @@
           └─BatchExchange { order: [], dist: HashShard(f.k) }
             └─BatchHashAgg { group_key: [f.k, f.y], aggs: [max(f.x)] }
               └─BatchExchange { order: [], dist: HashShard(f.k, f.y) }
-                └─BatchScan { table: f, columns: [f.k, f.x, f.y], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(f.k) }
+                  └─BatchScan { table: f, columns: [f.k, f.x, f.y], distribution: SomeShard }
 - name: exact - two unique sides
   before:
   - setup
@@ -105,7 +108,7 @@
       │         └─BatchScan { table: f, columns: [f.k, f.k2, f.x], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(d2.id) }
         └─BatchProject { exprs: [d2.id, d2.w] }
-          └─BatchFilter { predicate: (d2.ver = 1:Int32) }
+          └─BatchFilter { predicate: IsNotNull(d2.id) AND (d2.ver = 1:Int32) }
             └─BatchScan { table: d2, columns: [d2.id, d2.w, d2.ver], distribution: UpstreamHashShard(d2.id, d2.ver) }
 - name: exact - min of a column of the unique side, filter clause
   before:
@@ -129,7 +132,8 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(f.x)] }
       └─BatchLookupJoin { type: Inner, predicate: f.k = d.id AND (d.region = 3:Int32), output: [f.k, f.x], lookup table: d }
         └─BatchExchange { order: [], dist: UpstreamHashShard(f.k) }
-          └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(f.k) }
+            └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
 - name: exact - the other side is not unique
   before:
   - setup
@@ -142,7 +146,8 @@
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
         │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
 - name: exact - a volatile expression in an aggregate
   before:
   - setup
@@ -151,10 +156,9 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashAgg { group_key: [f.k], aggs: [sum($expr1)] }
-      └─BatchProject { exprs: [f.k, (f.x::Float64 * Random) as $expr1] }
-        └─BatchLookupJoin { type: LeftOuter, predicate: f.k = d.id, output: [f.k, f.x], lookup table: d }
-          └─BatchExchange { order: [], dist: UpstreamHashShard(f.k) }
-            └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+      └─BatchExchange { order: [], dist: HashShard(f.k) }
+        └─BatchProject { exprs: [f.k, (f.x::Float64 * Random) as $expr1] }
+          └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
 - name: exact - no group key
   before:
   - setup
@@ -164,9 +168,7 @@
     BatchSimpleAgg { aggs: [sum0(count)] }
     └─BatchExchange { order: [], dist: Single }
       └─BatchSimpleAgg { aggs: [count] }
-        └─BatchLookupJoin { type: LeftOuter, predicate: f.k = d.id, output: [], lookup table: d }
-          └─BatchExchange { order: [], dist: UpstreamHashShard(f.k) }
-            └─BatchScan { table: f, columns: [f.k], distribution: SomeShard }
+        └─BatchScan { table: f, columns: [], distribution: SomeShard }
 - name: exact - grouped by a column of the optional side only
   before:
   - setup
@@ -188,17 +190,19 @@
     LogicalAgg { group_key: [f.k], aggs: [sum(sum(f.x)), sum0(count), min(min(f.y))] }
     └─LogicalJoin { type: Inner, on: (f.k = e.k), output: [f.k, sum(f.x), count, min(f.y)] }
       ├─LogicalAgg { group_key: [f.k], aggs: [sum(f.x), count, min(f.y)] }
-      │ └─LogicalScan { table: f, columns: [f.k, f.x, f.y] }
-      └─LogicalScan { table: e, columns: [e.k] }
+      │ └─LogicalScan { table: f, columns: [f.k, f.x, f.y], predicate: IsNotNull(f.k) }
+      └─LogicalScan { table: e, columns: [e.k], predicate: IsNotNull(e.k) }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(sum(f.x)), sum0(count), min(min(f.y))] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, sum(f.x), count, min(f.y)] }
         ├─BatchHashAgg { group_key: [f.k], aggs: [sum(f.x), count, min(f.y)] }
         │ └─BatchExchange { order: [], dist: HashShard(f.k) }
-        │   └─BatchScan { table: f, columns: [f.k, f.x, f.y], distribution: SomeShard }
+        │   └─BatchFilter { predicate: IsNotNull(f.k) }
+        │     └─BatchScan { table: f, columns: [f.k, f.x, f.y], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -219,7 +223,8 @@
         │ └─BatchExchange { order: [], dist: HashShard(f.k) }
         │   └─BatchScan { table: f, columns: [f.k, f.x, f.y], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k, e.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k, e.w], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -239,9 +244,11 @@
         ├─BatchHashAgg { group_key: [f.k], aggs: [count, bool_and($expr1), bit_or(f.x)] }
         │ └─BatchExchange { order: [], dist: HashShard(f.k) }
         │   └─BatchProject { exprs: [f.k, (f.x > 0:Int32) as $expr1, f.x] }
-        │     └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+        │     └─BatchFilter { predicate: IsNotNull(f.k) }
+        │       └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -259,9 +266,11 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(f.x)] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, f.x] }
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-        │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(f.k) }
+        │   └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations: []
 - name: partial - inner join, the aggregated side was observed with 3 rows per group (above the inner join limit)
   before:
@@ -273,9 +282,11 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(f.x)] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, f.x] }
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-        │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(f.k) }
+        │   └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -294,9 +305,11 @@
       └─BatchHashAgg { group_key: [f.k, f.x], aggs: [] }
         └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, f.x] }
           ├─BatchExchange { order: [], dist: HashShard(f.k) }
-          │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+          │ └─BatchFilter { predicate: IsNotNull(f.k) }
+          │   └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
           └─BatchExchange { order: [], dist: HashShard(e.k) }
-            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(e.k) }
+              └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -314,9 +327,11 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(f.r)] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, f.r] }
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-        │ └─BatchScan { table: f, columns: [f.k, f.r], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(f.k) }
+        │   └─BatchScan { table: f, columns: [f.k, f.r], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -334,9 +349,11 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(e.w)] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, e.w] }
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-        │ └─BatchScan { table: f, columns: [f.k], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(f.k) }
+        │   └─BatchScan { table: f, columns: [f.k], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k, e.w], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k, e.w], distribution: SomeShard }
   cardinality_observations:
   - sql: select k, count(*) from f group by k
     rows:
@@ -355,6 +372,8 @@
     └─BatchHashAgg { group_key: [f.k], aggs: [sum(f.x)] }
       └─BatchHashJoin { type: Inner, predicate: f.k = e.k, output: [f.k, f.x] }
         ├─BatchExchange { order: [], dist: HashShard(f.k) }
-        │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
+        │ └─BatchFilter { predicate: IsNotNull(f.k) }
+        │   └─BatchScan { table: f, columns: [f.k, f.x], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard(e.k) }
-          └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(e.k) }
+            └─BatchScan { table: e, columns: [e.k], distribution: SomeShard }

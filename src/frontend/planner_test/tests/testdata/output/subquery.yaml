@@ -120,8 +120,8 @@
       ) as t0
     );
   optimized_logical_plan_for_batch: |-
-    LogicalJoin { type: LeftSemi, on: IsNotDistinctFrom(ab.a, t.v1), output: all }
-    ├─LogicalScan { table: ab, columns: [ab.a, ab.b] }
+    LogicalJoin { type: LeftSemi, on: (ab.a = t.v1), output: all }
+    ├─LogicalScan { table: ab, columns: [ab.a, ab.b], predicate: IsNotNull(ab.a) }
     └─LogicalJoin { type: Inner, on: true, output: all }
       ├─LogicalScan { table: bc, columns: [] }
       └─LogicalScan { table: t, columns: [t.v1], predicate: IsNotNull(t.v1) }
@@ -224,10 +224,10 @@
       └─BatchSort { order: [rw_schemas.name ASC, pg_class.relname ASC] }
         └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.relname, pg_class.relowner, pg_class.relkind, rw_schemas.name] }
           ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-          │ └─BatchFilter { predicate: In(pg_class.relkind, 'r':Varchar, 'p':Varchar, 'v':Varchar, 'm':Varchar, 'S':Varchar, 'f':Varchar, '':Varchar) AND PgTableIsVisible(pg_class.oid) }
+          │ └─BatchFilter { predicate: IsNotNull(pg_class.relnamespace) AND In(pg_class.relkind, 'r':Varchar, 'p':Varchar, 'v':Varchar, 'm':Varchar, 'S':Varchar, 'f':Varchar, '':Varchar) AND PgTableIsVisible(pg_class.oid) }
           │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace, pg_class.relowner, pg_class.relkind], distribution: Single }
           └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-            └─BatchFilter { predicate: (rw_schemas.name <> 'pg_catalog':Varchar) AND Not(RegexpEq(rw_schemas.name, '^pg_toast':Varchar)) AND (rw_schemas.name <> 'information_schema':Varchar) }
+            └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name <> 'pg_catalog':Varchar) AND Not(RegexpEq(rw_schemas.name, '^pg_toast':Varchar)) AND (rw_schemas.name <> 'information_schema':Varchar) }
               └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
 - sql: |
     create table auction (date_time date);
@@ -249,9 +249,8 @@
       └─LogicalJoin { type: LeftSemi, on: IsNotDistinctFrom(auction.date_time, auction.date_time), output: all }
         ├─LogicalScan { table: auction, columns: [auction.date_time], predicate: IsNotNull(auction.date_time) }
         └─LogicalAgg { group_key: [auction.date_time], aggs: [] }
-          └─LogicalAgg { group_key: [auction.date_time], aggs: [] }
-            └─LogicalHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: [auction.date_time] }
-              └─LogicalScan { table: auction, columns: [auction.date_time], predicate: IsNotNull(auction.date_time) }
+          └─LogicalHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: [auction.date_time] }
+            └─LogicalScan { table: auction, columns: [auction.date_time], predicate: IsNotNull(auction.date_time) }
   batch_plan: |-
     BatchHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: all }
     └─BatchExchange { order: [], dist: Single }
@@ -261,11 +260,10 @@
           │ └─BatchFilter { predicate: IsNotNull(auction.date_time) }
           │   └─BatchScan { table: auction, columns: [auction.date_time], distribution: SomeShard }
           └─BatchHashAgg { group_key: [auction.date_time], aggs: [] }
-            └─BatchHashAgg { group_key: [auction.date_time], aggs: [] }
-              └─BatchHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: [auction.date_time] }
-                └─BatchExchange { order: [], dist: HashShard(auction.date_time) }
-                  └─BatchFilter { predicate: IsNotNull(auction.date_time) }
-                    └─BatchScan { table: auction, columns: [auction.date_time], distribution: SomeShard }
+            └─BatchHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: [auction.date_time] }
+              └─BatchExchange { order: [], dist: HashShard(auction.date_time) }
+                └─BatchFilter { predicate: IsNotNull(auction.date_time) }
+                  └─BatchScan { table: auction, columns: [auction.date_time], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [date_time, window_start, window_end, auction._row_id(hidden)], stream_key: [auction._row_id, window_start, window_end, date_time], pk_columns: [auction._row_id, window_start, window_end, date_time], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(auction.date_time, window_start, window_end, auction._row_id) }
@@ -277,13 +275,11 @@
         │       └─StreamTableScan { table: auction, columns: [auction.date_time, auction._row_id], stream_scan_type: SnapshotBackfill, stream_key: [auction._row_id], pk: [_row_id], dist: UpstreamHashShard(auction._row_id) }
         └─StreamProject { exprs: [auction.date_time], noop_update_hint: true }
           └─StreamHashAgg { group_key: [auction.date_time], aggs: [count] }
-            └─StreamProject { exprs: [auction.date_time], noop_update_hint: true }
-              └─StreamHashAgg { group_key: [auction.date_time], aggs: [count] }
-                └─StreamExchange { dist: HashShard(auction.date_time) }
-                  └─StreamShare { id: 3 }
-                    └─StreamHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: [auction.date_time, window_start, window_end, auction._row_id] }
-                      └─StreamFilter { predicate: IsNotNull(auction.date_time) }
-                        └─StreamTableScan { table: auction, columns: [auction.date_time, auction._row_id], stream_scan_type: SnapshotBackfill, stream_key: [auction._row_id], pk: [_row_id], dist: UpstreamHashShard(auction._row_id) }
+            └─StreamExchange { dist: HashShard(auction.date_time) }
+              └─StreamShare { id: 3 }
+                └─StreamHopWindow { time_col: auction.date_time, slide: 00:00:01, size: 01:00:00, output: [auction.date_time, window_start, window_end, auction._row_id] }
+                  └─StreamFilter { predicate: IsNotNull(auction.date_time) }
+                    └─StreamTableScan { table: auction, columns: [auction.date_time, auction._row_id], stream_scan_type: SnapshotBackfill, stream_key: [auction._row_id], pk: [_row_id], dist: UpstreamHashShard(auction._row_id) }
 - sql: |
     CREATE TABLE t (v int);
     SELECT 1 FROM t AS t_inner WHERE EXISTS ( SELECT 1 HAVING t_inner.v > 1);
@@ -352,20 +348,22 @@
                           └─LogicalFilter { predicate: (b.b1 = CorrelatedInputRef { index: 0, correlated_id: 1 }) }
                             └─LogicalScan { table: b, columns: [b.b1, b.b2, b._row_id, b._rw_timestamp] }
   optimized_logical_plan_for_batch: |-
-    LogicalJoin { type: Inner, on: IsNotDistinctFrom(a.a1, a.a1) AND (a.a1 = min(b.b1)), output: [a.a1, a.a2] }
-    ├─LogicalScan { table: a, columns: [a.a1, a.a2] }
-    └─LogicalAgg { group_key: [a.a1], aggs: [min(b.b1)] }
-      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(a.a1, a.a1), output: [a.a1, b.b1] }
-        ├─LogicalAgg { group_key: [a.a1], aggs: [] }
-        │ └─LogicalScan { table: a, columns: [a.a1] }
-        └─LogicalJoin { type: Inner, on: (b.b2 = min(b.b1)), output: [a.a1, b.b1] }
-          ├─LogicalScan { table: b, columns: [b.b1, b.b2] }
-          └─LogicalAgg { group_key: [a.a1], aggs: [min(b.b1)] }
-            └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(a.a1, b.b1), output: [a.a1, b.b1] }
-              ├─LogicalAgg { group_key: [a.a1], aggs: [] }
-              │ └─LogicalScan { table: a, columns: [a.a1] }
-              └─LogicalProject { exprs: [b.b1, b.b1] }
-                └─LogicalScan { table: b, columns: [b.b1], predicate: IsNotNull(b.b1) }
+    LogicalJoin { type: Inner, on: (a.a1 = a.a1) AND (a.a1 = min(b.b1)), output: [a.a1, a.a2] }
+    ├─LogicalScan { table: a, columns: [a.a1, a.a2], predicate: IsNotNull(a.a1) }
+    └─LogicalFilter { predicate: IsNotNull(min(b.b1)) }
+      └─LogicalAgg { group_key: [a.a1], aggs: [min(b.b1)] }
+        └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(a.a1, a.a1), output: [a.a1, b.b1] }
+          ├─LogicalAgg { group_key: [a.a1], aggs: [] }
+          │ └─LogicalScan { table: a, columns: [a.a1], predicate: IsNotNull(a.a1) }
+          └─LogicalJoin { type: Inner, on: (b.b2 = min(b.b1)), output: [a.a1, b.b1] }
+            ├─LogicalScan { table: b, columns: [b.b1, b.b2], predicate: IsNotNull(b.b2) }
+            └─LogicalFilter { predicate: IsNotNull(min(b.b1)) }
+              └─LogicalAgg { group_key: [a.a1], aggs: [min(b.b1)] }
+                └─LogicalJoin { type: LeftOuter, on: (a.a1 = b.b1), output: [a.a1, b.b1] }
+                  ├─LogicalAgg { group_key: [a.a1], aggs: [] }
+                  │ └─LogicalScan { table: a, columns: [a.a1], predicate: IsNotNull(a.a1) }
+                  └─LogicalProject { exprs: [b.b1, b.b1] }
+                    └─LogicalScan { table: b, columns: [b.b1], predicate: IsNotNull(b.b1) }
 - name: test subquery in join on condition
   sql: |
     create table a (v1 int, v2 int);
@@ -410,7 +408,7 @@
     LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t1.b, t1.b), output: [t1.a, count(1:Int32)] }
     ├─LogicalScan { table: t1, columns: [t1.a, t1.b] }
     └─LogicalAgg { group_key: [t1.b], aggs: [count(1:Int32)] }
-      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t1.b, t1.b), output: [t1.b, 1:Int32] }
+      └─LogicalJoin { type: LeftOuter, on: (t1.b = t1.b), output: [t1.b, 1:Int32] }
         ├─LogicalAgg { group_key: [t1.b], aggs: [] }
         │ └─LogicalScan { table: t1, columns: [t1.b] }
         └─LogicalProject { exprs: [t1.b, 1:Int32] }
@@ -541,31 +539,23 @@
     create table t(x int[], y int[], k int primary key);
     select *, (select sum(i) from (select unnest(x) i, 1 c) Q where k = c ) as sum_x from t;
   optimized_logical_plan_for_batch: |-
-    LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, internal_last_seen_value(t.x)) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.y, t.k, sum(Unnest($0))] }
+    LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.y, t.k, sum(Unnest($0))] }
     ├─LogicalScan { table: t, columns: [t.x, t.y, t.k] }
-    └─LogicalAgg { group_key: [internal_last_seen_value(t.x), t.k], aggs: [sum(Unnest($0))] }
-      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(internal_last_seen_value(t.x), internal_last_seen_value(t.x)) AND IsNotDistinctFrom(t.k, t.k), output: [internal_last_seen_value(t.x), t.k, Unnest($0)] }
-        ├─LogicalAgg { group_key: [t.k], aggs: [internal_last_seen_value(t.x)] }
-        │ └─LogicalScan { table: t, columns: [t.x, t.k] }
-        └─LogicalProject { exprs: [internal_last_seen_value(t.x), t.k, Unnest($0)] }
+    └─LogicalAgg { group_key: [t.x, t.k], aggs: [sum(Unnest($0))] }
+      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.k, Unnest($0)] }
+        ├─LogicalScan { table: t, columns: [t.x, t.k] }
+        └─LogicalProject { exprs: [t.x, t.k, Unnest($0)] }
           └─LogicalProjectSet { select_list: [$0, $1, Unnest($0)] }
-            └─LogicalJoin { type: Inner, on: true, output: [internal_last_seen_value(t.x), t.k] }
-              ├─LogicalAgg { group_key: [t.k], aggs: [internal_last_seen_value(t.x)] }
-              │ └─LogicalScan { table: t, columns: [t.x, t.k], predicate: (t.k = 1:Int32) }
-              └─LogicalValues { rows: [[]], schema: Schema { fields: [] } }
+            └─LogicalScan { table: t, columns: [t.x, t.k], predicate: (t.k = 1:Int32) }
   optimized_logical_plan_for_stream: |-
-    LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, internal_last_seen_value(t.x)) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.y, t.k, sum(Unnest($0))] }
+    LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.y, t.k, sum(Unnest($0))] }
     ├─LogicalScan { table: t, columns: [t.x, t.y, t.k] }
-    └─LogicalAgg { group_key: [internal_last_seen_value(t.x), t.k], aggs: [sum(Unnest($0))] }
-      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(internal_last_seen_value(t.x), internal_last_seen_value(t.x)) AND IsNotDistinctFrom(t.k, t.k), output: [internal_last_seen_value(t.x), t.k, Unnest($0)] }
-        ├─LogicalAgg { group_key: [t.k], aggs: [internal_last_seen_value(t.x)] }
-        │ └─LogicalScan { table: t, columns: [t.x, t.k] }
-        └─LogicalProject { exprs: [internal_last_seen_value(t.x), t.k, Unnest($0)] }
+    └─LogicalAgg { group_key: [t.x, t.k], aggs: [sum(Unnest($0))] }
+      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.k, Unnest($0)] }
+        ├─LogicalScan { table: t, columns: [t.x, t.k] }
+        └─LogicalProject { exprs: [t.x, t.k, Unnest($0)] }
           └─LogicalProjectSet { select_list: [$0, $1, Unnest($0)] }
-            └─LogicalJoin { type: Inner, on: true, output: [internal_last_seen_value(t.x), t.k] }
-              ├─LogicalAgg { group_key: [t.k], aggs: [internal_last_seen_value(t.x)] }
-              │ └─LogicalScan { table: t, columns: [t.x, t.k], predicate: (t.k = 1:Int32) }
-              └─LogicalValues { rows: [[]], schema: Schema { fields: [] } }
+            └─LogicalScan { table: t, columns: [t.x, t.k], predicate: (t.k = 1:Int32) }
 - name: CorrelatedInputRef in ProjectSet and apply on condition refers to table function.
   sql: |
     create table t(x int[], y int[], k int primary key);
@@ -581,7 +571,7 @@
       └─BatchHashJoin { type: LeftOuter, predicate: integers.i IS NOT DISTINCT FROM integers.i, output: [integers.i, row_number] }
         ├─BatchExchange { order: [], dist: HashShard(integers.i) }
         │ └─BatchScan { table: integers, columns: [integers.i], distribution: SomeShard }
-        └─BatchGroupTopN { order: [integers.i ASC], limit: 1, offset: 0, group_key: [integers.i] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [integers.i] }
           └─BatchProject { exprs: [integers.i, row_number] }
             └─BatchOverWindow { window_functions: [row_number() OVER(PARTITION BY integers.i ORDER BY integers.i ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
               └─BatchExchange { order: [integers.i ASC, integers.i ASC], dist: HashShard(integers.i) }
@@ -617,7 +607,7 @@
         │   │ └─BatchScan { table: integers, columns: [integers.i], distribution: SomeShard }
         │   └─BatchExchange { order: [], dist: Single }
         │     └─BatchScan { table: integers, columns: [], distribution: SomeShard }
-        └─BatchGroupTopN { order: [integers.i ASC], limit: 1, offset: 0, group_key: [integers.i] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [integers.i] }
           └─BatchProject { exprs: [integers.i, row_number] }
             └─BatchOverWindow { window_functions: [row_number() OVER(PARTITION BY integers.i ORDER BY integers.i ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
               └─BatchExchange { order: [integers.i ASC, integers.i ASC], dist: HashShard(integers.i) }
@@ -639,7 +629,7 @@
       └─BatchHashJoin { type: LeftOuter, predicate: integers.i IS NOT DISTINCT FROM integers.i, output: [integers.i, sum] }
         ├─BatchExchange { order: [], dist: HashShard(integers.i) }
         │ └─BatchScan { table: integers, columns: [integers.i], distribution: SomeShard }
-        └─BatchGroupTopN { order: [integers.i ASC], limit: 1, offset: 0, group_key: [integers.i] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [integers.i] }
           └─BatchProject { exprs: [integers.i, sum] }
             └─BatchOverWindow { window_functions: [sum(integers.i) OVER(PARTITION BY integers.i ORDER BY integers.i ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
               └─BatchExchange { order: [integers.i ASC, integers.i ASC], dist: HashShard(integers.i) }
@@ -671,7 +661,7 @@
       └─BatchHashJoin { type: LeftOuter, predicate: integers.i IS NOT DISTINCT FROM integers.i, output: [integers.i, sum] }
         ├─BatchExchange { order: [], dist: HashShard(integers.i) }
         │ └─BatchScan { table: integers, columns: [integers.i], distribution: SomeShard }
-        └─BatchGroupTopN { order: [integers.i ASC], limit: 1, offset: 0, group_key: [integers.i] }
+        └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [integers.i] }
           └─BatchProject { exprs: [integers.i, sum] }
             └─BatchOverWindow { window_functions: [sum(integers.i) OVER(PARTITION BY integers.i ORDER BY integers.i ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
               └─BatchExchange { order: [integers.i ASC, integers.i ASC], dist: HashShard(integers.i) }
@@ -697,15 +687,17 @@
     └─BatchHashJoin { type: LeftSemi, predicate: $expr1 = sum AND integers.correlated_col IS NOT DISTINCT FROM rows.correlated_col, output: [integers.i] }
       ├─BatchExchange { order: [], dist: HashShard(integers.correlated_col, $expr1) }
       │ └─BatchProject { exprs: [integers.i, integers.correlated_col, integers.i::Int64 as $expr1] }
-      │   └─BatchScan { table: integers, columns: [integers.i, integers.correlated_col], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(integers.i::Int64) }
+      │     └─BatchScan { table: integers, columns: [integers.i, integers.correlated_col], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(rows.correlated_col, sum) }
         └─BatchProject { exprs: [rows.correlated_col, sum] }
-          └─BatchOverWindow { window_functions: [sum(rows.v) OVER(PARTITION BY rows.correlated_col, rows.k ORDER BY rows.v ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
-            └─BatchExchange { order: [rows.correlated_col ASC, rows.k ASC, rows.v ASC], dist: HashShard(rows.correlated_col, rows.k) }
-              └─BatchSort { order: [rows.correlated_col ASC, rows.k ASC, rows.v ASC] }
-                └─BatchProject { exprs: [rows.correlated_col, rows.k, rows.v] }
-                  └─BatchFilter { predicate: IsNotNull(rows.correlated_col) }
-                    └─BatchScan { table: rows, columns: [rows.k, rows.v, rows.correlated_col], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(sum) }
+            └─BatchOverWindow { window_functions: [sum(rows.v) OVER(PARTITION BY rows.correlated_col, rows.k ORDER BY rows.v ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)] }
+              └─BatchExchange { order: [rows.correlated_col ASC, rows.k ASC, rows.v ASC], dist: HashShard(rows.correlated_col, rows.k) }
+                └─BatchSort { order: [rows.correlated_col ASC, rows.k ASC, rows.v ASC] }
+                  └─BatchProject { exprs: [rows.correlated_col, rows.k, rows.v] }
+                    └─BatchFilter { predicate: IsNotNull(rows.correlated_col) }
+                      └─BatchScan { table: rows, columns: [rows.k, rows.v, rows.correlated_col], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [i, integers._row_id(hidden), $expr1(hidden), integers.correlated_col(hidden)], stream_key: [integers._row_id, $expr1, integers.correlated_col], pk_columns: [integers._row_id, $expr1, integers.correlated_col], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(integers._row_id, $expr1, integers.correlated_col) }
@@ -761,13 +753,13 @@
     select a, (select v from t2 where t2.pk = t1.a) as v from t1;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchLookupJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t2.pk AND IsNotNull(t2.pk), output: [t1.a, t2.v], lookup table: t2 }
+    └─BatchLookupJoin { type: LeftOuter, predicate: t1.a = t2.pk AND IsNotNull(t2.pk), output: [t1.a, t2.v], lookup table: t2 }
       └─BatchExchange { order: [], dist: UpstreamHashShard(t1.a) }
         └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [a, v, t1._row_id(hidden), t2.pk(hidden)], stream_key: [t1._row_id, a], pk_columns: [t1._row_id, a], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t1.a, t1._row_id) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t2.pk, output: [t1.a, t2.v, t1._row_id, t2.pk] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t2.pk, output: [t1.a, t2.v, t1._row_id, t2.pk] }
         ├─StreamExchange { dist: HashShard(t1.a) }
         │ └─StreamTableScan { table: t1, columns: [t1.a, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
         └─StreamExchange { dist: HashShard(t2.pk) }
@@ -791,20 +783,22 @@
     select a, (select v from t2 where pk::bigint = t1.a) as v from t1;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a, output: [t1.a, t2.v] }
+    └─BatchHashJoin { type: LeftOuter, predicate: t1.a = t1.a, output: [t1.a, t2.v] }
       ├─BatchExchange { order: [], dist: HashShard(t1.a) }
       │ └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
       └─BatchHashJoin { type: Inner, predicate: t1.a = $expr1, output: [t1.a, t2.v] }
         ├─BatchHashAgg { group_key: [t1.a], aggs: [] }
         │ └─BatchExchange { order: [], dist: HashShard(t1.a) }
-        │   └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
+        │   └─BatchFilter { predicate: IsNotNull(t1.a) }
+        │     └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard($expr1) }
           └─BatchProject { exprs: [t2.v, t2.pk::Int64 as $expr1] }
-            └─BatchScan { table: t2, columns: [t2.pk, t2.v], distribution: UpstreamHashShard(t2.pk) }
+            └─BatchFilter { predicate: IsNotNull(t2.pk::Int64) }
+              └─BatchScan { table: t2, columns: [t2.pk, t2.v], distribution: UpstreamHashShard(t2.pk) }
   stream_plan: |-
     StreamMaterialize { columns: [a, v, t1._row_id(hidden), t1.a(hidden), t2.pk(hidden)], stream_key: [t1._row_id, t2.pk, a], pk_columns: [t1._row_id, t2.pk, a], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t1.a, t1._row_id, t2.pk) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a, output: [t1.a, t2.v, t1._row_id, t1.a, t2.pk] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t1.a, output: [t1.a, t2.v, t1._row_id, t1.a, t2.pk] }
         ├─StreamExchange { dist: HashShard(t1.a) }
         │ └─StreamTableScan { table: t1, columns: [t1.a, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
         └─StreamHashJoin { type: Inner, predicate: t1.a = $expr1, output: [t1.a, t2.v, t2.pk] }
@@ -822,20 +816,22 @@
     select a, (select v from t2 where t2.pk = t1.a) as v from t1;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a, output: [t1.a, t2.v] }
+    └─BatchHashJoin { type: LeftOuter, predicate: t1.a = t1.a, output: [t1.a, t2.v] }
       ├─BatchExchange { order: [], dist: HashShard(t1.a) }
       │ └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
       └─BatchHashJoin { type: Inner, predicate: t1.a = $expr1, output: [t1.a, t2.v] }
         ├─BatchHashAgg { group_key: [t1.a], aggs: [] }
         │ └─BatchExchange { order: [], dist: HashShard(t1.a) }
-        │   └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
+        │   └─BatchFilter { predicate: IsNotNull(t1.a) }
+        │     └─BatchScan { table: t1, columns: [t1.a], distribution: SomeShard }
         └─BatchExchange { order: [], dist: HashShard($expr1) }
           └─BatchProject { exprs: [t2.v, t2.pk::Int64 as $expr1] }
-            └─BatchScan { table: t2, columns: [t2.pk, t2.v], distribution: UpstreamHashShard(t2.pk) }
+            └─BatchFilter { predicate: IsNotNull(t2.pk::Int64) }
+              └─BatchScan { table: t2, columns: [t2.pk, t2.v], distribution: UpstreamHashShard(t2.pk) }
   stream_plan: |-
     StreamMaterialize { columns: [a, v, t1._row_id(hidden), t1.a(hidden), t2.pk(hidden)], stream_key: [t1._row_id, t2.pk, a], pk_columns: [t1._row_id, t2.pk, a], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t1.a, t1._row_id, t2.pk) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t1.a IS NOT DISTINCT FROM t1.a, output: [t1.a, t2.v, t1._row_id, t1.a, t2.pk] }
+      └─StreamHashJoin { type: LeftOuter, predicate: t1.a = t1.a, output: [t1.a, t2.v, t1._row_id, t1.a, t2.pk] }
         ├─StreamExchange { dist: HashShard(t1.a) }
         │ └─StreamTableScan { table: t1, columns: [t1.a, t1._row_id], stream_scan_type: SnapshotBackfill, stream_key: [t1._row_id], pk: [_row_id], dist: UpstreamHashShard(t1._row_id) }
         └─StreamHashJoin { type: Inner, predicate: t1.a = $expr1, output: [t1.a, t2.v, t2.pk] }
@@ -957,19 +953,20 @@
       │ └─BatchProject { exprs: [integers.i, integers.correlated_col, 2:Int64] }
       │   └─BatchScan { table: integers, columns: [integers.i, integers.correlated_col], distribution: SomeShard }
       └─BatchProject { exprs: [integers.correlated_col_expanded, (count(rows.k_expanded) filter((flag = 0:Int64)) + count(rows.v_expanded) filter((flag = 1:Int64))) as $expr1] }
-        └─BatchHashAgg { group_key: [integers.correlated_col_expanded], aggs: [count(rows.k_expanded) filter((flag = 0:Int64)), count(rows.v_expanded) filter((flag = 1:Int64))] }
-          └─BatchExchange { order: [], dist: HashShard(integers.correlated_col_expanded) }
-            └─BatchHashAgg { group_key: [integers.correlated_col_expanded, rows.k_expanded, rows.v_expanded, flag], aggs: [] }
-              └─BatchExchange { order: [], dist: HashShard(integers.correlated_col_expanded, rows.k_expanded, rows.v_expanded, flag) }
-                └─BatchExpand { column_subsets: [[integers.correlated_col, rows.k], [integers.correlated_col, rows.v]] }
-                  └─BatchHashJoin { type: LeftOuter, predicate: integers.correlated_col IS NOT DISTINCT FROM rows.correlated_col, output: [integers.correlated_col, rows.k, rows.v] }
-                    ├─BatchHashAgg { group_key: [integers.correlated_col], aggs: [] }
-                    │ └─BatchExchange { order: [], dist: HashShard(integers.correlated_col) }
-                    │   └─BatchScan { table: integers, columns: [integers.correlated_col], distribution: SomeShard }
-                    └─BatchExchange { order: [], dist: HashShard(rows.correlated_col) }
-                      └─BatchProject { exprs: [rows.correlated_col, rows.k, rows.v] }
-                        └─BatchFilter { predicate: IsNotNull(rows.correlated_col) }
-                          └─BatchScan { table: rows, columns: [rows.k, rows.v, rows.correlated_col], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull((count(rows.k_expanded) filter((flag = 0:Int64)) + count(rows.v_expanded) filter((flag = 1:Int64)))) }
+          └─BatchHashAgg { group_key: [integers.correlated_col_expanded], aggs: [count(rows.k_expanded) filter((flag = 0:Int64)), count(rows.v_expanded) filter((flag = 1:Int64))] }
+            └─BatchExchange { order: [], dist: HashShard(integers.correlated_col_expanded) }
+              └─BatchHashAgg { group_key: [integers.correlated_col_expanded, rows.k_expanded, rows.v_expanded, flag], aggs: [] }
+                └─BatchExchange { order: [], dist: HashShard(integers.correlated_col_expanded, rows.k_expanded, rows.v_expanded, flag) }
+                  └─BatchExpand { column_subsets: [[integers.correlated_col, rows.k], [integers.correlated_col, rows.v]] }
+                    └─BatchHashJoin { type: LeftOuter, predicate: integers.correlated_col = rows.correlated_col, output: [integers.correlated_col, rows.k, rows.v] }
+                      ├─BatchHashAgg { group_key: [integers.correlated_col], aggs: [] }
+                      │ └─BatchExchange { order: [], dist: HashShard(integers.correlated_col) }
+                      │   └─BatchScan { table: integers, columns: [integers.correlated_col], distribution: SomeShard }
+                      └─BatchExchange { order: [], dist: HashShard(rows.correlated_col) }
+                        └─BatchProject { exprs: [rows.correlated_col, rows.k, rows.v] }
+                          └─BatchFilter { predicate: IsNotNull(rows.correlated_col) }
+                            └─BatchScan { table: rows, columns: [rows.k, rows.v, rows.correlated_col], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [i, correlated_col, integers._row_id(hidden), 2:Int64(hidden)], stream_key: [integers._row_id, correlated_col, 2:Int64], pk_columns: [integers._row_id, correlated_col, 2:Int64], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(integers.correlated_col, integers._row_id, 2:Int64) }
@@ -979,7 +976,7 @@
         │   └─StreamTableScan { table: integers, columns: [integers.i, integers.correlated_col, integers._row_id], stream_scan_type: SnapshotBackfill, stream_key: [integers._row_id], pk: [_row_id], dist: UpstreamHashShard(integers._row_id) }
         └─StreamProject { exprs: [integers.correlated_col, (count(distinct rows.k) + count(distinct rows.v)) as $expr1] }
           └─StreamHashAgg { group_key: [integers.correlated_col], aggs: [count(distinct rows.k), count(distinct rows.v), count] }
-            └─StreamHashJoin { type: LeftOuter, predicate: integers.correlated_col IS NOT DISTINCT FROM rows.correlated_col, output: [integers.correlated_col, rows.k, rows.v, rows._row_id] }
+            └─StreamHashJoin { type: LeftOuter, predicate: integers.correlated_col = rows.correlated_col, output: [integers.correlated_col, rows.k, rows.v, rows._row_id] }
               ├─StreamProject { exprs: [integers.correlated_col], noop_update_hint: true }
               │ └─StreamHashAgg { group_key: [integers.correlated_col], aggs: [count] }
               │   └─StreamExchange { dist: HashShard(integers.correlated_col) }
@@ -996,7 +993,7 @@
     BatchHopWindow { time_col: t1.ts, slide: 00:10:00, size: 00:30:00, output: all }
     └─BatchExchange { order: [], dist: Single }
       └─BatchFilter { predicate: IsNotNull(t1.ts) }
-        └─BatchLookupJoin { type: Inner, predicate: 1:Int32 = t1.k AND IsNotNull(t1.ts), output: all, lookup table: t1 }
+        └─BatchLookupJoin { type: Inner, predicate: 1:Int32 = t1.k AND IsNotNull(t1.k) AND IsNotNull(t1.ts), output: all, lookup table: t1 }
           └─BatchExchange { order: [], dist: UpstreamHashShard(1:Int32) }
             └─BatchHashAgg { group_key: [1:Int32], aggs: [] }
               └─BatchExchange { order: [], dist: HashShard(1:Int32) }
@@ -1077,187 +1074,193 @@
     BatchProject { exprs: [$expr3, rw_schemas.name, pg_class.relname, $expr6] }
     └─BatchExchange { order: [pg_constraint.conname ASC], dist: Single }
       └─BatchSort { order: [pg_constraint.conname ASC] }
-        └─BatchHashJoin { type: LeftOuter, predicate: pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [$expr3, rw_schemas.name, pg_class.relname, $expr6, pg_constraint.conname] }
+        └─BatchHashJoin { type: LeftOuter, predicate: pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [$expr3, rw_schemas.name, pg_class.relname, $expr6, pg_constraint.conname] }
           ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
           │ └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conname, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
           │   ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
           │   │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
           │   │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-          │   │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
+          │   │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
           │   │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
           │   │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-          │   │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
+          │   │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
           │   │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
           │   └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-          │     └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
+          │     └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
           │       └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.conname, pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-          └─BatchGroupTopN { order: [pg_constraint.conrelid ASC], limit: 1, offset: 0, group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+          └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
             └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-              └─BatchHashJoin { type: FullOuter, predicate: pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, $expr3, rw_schemas.name, pg_class.relname, $expr6] }
-                ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │ └─BatchHashJoin { type: FullOuter, predicate: pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, $expr3, rw_schemas.name, pg_class.relname] }
-                │   ├─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid) }
-                │   │ └─BatchHashJoin { type: FullOuter, predicate: pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, $expr3, rw_schemas.name] }
-                │   │   ├─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, Coalesce(array_agg(rw_columns.name) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr3] }
-                │   │   │ └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [array_agg(rw_columns.name) filter(IsNotNull(1:Int32))] }
-                │   │   │   └─BatchHashJoin { type: LeftOuter, predicate: pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
-                │   │   │     ├─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                │   │   │     │ └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │   │   │     │   └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                │   │   │     │     ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │   │   │     │     │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                │   │   │     │     │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                │   │   │     │     │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                │   │   │     │     │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                │   │   │     │     │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                │   │   │     │     │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                │   │   │     │     │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                │   │   │     │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                │   │   │     │       └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                │   │   │     │         └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                │   │   │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │   │   │       └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
-                │   │   │         └─BatchHashJoin { type: LeftOuter, predicate: GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)) IS NOT DISTINCT FROM GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)) AND pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name] }
-                │   │   │           ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))) }
-                │   │   │           │ └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))] }
-                │   │   │           │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                │   │   │           │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │   │   │           │       └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                │   │   │           │         ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │   │   │           │         │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                │   │   │           │         │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                │   │   │           │         │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                │   │   │           │         │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                │   │   │           │         │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                │   │   │           │         │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                │   │   │           │         │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                │   │   │           │         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                │   │   │           │           └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                │   │   │           │             └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                │   │   │           └─BatchGroupTopN { order: [GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)) ASC], limit: 1, offset: 0, group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))] }
-                │   │   │             └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))) }
-                │   │   │               └─BatchHashJoin { type: Inner, predicate: $expr1 = $expr2 AND pg_constraint.conrelid = rw_columns.relation_id, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)), rw_columns.name] }
-                │   │   │                 ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, $expr1) }
-                │   │   │                 │ └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)), ArrayAccess(pg_constraint.conkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))) as $expr1] }
-                │   │   │                 │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))], aggs: [] }
-                │   │   │                 │     └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))] }
-                │   │   │                 │       └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                │   │   │                 │         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │   │   │                 │           └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                │   │   │                 │             ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │   │   │                 │             │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                │   │   │                 │             │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                │   │   │                 │             │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                │   │   │                 │             │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                │   │   │                 │             │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                │   │   │                 │             │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                │   │   │                 │             │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                │   │   │                 │             └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                │   │   │                 │               └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                │   │   │                 │                 └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                │   │   │                 └─BatchExchange { order: [], dist: HashShard(rw_columns.relation_id, $expr2) }
-                │   │   │                   └─BatchProject { exprs: [rw_columns.relation_id, rw_columns.name, rw_columns.position::Int16 as $expr2] }
-                │   │   │                     └─BatchFilter { predicate: (rw_columns.is_hidden = false:Boolean) }
-                │   │   │                       └─BatchSysScan { table: rw_columns, columns: [rw_columns.relation_id, rw_columns.name, rw_columns.position, rw_columns.is_hidden], distribution: Single }
-                │   │   └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │   │     └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.confrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_schemas.name] }
-                │   │       ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │   │       │ └─BatchHashJoin { type: Inner, predicate: rw_schemas.id = pg_class.relnamespace, output: [rw_schemas.name, pg_class.oid] }
-                │   │       │   ├─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                │   │       │   │ └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                │   │       │   └─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                │   │       │     └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relnamespace], distribution: Single }
-                │   │       └─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid) }
-                │   │         └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                │   │           └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │   │             └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                │   │               ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │   │               │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                │   │               │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                │   │               │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                │   │               │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                │   │               │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                │   │               │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                │   │               │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                │   │               └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                │   │                 └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                │   │                   └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                │   └─BatchHashJoin { type: Inner, predicate: pg_constraint.confrelid = pg_class.oid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, pg_class.relname] }
-                │     ├─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid) }
-                │     │ └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                │     │   └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                │     │     └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                │     │       ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │     │       │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                │     │       │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                │     │       │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                │     │       │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                │     │       │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                │     │       │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                │     │       │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                │     │       └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                │     │         └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                │     │           └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                │     └─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                │       └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname], distribution: Single }
-                └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, Coalesce(array_agg(rw_columns.name) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr6] }
-                  └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [array_agg(rw_columns.name) filter(IsNotNull(1:Int32))] }
-                    └─BatchHashJoin { type: LeftOuter, predicate: pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
-                      ├─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                      │ └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                      │   └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                      │     ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                      │     │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                      │     │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                      │     │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                      │     │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                      │     │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                      │     │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                      │     │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                      │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                      │       └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                      │         └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                      └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                        └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
-                          └─BatchHashJoin { type: LeftOuter, predicate: GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) IS NOT DISTINCT FROM GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) AND pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name] }
-                            ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) }
-                            │ └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
-                            │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                            │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                            │       └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                            │         ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                            │         │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                            │         │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                            │         │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                            │         │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                            │         │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                            │         │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                            │         │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                            │         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                            │           └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                            │             └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                            └─BatchGroupTopN { order: [GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) ASC], limit: 1, offset: 0, group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
-                              └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) }
-                                └─BatchHashJoin { type: Inner, predicate: $expr4 = $expr5 AND pg_constraint.confrelid = rw_columns.relation_id, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)), rw_columns.name] }
-                                  ├─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid, $expr4) }
-                                  │ └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)), ArrayAccess(pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) as $expr4] }
-                                  │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))], aggs: [] }
-                                  │     └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
-                                  │       └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
-                                  │         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
-                                  │           └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
-                                  │             ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
-                                  │             │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
-                                  │             │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
-                                  │             │   │ └─BatchFilter { predicate: (pg_class.relname = 'carriers':Varchar) }
-                                  │             │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
-                                  │             │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
-                                  │             │     └─BatchFilter { predicate: (rw_schemas.name = 'public':Varchar) }
-                                  │             │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
-                                  │             └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                                  │               └─BatchFilter { predicate: (pg_constraint.contype = 'f':Varchar) }
-                                  │                 └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
-                                  └─BatchExchange { order: [], dist: HashShard(rw_columns.relation_id, $expr5) }
-                                    └─BatchProject { exprs: [rw_columns.relation_id, rw_columns.name, rw_columns.position::Int16 as $expr5] }
-                                      └─BatchFilter { predicate: (rw_columns.is_hidden = false:Boolean) }
-                                        └─BatchSysScan { table: rw_columns, columns: [rw_columns.relation_id, rw_columns.name, rw_columns.position, rw_columns.is_hidden], distribution: Single }
+              └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) }
+                └─BatchHashJoin { type: FullOuter, predicate: pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, $expr3, rw_schemas.name, pg_class.relname, $expr6] }
+                  ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │ └─BatchHashJoin { type: FullOuter, predicate: pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid = pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, $expr3, rw_schemas.name, pg_class.relname] }
+                  │   ├─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid) }
+                  │   │ └─BatchHashJoin { type: FullOuter, predicate: pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid = pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, $expr3, rw_schemas.name] }
+                  │   │   ├─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, Coalesce(array_agg(rw_columns.name) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr3] }
+                  │   │   │ └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [array_agg(rw_columns.name) filter(IsNotNull(1:Int32))] }
+                  │   │   │   └─BatchHashJoin { type: LeftOuter, predicate: pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
+                  │   │   │     ├─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                  │   │   │     │ └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │   │   │     │   └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                  │   │   │     │     ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │   │   │     │     │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                  │   │   │     │     │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                  │   │   │     │     │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                  │   │   │     │     │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                  │   │   │     │     │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                  │   │   │     │     │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                  │   │   │     │     │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                  │   │   │     │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                  │   │   │     │       └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                  │   │   │     │         └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                  │   │   │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │   │   │       └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
+                  │   │   │         └─BatchHashJoin { type: LeftOuter, predicate: GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)) IS NOT DISTINCT FROM GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)) AND pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name] }
+                  │   │   │           ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))) }
+                  │   │   │           │ └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))] }
+                  │   │   │           │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                  │   │   │           │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │   │   │           │       └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                  │   │   │           │         ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │   │   │           │         │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                  │   │   │           │         │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                  │   │   │           │         │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                  │   │   │           │         │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                  │   │   │           │         │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                  │   │   │           │         │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                  │   │   │           │         │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                  │   │   │           │         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                  │   │   │           │           └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                  │   │   │           │             └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                  │   │   │           └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))] }
+                  │   │   │             └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))) }
+                  │   │   │               └─BatchHashJoin { type: Inner, predicate: $expr1 = $expr2 AND pg_constraint.conrelid = rw_columns.relation_id, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)), rw_columns.name] }
+                  │   │   │                 ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, $expr1) }
+                  │   │   │                 │ └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)), ArrayAccess(pg_constraint.conkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))) as $expr1] }
+                  │   │   │                 │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))], aggs: [] }
+                  │   │   │                 │     └─BatchFilter { predicate: IsNotNull(ArrayAccess(pg_constraint.conkey, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32)))) }
+                  │   │   │                 │       └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($2, 1:Int32))] }
+                  │   │   │                 │         └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                  │   │   │                 │           └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │   │   │                 │             └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                  │   │   │                 │               ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │   │   │                 │               │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                  │   │   │                 │               │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                  │   │   │                 │               │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                  │   │   │                 │               │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                  │   │   │                 │               │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                  │   │   │                 │               │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                  │   │   │                 │               │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                  │   │   │                 │               └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                  │   │   │                 │                 └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                  │   │   │                 │                   └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                  │   │   │                 └─BatchExchange { order: [], dist: HashShard(rw_columns.relation_id, $expr2) }
+                  │   │   │                   └─BatchProject { exprs: [rw_columns.relation_id, rw_columns.name, rw_columns.position::Int16 as $expr2] }
+                  │   │   │                     └─BatchFilter { predicate: IsNotNull(rw_columns.relation_id) AND IsNotNull(rw_columns.position::Int16) AND (rw_columns.is_hidden = false:Boolean) }
+                  │   │   │                       └─BatchSysScan { table: rw_columns, columns: [rw_columns.relation_id, rw_columns.name, rw_columns.position, rw_columns.is_hidden], distribution: Single }
+                  │   │   └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │   │     └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.confrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_schemas.name] }
+                  │   │       ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │   │       │ └─BatchHashJoin { type: Inner, predicate: rw_schemas.id = pg_class.relnamespace, output: [rw_schemas.name, pg_class.oid] }
+                  │   │       │   ├─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                  │   │       │   │ └─BatchFilter { predicate: IsNotNull(rw_schemas.id) }
+                  │   │       │   │   └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                  │   │       │   └─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                  │   │       │     └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) }
+                  │   │       │       └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relnamespace], distribution: Single }
+                  │   │       └─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid) }
+                  │   │         └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                  │   │           └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │   │             └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                  │   │               ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │   │               │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                  │   │               │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                  │   │               │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                  │   │               │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                  │   │               │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                  │   │               │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                  │   │               │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                  │   │               └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                  │   │                 └─BatchFilter { predicate: IsNotNull(pg_constraint.confrelid) AND IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                  │   │                   └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                  │   └─BatchHashJoin { type: Inner, predicate: pg_constraint.confrelid = pg_class.oid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, pg_class.relname] }
+                  │     ├─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid) }
+                  │     │ └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                  │     │   └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                  │     │     └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                  │     │       ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │     │       │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                  │     │       │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                  │     │       │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                  │     │       │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                  │     │       │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                  │     │       │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                  │     │       │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                  │     │       └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                  │     │         └─BatchFilter { predicate: IsNotNull(pg_constraint.confrelid) AND IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                  │     │           └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                  │     └─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                  │       └─BatchFilter { predicate: IsNotNull(pg_class.oid) }
+                  │         └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname], distribution: Single }
+                  └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, Coalesce(array_agg(rw_columns.name) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr6] }
+                    └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [array_agg(rw_columns.name) filter(IsNotNull(1:Int32))] }
+                      └─BatchHashJoin { type: LeftOuter, predicate: pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid IS NOT DISTINCT FROM pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
+                        ├─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                        │ └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                        │   └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                        │     ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                        │     │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                        │     │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                        │     │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                        │     │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                        │     │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                        │     │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                        │     │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                        │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                        │       └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                        │         └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                        └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                          └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
+                            └─BatchHashJoin { type: LeftOuter, predicate: GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) IS NOT DISTINCT FROM GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) AND pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid = pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name] }
+                              ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) }
+                              │ └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
+                              │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                              │     └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                              │       └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                              │         ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                              │         │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                              │         │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                              │         │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                              │         │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                              │         │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                              │         │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                              │         │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                              │         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                              │           └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                              │             └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                              └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
+                                └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) }
+                                  └─BatchHashJoin { type: Inner, predicate: $expr4 = $expr5 AND pg_constraint.confrelid = rw_columns.relation_id, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)), rw_columns.name] }
+                                    ├─BatchExchange { order: [], dist: HashShard(pg_constraint.confrelid, $expr4) }
+                                    │ └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)), ArrayAccess(pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) as $expr4] }
+                                    │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))], aggs: [] }
+                                    │     └─BatchFilter { predicate: IsNotNull(ArrayAccess(pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)))) }
+                                    │       └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
+                                    │         └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
+                                    │           └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
+                                    │             └─BatchHashJoin { type: Inner, predicate: pg_class.oid = pg_constraint.conrelid, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey] }
+                                    │               ├─BatchExchange { order: [], dist: HashShard(pg_class.oid) }
+                                    │               │ └─BatchHashJoin { type: Inner, predicate: pg_class.relnamespace = rw_schemas.id, output: [pg_class.oid] }
+                                    │               │   ├─BatchExchange { order: [], dist: HashShard(pg_class.relnamespace) }
+                                    │               │   │ └─BatchFilter { predicate: IsNotNull(pg_class.oid) AND IsNotNull(pg_class.relnamespace) AND (pg_class.relname = 'carriers':Varchar) }
+                                    │               │   │   └─BatchSysScan { table: pg_class, columns: [pg_class.oid, pg_class.relname, pg_class.relnamespace], distribution: Single }
+                                    │               │   └─BatchExchange { order: [], dist: HashShard(rw_schemas.id) }
+                                    │               │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
+                                    │               │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
+                                    │               └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
+                                    │                 └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND IsNotNull(pg_constraint.confrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                                    │                   └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
+                                    └─BatchExchange { order: [], dist: HashShard(rw_columns.relation_id, $expr5) }
+                                      └─BatchProject { exprs: [rw_columns.relation_id, rw_columns.name, rw_columns.position::Int16 as $expr5] }
+                                        └─BatchFilter { predicate: IsNotNull(rw_columns.relation_id) AND IsNotNull(rw_columns.position::Int16) AND (rw_columns.is_hidden = false:Boolean) }
+                                          └─BatchSysScan { table: rw_columns, columns: [rw_columns.relation_id, rw_columns.name, rw_columns.position, rw_columns.is_hidden], distribution: Single }

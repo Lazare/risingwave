@@ -325,7 +325,12 @@ for name, comment, sql in ON_ONLY:
 
 out.append("# `LIMIT 0` is rejected in streaming without pruning, and empty with it.\n")
 switch(False)
+# The stages of other rules on by default also empty a `LIMIT 0`: off here, back on below.
+stmt("set streaming_simplify_null_join_keys = false")
+stmt("set streaming_fold_null_contradictions = false")
 out.append(f"statement error LIMIT 0 in streaming mode\ncreate materialized view per_limit0_off as select v1, v2 from {T} order by v1 limit 0;\n")
+stmt("set streaming_simplify_null_join_keys = true")
+stmt("set streaming_fold_null_contradictions = true")
 switch(True)
 stmt(f"create materialized view per_limit0_on as select v1, v2 from {T} order by v1 limit 0")
 

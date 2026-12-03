@@ -24,9 +24,11 @@
   expected_outputs: []
 
 # The variables are off by default: nothing changes.
-- name: off by default
+- name: off
   before: [tables]
   sql: |
+    set streaming_push_filters_below_group_topn = false;
+    set batch_push_filters_below_group_topn = false;
     select k, ts from vv where k like 'a%';
   expected_outputs:
   - batch_plan

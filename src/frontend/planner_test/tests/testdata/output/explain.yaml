@@ -11,6 +11,16 @@
     LogicalProject { exprs: [1:Int32] }
     └─LogicalValues { rows: [[]], schema: Schema { fields: [] } }
 
+    Prune Columns:
+
+    LogicalProject { exprs: [1:Int32] }
+    └─LogicalValues { rows: [[]], schema: Schema { fields: [] } }
+
+    Predicate Push Down:
+
+    LogicalProject { exprs: [1:Int32] }
+    └─LogicalValues { rows: [[]], schema: Schema { fields: [] } }
+
     Convert Over Window:
 
     apply TrivialProjectToValuesRule 1 time(s)
@@ -54,7 +64,7 @@
       "stages": {
         "0": {
           "root": {
-            "plan_node_id": 10010,
+            "plan_node_id": 10015,
             "plan_node_type": "BatchValues",
             "schema": [
               {
@@ -88,8 +98,8 @@
     explain (logical) select * from t1 join t2 on v1=v2;
   explain_output: |
     LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
-    ├─LogicalScan { table: t1, columns: [v1] }
-    └─LogicalScan { table: t2, columns: [v2] }
+    ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+    └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
 - sql: |
     create table t1(v1 int);
     create table t2(v2 int);
@@ -109,43 +119,79 @@
       ├─LogicalScan { table: t1, columns: [v1, _row_id, _rw_timestamp] }
       └─LogicalScan { table: t2, columns: [v2, _row_id, _rw_timestamp] }
 
+    Prune Columns:
+
+    LogicalProject { exprs: [t1.v1, t2.v2] }
+    └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
+      ├─LogicalScan { table: t1, columns: [v1] }
+      └─LogicalScan { table: t2, columns: [v2] }
+
     Push down the calculation of inputs of join's condition:
 
     apply PushCalculationOfJoinRule 1 time(s)
 
     LogicalProject { exprs: [t1.v1, t2.v2] }
     └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
-      ├─LogicalScan { table: t1, columns: [v1, _row_id, _rw_timestamp] }
-      └─LogicalScan { table: t2, columns: [v2, _row_id, _rw_timestamp] }
+      ├─LogicalScan { table: t1, columns: [v1] }
+      └─LogicalScan { table: t2, columns: [v2] }
+
+    Join Keys Not Null For Batch:
+
+    apply JoinKeyNotNullRule 1 time(s)
+
+    LogicalProject { exprs: [t1.v1, t2.v2] }
+    └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
+      ├─LogicalFilter { predicate: IsNotNull(t1.v1) }
+      │ └─LogicalScan { table: t1, columns: [v1] }
+      └─LogicalFilter { predicate: IsNotNull(t2.v2) }
+        └─LogicalScan { table: t2, columns: [v2] }
 
     Predicate Push Down:
 
     LogicalProject { exprs: [t1.v1, t2.v2] }
     └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
-      ├─LogicalScan { table: t1, columns: [v1, _row_id, _rw_timestamp] }
-      └─LogicalScan { table: t2, columns: [v2, _row_id, _rw_timestamp] }
+      ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+      └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
 
-    Prune Columns:
-
-    LogicalProject { exprs: [t1.v1, t2.v2] }
-    └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
-      ├─LogicalScan { table: t1, columns: [v1] }
-      └─LogicalScan { table: t2, columns: [v2] }
-
-    Prune Columns:
+    Predicate Push Down:
 
     LogicalProject { exprs: [t1.v1, t2.v2] }
     └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
-      ├─LogicalScan { table: t1, columns: [v1] }
-      └─LogicalScan { table: t2, columns: [v2] }
+      ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+      └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
 
-    Project Remove:
+    Predicate Push Down:
+
+    LogicalProject { exprs: [t1.v1, t2.v2] }
+    └─LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
+      ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+      └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
+
+    Convert Over Window:
 
     apply ProjectEliminateRule 1 time(s)
 
     LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
-    ├─LogicalScan { table: t1, columns: [v1] }
-    └─LogicalScan { table: t2, columns: [v2] }
+    ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+    └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
+
+    Prune Columns:
+
+    LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
+    ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+    └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
+
+    Prune Columns:
+
+    LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
+    ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+    └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
+
+    Predicate Push Down:
+
+    LogicalJoin { type: Inner, on: (t1.v1 = t2.v2) }
+    ├─LogicalScan { table: t1, columns: [v1], predicate: IsNotNull(t1.v1) }
+    └─LogicalScan { table: t2, columns: [v2], predicate: IsNotNull(t2.v2) }
 
 - id: explain trace should output partial results even if it fails
   sql: |

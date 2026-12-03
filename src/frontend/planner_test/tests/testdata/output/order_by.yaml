@@ -186,7 +186,7 @@
   batch_plan: |-
     BatchExchange { order: [t.x ASC], dist: Single }
     └─BatchSort { order: [t.x ASC] }
-      └─BatchGroupTopN { order: [t.x ASC], limit: 1, offset: 0, group_key: [t.x] }
+      └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [t.x] }
         └─BatchExchange { order: [], dist: HashShard(t.x) }
           └─BatchScan { table: t, columns: [t.x], distribution: SomeShard }
   stream_plan: |-
@@ -290,7 +290,7 @@
   batch_plan: |-
     BatchExchange { order: [t.x ASC, t.y ASC], dist: Single }
     └─BatchSort { order: [t.x ASC, t.y ASC] }
-      └─BatchGroupTopN { order: [t.x ASC, t.y ASC], limit: 1, offset: 0, group_key: [t.x] }
+      └─BatchGroupTopN { order: [t.y ASC], limit: 1, offset: 0, group_key: [t.x] }
         └─BatchExchange { order: [], dist: HashShard(t.x) }
           └─BatchScan { table: t, columns: [t.x, t.y], distribution: SomeShard }
 - name: distinct on order by in cte
@@ -299,6 +299,6 @@
     with cte as (select distinct on(x) x,y from t order by x,y) select * from cte;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchGroupTopN { order: [t.x ASC, t.y ASC], limit: 1, offset: 0, group_key: [t.x] }
+    └─BatchGroupTopN { order: [t.y ASC], limit: 1, offset: 0, group_key: [t.x] }
       └─BatchExchange { order: [], dist: HashShard(t.x) }
         └─BatchScan { table: t, columns: [t.x, t.y], distribution: SomeShard }

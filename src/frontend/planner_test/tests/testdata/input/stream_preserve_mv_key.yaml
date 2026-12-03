@@ -6,6 +6,7 @@
   sql: |
     set streaming_simplify_on_unique_key = true;
     set streaming_merge_repeated_lookups = true;
+    set streaming_preserve_mv_key = false;
     create table e (id int primary key, ref_id int, payload varchar);
     create table d (id int primary key, v varchar);
     create table t (id int primary key, e_id int, w int);

@@ -406,7 +406,7 @@
             children:
             - name: StreamHashJoin
               fields:
-                predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                 type: FullOuter
               children:
               - name: StreamExchange
@@ -419,7 +419,7 @@
                   children:
                   - name: StreamHashJoin
                     fields:
-                      predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                      predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                       type: FullOuter
                     children:
                     - name: StreamExchange
@@ -432,7 +432,7 @@
                         children:
                         - name: StreamHashJoin
                           fields:
-                            predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                            predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                             type: FullOuter
                           children:
                           - name: StreamExchange
@@ -445,7 +445,7 @@
                               children:
                               - name: StreamHashJoin
                                 fields:
-                                  predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                  predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                   type: FullOuter
                                 children:
                                 - name: StreamExchange
@@ -458,7 +458,7 @@
                                     children:
                                     - name: StreamHashJoin
                                       fields:
-                                        predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                        predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                         type: FullOuter
                                       children:
                                       - name: StreamExchange
@@ -471,7 +471,7 @@
                                           children:
                                           - name: StreamHashJoin
                                             fields:
-                                              predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                              predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                               type: FullOuter
                                             children:
                                             - name: StreamExchange
@@ -484,7 +484,7 @@
                                                 children:
                                                 - name: StreamHashJoin
                                                   fields:
-                                                    predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                    predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                     type: FullOuter
                                                   children:
                                                   - name: StreamExchange
@@ -497,7 +497,7 @@
                                                       children:
                                                       - name: StreamHashJoin
                                                         fields:
-                                                          predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                          predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                           type: FullOuter
                                                         children:
                                                         - name: StreamExchange
@@ -510,7 +510,7 @@
                                                             children:
                                                             - name: StreamHashJoin
                                                               fields:
-                                                                predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                 type: FullOuter
                                                               children:
                                                               - name: StreamExchange
@@ -523,7 +523,7 @@
                                                                   children:
                                                                   - name: StreamHashJoin
                                                                     fields:
-                                                                      predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                      predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                       type: FullOuter
                                                                     children:
                                                                     - name: StreamExchange
@@ -536,7 +536,7 @@
                                                                         children:
                                                                         - name: StreamHashJoin
                                                                           fields:
-                                                                            predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                            predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                             type: FullOuter
                                                                           children:
                                                                           - name: StreamExchange
@@ -549,7 +549,7 @@
                                                                               children:
                                                                               - name: StreamHashJoin
                                                                                 fields:
-                                                                                  predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                                  predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                                   type: FullOuter
                                                                                 children:
                                                                                 - name: StreamExchange
@@ -562,7 +562,7 @@
                                                                                     children:
                                                                                     - name: StreamHashJoin
                                                                                       fields:
-                                                                                        predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                                        predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                                         type: FullOuter
                                                                                       children:
                                                                                       - name: StreamExchange
@@ -575,7 +575,7 @@
                                                                                           children:
                                                                                           - name: StreamHashJoin
                                                                                             fields:
-                                                                                              predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                                              predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                                               type: FullOuter
                                                                                             children:
                                                                                             - name: StreamExchange
@@ -588,7 +588,7 @@
                                                                                                 children:
                                                                                                 - name: StreamHashJoin
                                                                                                   fields:
-                                                                                                    predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                                                    predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                                                     type: FullOuter
                                                                                                   children:
                                                                                                   - name: StreamExchange
@@ -601,7 +601,7 @@
                                                                                                       children:
                                                                                                       - name: StreamHashJoin
                                                                                                         fields:
-                                                                                                          predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                                                          predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                                                           type: FullOuter
                                                                                                         children:
                                                                                                         - name: StreamExchange
@@ -614,7 +614,7 @@
                                                                                                             children:
                                                                                                             - name: StreamHashJoin
                                                                                                               fields:
-                                                                                                                predicate: t1.a IS NOT DISTINCT FROM t1.a AND t1.b IS NOT DISTINCT FROM t1.b
+                                                                                                                predicate: t1.a = t1.a AND t1.b IS NOT DISTINCT FROM t1.b
                                                                                                                 type: FullOuter
                                                                                                               children:
                                                                                                               - name: StreamProject

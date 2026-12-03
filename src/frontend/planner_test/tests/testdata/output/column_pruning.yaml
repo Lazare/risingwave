@@ -27,8 +27,8 @@
       └─LogicalScan { table: t2, columns: [t2.v1, t2.v2, t2.v3, t2._row_id, t2._rw_timestamp] }
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: (t1.v2 = t2.v2), output: [t1.v1, t2.v1] }
-    ├─LogicalScan { table: t1, columns: [t1.v1, t1.v2] }
-    └─LogicalScan { table: t2, columns: [t2.v1, t2.v2] }
+    ├─LogicalScan { table: t1, columns: [t1.v1, t1.v2], predicate: IsNotNull(t1.v2) }
+    └─LogicalScan { table: t2, columns: [t2.v1, t2.v2], predicate: IsNotNull(t2.v2) }
 - name: agg
   sql: |
     create table t (v1 bigint, v2 double precision, v3 int);
@@ -116,8 +116,8 @@
         └─LogicalScan { table: t2, columns: [t2.v1, t2.v2, t2.v3, t2._row_id, t2._rw_timestamp] }
   optimized_logical_plan_for_batch: |-
     LogicalJoin { type: Inner, on: (t1.v2 = t2.v2), output: [t1.v1, t2.v1] }
-    ├─LogicalScan { table: t1, output_columns: [t1.v1, t1.v2], required_columns: [t1.v1, t1.v2, t1.v3], predicate: (t1.v3 < 1:Int32) }
-    └─LogicalScan { table: t2, columns: [t2.v1, t2.v2] }
+    ├─LogicalScan { table: t1, output_columns: [t1.v1, t1.v2], required_columns: [t1.v1, t1.v2, t1.v3], predicate: IsNotNull(t1.v2) AND (t1.v3 < 1:Int32) }
+    └─LogicalScan { table: t2, columns: [t2.v1, t2.v2], predicate: IsNotNull(t2.v2) }
 - name: project set
   sql: |
     create table t(v1 int, v2 int, v3 int, v4 int, arr int[]);

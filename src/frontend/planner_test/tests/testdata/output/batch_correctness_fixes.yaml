@@ -16,10 +16,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: dn.k = dm.k, output: [dn.id, dm.id] }
       ├─BatchExchange { order: [], dist: HashShard(dn.k) }
-      │ └─BatchFilter { predicate: (dn.k::Varchar = '1.0':Varchar) }
+      │ └─BatchFilter { predicate: IsNotNull(dn.k) AND (dn.k::Varchar = '1.0':Varchar) }
       │   └─BatchScan { table: dn, columns: [dn.id, dn.k], distribution: UpstreamHashShard(dn.id) }
       └─BatchExchange { order: [], dist: HashShard(dm.k) }
-        └─BatchScan { table: dm, columns: [dm.id, dm.k], distribution: UpstreamHashShard(dm.id) }
+        └─BatchFilter { predicate: IsNotNull(dm.k) }
+          └─BatchScan { table: dm, columns: [dm.id, dm.k], distribution: UpstreamHashShard(dm.id) }
 - name: derive - numeric key, comparison with a constant is derived
   before:
   - derive_setup
@@ -43,10 +44,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: dn.k = dm.k, output: [dn.id, dm.id] }
       ├─BatchExchange { order: [], dist: HashShard(dn.k) }
-      │ └─BatchFilter { predicate: ((dn.k * 2:Decimal) > 3:Decimal) }
+      │ └─BatchFilter { predicate: IsNotNull(dn.k) AND ((dn.k * 2:Decimal) > 3:Decimal) }
       │   └─BatchScan { table: dn, columns: [dn.id, dn.k], distribution: UpstreamHashShard(dn.id) }
       └─BatchExchange { order: [], dist: HashShard(dm.k) }
-        └─BatchScan { table: dm, columns: [dm.id, dm.k], distribution: UpstreamHashShard(dm.id) }
+        └─BatchFilter { predicate: IsNotNull(dm.k) }
+          └─BatchScan { table: dm, columns: [dm.id, dm.k], distribution: UpstreamHashShard(dm.id) }
 - name: derive - numeric key, null test is derived to the inner side of a left join
   before:
   - derive_setup
@@ -70,10 +72,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: df.f = dg.f, output: [df.id, dg.id] }
       ├─BatchExchange { order: [], dist: HashShard(df.f) }
-      │ └─BatchFilter { predicate: (df.f::Varchar = '-0':Varchar) }
+      │ └─BatchFilter { predicate: IsNotNull(df.f) AND (df.f::Varchar = '-0':Varchar) }
       │   └─BatchScan { table: df, columns: [df.id, df.f], distribution: UpstreamHashShard(df.id) }
       └─BatchExchange { order: [], dist: HashShard(dg.f) }
-        └─BatchScan { table: dg, columns: [dg.id, dg.f], distribution: UpstreamHashShard(dg.id) }
+        └─BatchFilter { predicate: IsNotNull(dg.f) }
+          └─BatchScan { table: dg, columns: [dg.id, dg.f], distribution: UpstreamHashShard(dg.id) }
 - name: derive - float key, comparison with a constant is derived
   before:
   - derive_setup
@@ -97,10 +100,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: di.iv = dj.iv, output: [di.id, dj.id] }
       ├─BatchExchange { order: [], dist: HashShard(di.iv) }
-      │ └─BatchFilter { predicate: (Extract('HOUR':Varchar, di.iv) = 24:Decimal) }
+      │ └─BatchFilter { predicate: IsNotNull(di.iv) AND (Extract('HOUR':Varchar, di.iv) = 24:Decimal) }
       │   └─BatchScan { table: di, columns: [di.id, di.iv], distribution: UpstreamHashShard(di.id) }
       └─BatchExchange { order: [], dist: HashShard(dj.iv) }
-        └─BatchScan { table: dj, columns: [dj.id, dj.iv], distribution: UpstreamHashShard(dj.id) }
+        └─BatchFilter { predicate: IsNotNull(dj.iv) }
+          └─BatchScan { table: dj, columns: [dj.id, dj.iv], distribution: UpstreamHashShard(dj.id) }
 - name: derive - interval key, comparison with a constant is derived
   before:
   - derive_setup
@@ -125,10 +129,10 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: dn.i = dm.i AND dn.s = dm.s AND dn.ts = dm.ts, output: [dn.id, dm.id] }
       ├─BatchExchange { order: [], dist: HashShard(dn.i, dn.s, dn.ts) }
-      │ └─BatchFilter { predicate: (dn.i::Varchar = '7':Varchar) AND Like(Lower(dn.s), 'a%':Varchar) AND (Extract('HOUR':Varchar, dn.ts) = 3:Decimal) }
+      │ └─BatchFilter { predicate: IsNotNull(dn.i) AND IsNotNull(dn.s) AND IsNotNull(dn.ts) AND (dn.i::Varchar = '7':Varchar) AND Like(Lower(dn.s), 'a%':Varchar) AND (Extract('HOUR':Varchar, dn.ts) = 3:Decimal) }
       │   └─BatchScan { table: dn, columns: [dn.id, dn.i, dn.s, dn.ts], distribution: UpstreamHashShard(dn.id) }
       └─BatchExchange { order: [], dist: HashShard(dm.i, dm.s, dm.ts) }
-        └─BatchFilter { predicate: (dm.i::Varchar = '7':Varchar) AND Like(Lower(dm.s), 'a%':Varchar) AND (Extract('HOUR':Varchar, dm.ts) = 3:Decimal) }
+        └─BatchFilter { predicate: IsNotNull(dm.i) AND IsNotNull(dm.s) AND IsNotNull(dm.ts) AND (dm.i::Varchar = '7':Varchar) AND Like(Lower(dm.s), 'a%':Varchar) AND (Extract('HOUR':Varchar, dm.ts) = 3:Decimal) }
           └─BatchScan { table: dm, columns: [dm.id, dm.i, dm.s, dm.ts], distribution: UpstreamHashShard(dm.id) }
 - name: derive - mixed predicate on an integer and a numeric key is not derived
   before:
@@ -139,10 +143,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: Inner, predicate: dn.i = dm.i AND dn.k = dm.k, output: [dn.id, dm.id] }
       ├─BatchExchange { order: [], dist: HashShard(dn.k, dn.i) }
-      │ └─BatchFilter { predicate: ((dn.i::Decimal + dn.k) > 3:Decimal) }
+      │ └─BatchFilter { predicate: IsNotNull(dn.k) AND IsNotNull(dn.i) AND ((dn.i::Decimal + dn.k) > 3:Decimal) }
       │   └─BatchScan { table: dn, columns: [dn.id, dn.k, dn.i], distribution: UpstreamHashShard(dn.id) }
       └─BatchExchange { order: [], dist: HashShard(dm.k, dm.i) }
-        └─BatchScan { table: dm, columns: [dm.id, dm.k, dm.i], distribution: UpstreamHashShard(dm.id) }
+        └─BatchFilter { predicate: IsNotNull(dm.k) AND IsNotNull(dm.i) }
+          └─BatchScan { table: dm, columns: [dm.id, dm.k, dm.i], distribution: UpstreamHashShard(dm.id) }
 - name: derive - numeric key, streaming plan does not derive the text predicate
   before:
   - derive_setup
@@ -189,7 +194,8 @@
     │     ├─BatchExchange { order: [], dist: HashShard(na.x) }
     │     │ └─BatchScan { table: na, columns: [na.id, na.x], distribution: UpstreamHashShard(na.id) }
     │     └─BatchExchange { order: [], dist: HashShard(nb.y) }
-    │       └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
+    │       └─BatchFilter { predicate: IsNotNull(nb.y) }
+    │         └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
     └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.y))) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
       └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(nb.y)))] }
         └─BatchExchange { order: [], dist: Single }
@@ -227,7 +233,7 @@
     │     │     └─BatchScan { table: na, columns: [na.id, na.x, na.k], distribution: UpstreamHashShard(na.id) }
     │     └─BatchExchange { order: [], dist: HashShard(nb.y) }
     │       └─BatchProject { exprs: [nb.y] }
-    │         └─BatchFilter { predicate: (nb.k > 0:Int32) }
+    │         └─BatchFilter { predicate: IsNotNull(nb.y) AND (nb.k > 0:Int32) }
     │           └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
     └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.y))) > 0:Int64), 2:Int32, 1:Int32) as $expr3] }
       └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(nb.y)))] }
@@ -284,9 +290,11 @@
       │   ├─BatchExchange { order: [], dist: HashShard(na.x, na.k) }
       │   │ └─BatchScan { table: na, columns: [na.id, na.x, na.k], distribution: UpstreamHashShard(na.id) }
       │   └─BatchExchange { order: [], dist: HashShard(nb.y, nb.k) }
-      │     └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
+      │     └─BatchFilter { predicate: IsNotNull(nb.y) AND IsNotNull(nb.k) }
+      │       └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(nb.k) }
-        └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(nb.k) }
+          └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, na.x(hidden), na.k(hidden)], stream_key: [id, na.x, na.k], pk_columns: [id, na.x, na.k], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(na.id, na.x, na.k) }
@@ -325,7 +333,8 @@
     │   ├─BatchExchange { order: [], dist: HashShard(na.x) }
     │   │ └─BatchScan { table: na, columns: [na.id, na.x, na.k], distribution: UpstreamHashShard(na.id) }
     │   └─BatchExchange { order: [], dist: HashShard(nb.y) }
-    │     └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
+    │     └─BatchFilter { predicate: IsNotNull(nb.y) }
+    │       └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
   stream_error: |-
@@ -350,7 +359,8 @@
       │   │   │     ├─BatchExchange { order: [], dist: HashShard(na.x) }
       │   │   │     │ └─BatchScan { table: na, columns: [na.id, na.x, na.k], distribution: UpstreamHashShard(na.id) }
       │   │   │     └─BatchExchange { order: [], dist: HashShard(nb.y) }
-      │   │   │       └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
+      │   │   │       └─BatchFilter { predicate: IsNotNull(nb.y) }
+      │   │   │         └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
       │   │   └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.y))) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
       │   │     └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(nb.y)))] }
       │   │       └─BatchExchange { order: [], dist: Single }
@@ -358,10 +368,12 @@
       │   │           └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
       │   └─BatchExchange { order: [], dist: HashShard(nb.id, nb.k) }
       │     └─BatchProject { exprs: [nb.k, nb.id] }
-      │       └─BatchScan { table: nb, columns: [nb.id, nb.k], distribution: UpstreamHashShard(nb.id) }
+      │       └─BatchFilter { predicate: IsNotNull(nb.k) AND IsNotNull(nb.id) }
+      │         └─BatchScan { table: nb, columns: [nb.id, nb.k], distribution: UpstreamHashShard(nb.id) }
       └─BatchExchange { order: [], dist: HashShard(nb.id) }
         └─BatchProject { exprs: [nb.k, nb.id] }
-          └─BatchScan { table: nb, columns: [nb.id, nb.k], distribution: UpstreamHashShard(nb.id) }
+          └─BatchFilter { predicate: IsNotNull(nb.id) }
+            └─BatchScan { table: nb, columns: [nb.id, nb.k], distribution: UpstreamHashShard(nb.id) }
   stream_plan: |-
     StreamMaterialize { columns: [id, na.x(hidden), na.k(hidden)], stream_key: [id, na.x, na.k], pk_columns: [id, na.x, na.k], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(na.id, na.x, na.k) }
@@ -396,77 +408,70 @@
     select id from na where not exists (select 1 from nb where nb.k = na.k and nb.y not in (select y from nm where nm.k = na.id));
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftAnti, predicate: na.id IS NOT DISTINCT FROM na.id AND na.k IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: [na.id] }
+    └─BatchHashJoin { type: LeftAnti, predicate: na.id IS NOT DISTINCT FROM na.id AND na.k = na.k, output: [na.id] }
       ├─BatchExchange { order: [], dist: HashShard(na.id) }
       │ └─BatchScan { table: na, columns: [na.id, na.k], distribution: UpstreamHashShard(na.id) }
-      └─BatchHashJoin { type: Inner, predicate: na.id IS NOT DISTINCT FROM na.id AND internal_last_seen_value(na.k) IS NOT DISTINCT FROM internal_last_seen_value(na.k) AND ($expr1 > $expr2), output: [na.id, internal_last_seen_value(na.k)] }
-        ├─BatchProject { exprs: [na.id, internal_last_seen_value(na.k), Case(IsNull(nb.y), 1:Int32, 2:Int32) as $expr1] }
-        │ └─BatchHashJoin { type: LeftAnti, predicate: nb.y = nm.y AND na.id IS NOT DISTINCT FROM na.id AND internal_last_seen_value(na.k) IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: all }
+      └─BatchHashJoin { type: Inner, predicate: na.id IS NOT DISTINCT FROM na.id AND na.k = na.k AND ($expr1 > $expr2), output: [na.id, na.k] }
+        ├─BatchProject { exprs: [na.id, na.k, Case(IsNull(nb.y), 1:Int32, 2:Int32) as $expr1] }
+        │ └─BatchHashJoin { type: LeftAnti, predicate: nb.y = nm.y AND na.id = na.id AND na.k = na.k, output: all }
         │   ├─BatchExchange { order: [], dist: HashShard(na.id) }
-        │   │ └─BatchHashJoin { type: Inner, predicate: internal_last_seen_value(na.k) = nb.k, output: [na.id, internal_last_seen_value(na.k), nb.y] }
-        │   │   ├─BatchExchange { order: [], dist: HashShard(internal_last_seen_value(na.k)) }
-        │   │   │ └─BatchSortAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k)] }
+        │   │ └─BatchHashJoin { type: Inner, predicate: na.k = nb.k, output: [na.id, na.k, nb.y] }
+        │   │   ├─BatchExchange { order: [], dist: HashShard(na.k) }
+        │   │   │ └─BatchFilter { predicate: IsNotNull(na.k) }
         │   │   │   └─BatchScan { table: na, columns: [na.id, na.k], distribution: UpstreamHashShard(na.id) }
         │   │   └─BatchExchange { order: [], dist: HashShard(nb.k) }
-        │   │     └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
-        │   └─BatchHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, internal_last_seen_value(na.k), nm.y] }
+        │   │     └─BatchFilter { predicate: IsNotNull(nb.k) }
+        │   │       └─BatchScan { table: nb, columns: [nb.y, nb.k], distribution: SomeShard }
+        │   └─BatchHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, na.k, nm.y] }
         │     ├─BatchExchange { order: [], dist: HashShard(na.id) }
-        │     │ └─BatchSortAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k)] }
+        │     │ └─BatchFilter { predicate: IsNotNull(na.k) AND IsNotNull(na.id) }
         │     │   └─BatchScan { table: na, columns: [na.id, na.k], distribution: UpstreamHashShard(na.id) }
         │     └─BatchExchange { order: [], dist: HashShard(nm.k) }
         │       └─BatchScan { table: nm, columns: [nm.y, nm.k], distribution: SomeShard }
-        └─BatchProject { exprs: [na.id, internal_last_seen_value(na.k), Case((count(1:Int32) = 0:Int64), 0:Int32, (count(1:Int32) filter(IsNull(nm.y)) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
-          └─BatchHashAgg { group_key: [na.id, internal_last_seen_value(na.k)], aggs: [count(1:Int32), count(1:Int32) filter(IsNull(nm.y))] }
-            └─BatchHashJoin { type: LeftOuter, predicate: na.id IS NOT DISTINCT FROM na.id AND internal_last_seen_value(na.k) IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: [na.id, internal_last_seen_value(na.k), nm.y, 1:Int32] }
+        └─BatchProject { exprs: [na.id, na.k, Case((count(1:Int32) = 0:Int64), 0:Int32, (count(1:Int32) filter(IsNull(nm.y)) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
+          └─BatchHashAgg { group_key: [na.id, na.k], aggs: [count(1:Int32), count(1:Int32) filter(IsNull(nm.y))] }
+            └─BatchHashJoin { type: LeftOuter, predicate: na.id = na.id AND na.k IS NOT DISTINCT FROM na.k, output: [na.id, na.k, nm.y, 1:Int32] }
               ├─BatchExchange { order: [], dist: HashShard(na.id) }
-              │ └─BatchSortAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k)] }
+              │ └─BatchFilter { predicate: IsNotNull(na.k) }
               │   └─BatchScan { table: na, columns: [na.id, na.k], distribution: UpstreamHashShard(na.id) }
-              └─BatchProject { exprs: [na.id, internal_last_seen_value(na.k), nm.y, 1:Int32] }
-                └─BatchHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, internal_last_seen_value(na.k), nm.y] }
+              └─BatchProject { exprs: [na.id, na.k, nm.y, 1:Int32] }
+                └─BatchHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, na.k, nm.y] }
                   ├─BatchExchange { order: [], dist: HashShard(na.id) }
-                  │ └─BatchSortAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k)] }
+                  │ └─BatchFilter { predicate: IsNotNull(na.k) AND IsNotNull(na.id) }
                   │   └─BatchScan { table: na, columns: [na.id, na.k], distribution: UpstreamHashShard(na.id) }
                   └─BatchExchange { order: [], dist: HashShard(nm.k) }
                     └─BatchScan { table: nm, columns: [nm.y, nm.k], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, na.k(hidden)], stream_key: [id, na.k], pk_columns: [id, na.k], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(na.id, na.k) }
-      └─StreamHashJoin { type: LeftAnti, predicate: na.id IS NOT DISTINCT FROM na.id AND na.k IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: all }
+      └─StreamHashJoin { type: LeftAnti, predicate: na.id IS NOT DISTINCT FROM na.id AND na.k = na.k, output: all }
         ├─StreamExchange { dist: HashShard(na.id) }
         │ └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
-        └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k), nb.id, nb.y, na.id, internal_last_seen_value(na.k)] }
+        └─StreamProject { exprs: [na.id, na.k, nb.id, nb.y, na.id, na.k] }
           └─StreamFilter { predicate: ($expr1 > $expr2) }
-            └─StreamHashJoin { type: Inner, predicate: na.id IS NOT DISTINCT FROM na.id AND internal_last_seen_value(na.k) IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: all }
-              ├─StreamProject { exprs: [na.id, internal_last_seen_value(na.k), Case(IsNull(nb.y), 1:Int32, 2:Int32) as $expr1, nb.id, nb.y] }
-              │ └─StreamHashJoin { type: LeftAnti, predicate: nb.y = nm.y AND na.id IS NOT DISTINCT FROM na.id AND internal_last_seen_value(na.k) IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: all }
+            └─StreamHashJoin { type: Inner, predicate: na.id IS NOT DISTINCT FROM na.id AND na.k = na.k, output: all }
+              ├─StreamProject { exprs: [na.id, na.k, Case(IsNull(nb.y), 1:Int32, 2:Int32) as $expr1, nb.id, nb.y] }
+              │ └─StreamHashJoin { type: LeftAnti, predicate: nb.y = nm.y AND na.id = na.id AND na.k = na.k, output: all }
               │   ├─StreamExchange { dist: HashShard(na.id) }
-              │   │ └─StreamHashJoin { type: Inner, predicate: internal_last_seen_value(na.k) = nb.k, output: [na.id, internal_last_seen_value(na.k), nb.y, nb.id] }
-              │   │   ├─StreamExchange { dist: HashShard(internal_last_seen_value(na.k)) }
-              │   │   │ └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k)] }
-              │   │   │   └─StreamHashAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k), count] }
-              │   │   │     └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
+              │   │ └─StreamHashJoin { type: Inner, predicate: na.k = nb.k, output: [na.id, na.k, nb.y, nb.id] }
+              │   │   ├─StreamExchange { dist: HashShard(na.k) }
+              │   │   │ └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
               │   │   └─StreamExchange { dist: HashShard(nb.k) }
               │   │     └─StreamTableScan { table: nb, columns: [nb.y, nb.k, nb.id], stream_scan_type: SnapshotBackfill, stream_key: [nb.id], pk: [id], dist: UpstreamHashShard(nb.id) }
-              │   └─StreamHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, internal_last_seen_value(na.k), nm.y, nm.id] }
+              │   └─StreamHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, na.k, nm.y, nm.id] }
               │     ├─StreamExchange { dist: HashShard(na.id) }
-              │     │ └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k)] }
-              │     │   └─StreamHashAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k), count] }
-              │     │     └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
+              │     │ └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
               │     └─StreamExchange { dist: HashShard(nm.k) }
               │       └─StreamTableScan { table: nm, columns: [nm.y, nm.k, nm.id], stream_scan_type: SnapshotBackfill, stream_key: [nm.id], pk: [id], dist: UpstreamHashShard(nm.id) }
-              └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k), Case((count(1:Int32) = 0:Int64), 0:Int32, (count(1:Int32) filter(IsNull(nm.y)) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
-                └─StreamHashAgg { group_key: [na.id, internal_last_seen_value(na.k)], aggs: [count(1:Int32), count(1:Int32) filter(IsNull(nm.y)), count] }
-                  └─StreamHashJoin { type: LeftOuter, predicate: na.id IS NOT DISTINCT FROM na.id AND internal_last_seen_value(na.k) IS NOT DISTINCT FROM internal_last_seen_value(na.k), output: [na.id, internal_last_seen_value(na.k), nm.y, 1:Int32, na.id, nm.id] }
+              └─StreamProject { exprs: [na.id, na.k, Case((count(1:Int32) = 0:Int64), 0:Int32, (count(1:Int32) filter(IsNull(nm.y)) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
+                └─StreamHashAgg { group_key: [na.id, na.k], aggs: [count(1:Int32), count(1:Int32) filter(IsNull(nm.y)), count] }
+                  └─StreamHashJoin { type: LeftOuter, predicate: na.id = na.id AND na.k IS NOT DISTINCT FROM na.k, output: [na.id, na.k, nm.y, 1:Int32, na.id, nm.id] }
                     ├─StreamExchange { dist: HashShard(na.id) }
-                    │ └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k)] }
-                    │   └─StreamHashAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k), count] }
-                    │     └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
-                    └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k), nm.y, 1:Int32, nm.id] }
-                      └─StreamHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, internal_last_seen_value(na.k), nm.y, nm.id] }
+                    │ └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
+                    └─StreamProject { exprs: [na.id, na.k, nm.y, 1:Int32, nm.id] }
+                      └─StreamHashJoin { type: Inner, predicate: na.id = nm.k, output: [na.id, na.k, nm.y, nm.id] }
                         ├─StreamExchange { dist: HashShard(na.id) }
-                        │ └─StreamProject { exprs: [na.id, internal_last_seen_value(na.k)] }
-                        │   └─StreamHashAgg { group_key: [na.id], aggs: [internal_last_seen_value(na.k), count] }
-                        │     └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
+                        │ └─StreamTableScan { table: na, columns: [na.id, na.k], stream_scan_type: SnapshotBackfill, stream_key: [na.id], pk: [id], dist: UpstreamHashShard(na.id) }
                         └─StreamExchange { dist: HashShard(nm.k) }
                           └─StreamTableScan { table: nm, columns: [nm.y, nm.k, nm.id], stream_scan_type: SnapshotBackfill, stream_key: [nm.id], pk: [id], dist: UpstreamHashShard(nm.id) }
 - name: not in - columns declared not null, plain anti join
@@ -520,15 +525,15 @@
   sql: |
     select id from nn where x not in (select y from nb);
   batch_plan: |-
-    BatchNestedLoopJoin { type: Inner, predicate: ($expr1 > $expr2), output: [nn.id] }
+    BatchNestedLoopJoin { type: Inner, predicate: true, output: [nn.id] }
     ├─BatchExchange { order: [], dist: Single }
-    │ └─BatchProject { exprs: [nn.id, Case(IsNull(nn.x), 1:Int32, 2:Int32) as $expr1] }
-    │   └─BatchHashJoin { type: LeftAnti, predicate: nn.x = nb.y, output: all }
-    │     ├─BatchExchange { order: [], dist: HashShard(nn.x) }
-    │     │ └─BatchScan { table: nn, columns: [nn.id, nn.x], distribution: UpstreamHashShard(nn.id) }
-    │     └─BatchExchange { order: [], dist: HashShard(nb.y) }
+    │ └─BatchHashJoin { type: LeftAnti, predicate: nn.x = nb.y, output: [nn.id] }
+    │   ├─BatchExchange { order: [], dist: HashShard(nn.x) }
+    │   │ └─BatchScan { table: nn, columns: [nn.id, nn.x], distribution: UpstreamHashShard(nn.id) }
+    │   └─BatchExchange { order: [], dist: HashShard(nb.y) }
+    │     └─BatchFilter { predicate: IsNotNull(nb.y) }
     │       └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
-    └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.y))) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
+    └─BatchFilter { predicate: (2:Int32 > Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.y))) > 0:Int64), 2:Int32, 1:Int32)) }
       └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(nb.y)))] }
         └─BatchExchange { order: [], dist: Single }
           └─BatchSimpleAgg { aggs: [count, count filter(IsNull(nb.y))] }
@@ -566,7 +571,8 @@
     │     │ └─BatchExchange { order: [], dist: HashShard(na.k) }
     │     │   └─BatchScan { table: na, columns: [na.k], distribution: SomeShard }
     │     └─BatchExchange { order: [], dist: HashShard(nb.k) }
-    │       └─BatchScan { table: nb, columns: [nb.k], distribution: SomeShard }
+    │       └─BatchFilter { predicate: IsNotNull(nb.k) }
+    │         └─BatchScan { table: nb, columns: [nb.k], distribution: SomeShard }
     └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.k))) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
       └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(nb.k)))] }
         └─BatchExchange { order: [], dist: Single }
@@ -582,9 +588,11 @@
     └─BatchHashJoin { type: LeftSemi, predicate: na.k = nb.k, output: all }
       ├─BatchHashAgg { group_key: [na.k], aggs: [count] }
       │ └─BatchExchange { order: [], dist: HashShard(na.k) }
-      │   └─BatchScan { table: na, columns: [na.k], distribution: SomeShard }
+      │   └─BatchFilter { predicate: IsNotNull(na.k) }
+      │     └─BatchScan { table: na, columns: [na.k], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard(nb.k) }
-        └─BatchScan { table: nb, columns: [nb.k], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(nb.k) }
+          └─BatchScan { table: nb, columns: [nb.k], distribution: SomeShard }
 - name: not in - in having, compared with an aggregate
   before:
   - not_in_setup
@@ -599,7 +607,8 @@
       │     └─BatchScan { table: na, columns: [na.k], distribution: SomeShard }
       └─BatchExchange { order: [], dist: HashShard($expr1) }
         └─BatchProject { exprs: [nm.y::Int64 as $expr1] }
-          └─BatchScan { table: nm, columns: [nm.y], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(nm.y::Int64) }
+            └─BatchScan { table: nm, columns: [nm.y], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [k, count], stream_key: [k, count], pk_columns: [k, count], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(na.k, count) }
@@ -626,7 +635,8 @@
         │     ├─BatchExchange { order: [], dist: HashShard(na.x) }
         │     │ └─BatchScan { table: na, columns: [na.id, na.x, na.k], distribution: UpstreamHashShard(na.id) }
         │     └─BatchExchange { order: [], dist: HashShard(nb.y) }
-        │       └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
+        │       └─BatchFilter { predicate: IsNotNull(nb.y) }
+        │         └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
         └─BatchProject { exprs: [Case((sum0(count) = 0:Int64), 0:Int32, (sum0(count filter(IsNull(nb.y))) > 0:Int64), 2:Int32, 1:Int32) as $expr2] }
           └─BatchSimpleAgg { aggs: [sum0(count), sum0(count filter(IsNull(nb.y)))] }
             └─BatchExchange { order: [], dist: Single }
@@ -641,9 +651,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: na.x = nb.y, output: [na.id] }
       ├─BatchExchange { order: [], dist: HashShard(na.x) }
-      │ └─BatchScan { table: na, columns: [na.id, na.x], distribution: UpstreamHashShard(na.id) }
+      │ └─BatchFilter { predicate: IsNotNull(na.x) }
+      │   └─BatchScan { table: na, columns: [na.id, na.x], distribution: UpstreamHashShard(na.id) }
       └─BatchExchange { order: [], dist: HashShard(nb.y) }
-        └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(nb.y) }
+          └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [id, na.x(hidden)], stream_key: [id, na.x], pk_columns: [id, na.x], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(na.id, na.x) }
@@ -663,7 +675,8 @@
       ├─BatchExchange { order: [], dist: HashShard(na.x) }
       │ └─BatchScan { table: na, columns: [na.id, na.x], distribution: UpstreamHashShard(na.id) }
       └─BatchExchange { order: [], dist: HashShard(nb.y) }
-        └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(nb.y) }
+          └─BatchScan { table: nb, columns: [nb.y], distribution: SomeShard }
 - name: not in - in the select list, not supported (unchanged)
   before:
   - not_in_setup
@@ -703,27 +716,30 @@
     select x from ga where x in (select greatest(max(y), 0) from gb where gb.x = ga.x);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: ga.x = $expr1 AND ga.x IS NOT DISTINCT FROM ga.x, output: all }
+    └─BatchHashJoin { type: LeftSemi, predicate: ga.x = $expr1 AND ga.x = ga.x, output: all }
       ├─BatchExchange { order: [], dist: HashShard(ga.x) }
-      │ └─BatchScan { table: ga, columns: [ga.x], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(ga.x) }
+      │   └─BatchScan { table: ga, columns: [ga.x], distribution: SomeShard }
       └─BatchProject { exprs: [ga.x, Greatest(max(gb.y), 0:Int32) as $expr1] }
-        └─BatchHashAgg { group_key: [ga.x], aggs: [max(gb.y)] }
-          └─BatchHashJoin { type: LeftOuter, predicate: ga.x IS NOT DISTINCT FROM gb.x, output: [ga.x, gb.y] }
-            ├─BatchHashAgg { group_key: [ga.x], aggs: [] }
-            │ └─BatchExchange { order: [], dist: HashShard(ga.x) }
-            │   └─BatchScan { table: ga, columns: [ga.x], distribution: SomeShard }
-            └─BatchExchange { order: [], dist: HashShard(gb.x) }
-              └─BatchFilter { predicate: IsNotNull(gb.x) }
-                └─BatchScan { table: gb, columns: [gb.x, gb.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(Greatest(max(gb.y), 0:Int32)) }
+          └─BatchHashAgg { group_key: [ga.x], aggs: [max(gb.y)] }
+            └─BatchHashJoin { type: LeftOuter, predicate: ga.x = gb.x, output: [ga.x, gb.y] }
+              ├─BatchHashAgg { group_key: [ga.x], aggs: [] }
+              │ └─BatchExchange { order: [], dist: HashShard(ga.x) }
+              │   └─BatchFilter { predicate: IsNotNull(ga.x) }
+              │     └─BatchScan { table: ga, columns: [ga.x], distribution: SomeShard }
+              └─BatchExchange { order: [], dist: HashShard(gb.x) }
+                └─BatchFilter { predicate: IsNotNull(gb.x) }
+                  └─BatchScan { table: gb, columns: [gb.x, gb.y], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [x, ga._row_id(hidden)], stream_key: [ga._row_id, x], pk_columns: [ga._row_id, x], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(ga.x, ga._row_id) }
-      └─StreamHashJoin { type: LeftSemi, predicate: ga.x = $expr1 AND ga.x IS NOT DISTINCT FROM ga.x, output: all }
+      └─StreamHashJoin { type: LeftSemi, predicate: ga.x = $expr1 AND ga.x = ga.x, output: all }
         ├─StreamExchange { dist: HashShard(ga.x) }
         │ └─StreamTableScan { table: ga, columns: [ga.x, ga._row_id], stream_scan_type: SnapshotBackfill, stream_key: [ga._row_id], pk: [_row_id], dist: UpstreamHashShard(ga._row_id) }
         └─StreamProject { exprs: [ga.x, Greatest(max(gb.y), 0:Int32) as $expr1] }
           └─StreamHashAgg { group_key: [ga.x], aggs: [max(gb.y), count] }
-            └─StreamHashJoin { type: LeftOuter, predicate: ga.x IS NOT DISTINCT FROM gb.x, output: [ga.x, gb.y, gb._row_id] }
+            └─StreamHashJoin { type: LeftOuter, predicate: ga.x = gb.x, output: [ga.x, gb.y, gb._row_id] }
               ├─StreamProject { exprs: [ga.x], noop_update_hint: true }
               │ └─StreamHashAgg { group_key: [ga.x], aggs: [count] }
               │   └─StreamExchange { dist: HashShard(ga.x) }
@@ -740,11 +756,14 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: ga.x = $expr1 AND ga.x = gb.x, output: all }
       ├─BatchExchange { order: [], dist: HashShard(ga.x) }
-      │ └─BatchScan { table: ga, columns: [ga.x], distribution: SomeShard }
+      │ └─BatchFilter { predicate: IsNotNull(ga.x) }
+      │   └─BatchScan { table: ga, columns: [ga.x], distribution: SomeShard }
       └─BatchProject { exprs: [Greatest(max(gb.y), min(gb.y)) as $expr1, gb.x] }
-        └─BatchHashAgg { group_key: [gb.x], aggs: [max(gb.y), min(gb.y)] }
-          └─BatchExchange { order: [], dist: HashShard(gb.x) }
-            └─BatchScan { table: gb, columns: [gb.x, gb.y], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(Greatest(max(gb.y), min(gb.y))) }
+          └─BatchHashAgg { group_key: [gb.x], aggs: [max(gb.y), min(gb.y)] }
+            └─BatchExchange { order: [], dist: HashShard(gb.x) }
+              └─BatchFilter { predicate: IsNotNull(gb.x) }
+                └─BatchScan { table: gb, columns: [gb.x, gb.y], distribution: SomeShard }
 - name: greatest - scalar subquery with the streaming unnesting of the prototype
   before:
   - greatest_setup

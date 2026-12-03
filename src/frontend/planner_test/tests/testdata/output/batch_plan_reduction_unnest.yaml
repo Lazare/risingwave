@@ -39,10 +39,9 @@
       │ └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
       └─BatchProject { exprs: [p.id, (count(1:Int32) >= 1:Int32) as $expr1] }
         └─BatchHashAgg { group_key: [p.id], aggs: [count(1:Int32)] }
-          └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM r.pid, output: [p.id, 1:Int32] }
+          └─BatchHashJoin { type: LeftOuter, predicate: p.id = r.pid, output: [p.id, 1:Int32] }
             ├─BatchExchange { order: [], dist: HashShard(p.id) }
-            │ └─BatchSortAgg { group_key: [p.id], aggs: [] }
-            │   └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
+            │ └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
               └─BatchProject { exprs: [r.pid, 1:Int32] }
                 └─BatchFilter { predicate: IsNotNull(r.pid) }
@@ -63,7 +62,7 @@
           └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
               └─BatchProject { exprs: [r.pid] }
-                └─BatchFilter { predicate: (r.s = 'x':Varchar) }
+                └─BatchFilter { predicate: IsNotNull(r.pid) AND (r.s = 'x':Varchar) }
                   └─BatchScan { table: r, columns: [r.pid, r.s], distribution: SomeShard }
 - name: unnesting - NOT EXISTS in the select list
   before:
@@ -80,7 +79,8 @@
         └─BatchProject { exprs: [(count >= 1:Int32) as $expr1, r.pid] }
           └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
-              └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) }
+                └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting - EXISTS under OR in WHERE
   before:
   - tables
@@ -97,7 +97,8 @@
           └─BatchProject { exprs: [(count >= 1:Int32) as $expr1, r.pid] }
             └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
               └─BatchExchange { order: [], dist: HashShard(r.pid) }
-                └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(r.pid) }
+                  └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting - scalar min
   before:
   - tables
@@ -112,7 +113,8 @@
       └─BatchProject { exprs: [min(r.x), r.pid] }
         └─BatchHashAgg { group_key: [r.pid], aggs: [min(r.x)] }
           └─BatchExchange { order: [], dist: HashShard(r.pid) }
-            └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(r.pid) }
+              └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting - scalar count, 0 when nothing matches
   before:
   - tables
@@ -125,7 +127,7 @@
       ├─LogicalScan { table: p, columns: [p.id] }
       └─LogicalProject { exprs: [count, r.pid] }
         └─LogicalAgg { group_key: [r.pid], aggs: [count] }
-          └─LogicalScan { table: r, columns: [r.pid] }
+          └─LogicalScan { table: r, columns: [r.pid], predicate: IsNotNull(r.pid) }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: [p.id, Case(IsNotNull(r.pid), count, 0:Int64) as $expr1] }
@@ -135,7 +137,8 @@
         └─BatchProject { exprs: [count, r.pid] }
           └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
-              └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) }
+                └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting - two subqueries of one select list
   before:
   - tables
@@ -155,13 +158,15 @@
         │ └─BatchProject { exprs: [sum(r.x), r.pid] }
         │   └─BatchHashAgg { group_key: [r.pid], aggs: [sum(r.x)] }
         │     └─BatchExchange { order: [], dist: HashShard(r.pid) }
-        │       └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+        │       └─BatchFilter { predicate: IsNotNull(r.pid) }
+        │         └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
         └─BatchProject { exprs: [(sum0(count(r.x)) + count(r.s)) as $expr1, r.pid] }
           └─BatchHashAgg { group_key: [r.pid], aggs: [sum0(count(r.x)), count(r.s)] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
               └─BatchHashAgg { group_key: [r.pid, r.s], aggs: [count(r.x)] }
                 └─BatchExchange { order: [], dist: HashShard(r.pid, r.s) }
-                  └─BatchScan { table: r, columns: [r.pid, r.s, r.x], distribution: SomeShard }
+                  └─BatchFilter { predicate: IsNotNull(r.pid) }
+                    └─BatchScan { table: r, columns: [r.pid, r.s, r.x], distribution: SomeShard }
 - name: unnesting - ARRAY subquery, an empty array when nothing matches
   before:
   - tables
@@ -177,7 +182,8 @@
         └─BatchProject { exprs: [Coalesce(array_agg(r.x), ARRAY[]:List(Int32)) as $expr1, r.pid] }
           └─BatchHashAgg { group_key: [r.pid], aggs: [array_agg(r.x)] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
-              └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) }
+                └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting - count compared in WHERE
   before:
   - tables
@@ -194,7 +200,8 @@
           └─BatchProject { exprs: [count, r.pid] }
             └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
               └─BatchExchange { order: [], dist: HashShard(r.pid) }
-                └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(r.pid) }
+                  └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting - correlated on two columns
   before:
   - tables
@@ -210,7 +217,8 @@
         └─BatchProject { exprs: [count, r.pid, r.x] }
           └─BatchHashAgg { group_key: [r.pid, r.x], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(r.pid, r.x) }
-              └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) AND IsNotNull(r.x) }
+                └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting - outer side without a key
   before:
   - tables
@@ -226,7 +234,8 @@
         └─BatchProject { exprs: [(count >= 1:Int32) as $expr1, r.pid] }
           └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
-              └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) }
+                └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting - one outer row, the whole inner table is aggregated
   before:
   - tables
@@ -242,7 +251,8 @@
         └─BatchProject { exprs: [count, r.pid] }
           └─BatchHashAgg { group_key: [r.pid], aggs: [count] }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
-              └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) }
+                └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting kept - correlated column in the aggregated expression
   before:
   - tables
@@ -251,21 +261,21 @@
     select p.id, (select max(r.x + p.v) from r where r.pid = p.id) as m from p;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM internal_last_seen_value(p.v), output: [p.id, max($expr1)] }
+    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM p.v, output: [p.id, max($expr1)] }
       ├─BatchExchange { order: [], dist: HashShard(p.id) }
       │ └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
-      └─BatchHashAgg { group_key: [p.id, internal_last_seen_value(p.v)], aggs: [max($expr1)] }
-        └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v), output: [p.id, internal_last_seen_value(p.v), $expr1] }
+      └─BatchHashAgg { group_key: [p.id, p.v], aggs: [max($expr1)] }
+        └─BatchHashJoin { type: LeftOuter, predicate: p.id = p.id AND p.v IS NOT DISTINCT FROM p.v, output: [p.id, p.v, $expr1] }
           ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v)] }
-          │   └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
-          └─BatchProject { exprs: [p.id, internal_last_seen_value(p.v), (r.x + internal_last_seen_value(p.v)) as $expr1] }
-            └─BatchHashJoin { type: Inner, predicate: p.id = r.pid, output: [p.id, internal_last_seen_value(p.v), r.x] }
+          │ └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
+          └─BatchProject { exprs: [p.id, p.v, (r.x + p.v) as $expr1] }
+            └─BatchHashJoin { type: Inner, predicate: p.id = r.pid, output: [p.id, p.v, r.x] }
               ├─BatchExchange { order: [], dist: HashShard(p.id) }
-              │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v)] }
+              │ └─BatchFilter { predicate: IsNotNull(p.id) }
               │   └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
               └─BatchExchange { order: [], dist: HashShard(r.pid) }
-                └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(r.pid) }
+                  └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting kept - a correlated condition that is not an equality
   before:
   - tables
@@ -274,21 +284,21 @@
     select p.id, (select count(*) from r where r.pid = p.id and r.x > p.v) as c from p;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM internal_last_seen_value(p.v), output: [p.id, count(1:Int32)] }
+    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM p.v, output: [p.id, count(1:Int32)] }
       ├─BatchExchange { order: [], dist: HashShard(p.id) }
       │ └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
-      └─BatchHashAgg { group_key: [p.id, internal_last_seen_value(p.v)], aggs: [count(1:Int32)] }
-        └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v), output: [p.id, internal_last_seen_value(p.v), 1:Int32] }
+      └─BatchHashAgg { group_key: [p.id, p.v], aggs: [count(1:Int32)] }
+        └─BatchHashJoin { type: LeftOuter, predicate: p.id = p.id AND p.v = p.v, output: [p.id, p.v, 1:Int32] }
           ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v)] }
-          │   └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
-          └─BatchProject { exprs: [p.id, internal_last_seen_value(p.v), 1:Int32] }
-            └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x > internal_last_seen_value(p.v)), output: [p.id, internal_last_seen_value(p.v)] }
+          │ └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
+          └─BatchProject { exprs: [p.id, p.v, 1:Int32] }
+            └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x > p.v), output: [p.id, p.v] }
               ├─BatchExchange { order: [], dist: HashShard(p.id) }
-              │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v)] }
+              │ └─BatchFilter { predicate: IsNotNull(p.id) }
               │   └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
               └─BatchExchange { order: [], dist: HashShard(r.pid) }
-                └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(r.pid) }
+                  └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting kept - IS NOT DISTINCT FROM written in the subquery
   before:
   - tables
@@ -303,13 +313,11 @@
       └─BatchHashAgg { group_key: [p.id], aggs: [count(1:Int32)] }
         └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id, output: [p.id, 1:Int32] }
           ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │ └─BatchSortAgg { group_key: [p.id], aggs: [] }
-          │   └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
+          │ └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
           └─BatchProject { exprs: [p.id, 1:Int32] }
             └─BatchHashJoin { type: Inner, predicate: p.id IS NOT DISTINCT FROM r.pid, output: [p.id] }
               ├─BatchExchange { order: [], dist: HashShard(p.id) }
-              │ └─BatchSortAgg { group_key: [p.id], aggs: [] }
-              │   └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
+              │ └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
               └─BatchExchange { order: [], dist: HashShard(r.pid) }
                 └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: unnesting unchanged - EXISTS in a WHERE conjunction is a semi join without the variable too
@@ -322,9 +330,11 @@
     BatchExchange { order: [], dist: Single }
     └─BatchHashJoin { type: LeftSemi, predicate: p.id = r.pid, output: all }
       ├─BatchExchange { order: [], dist: HashShard(p.id) }
-      │ └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
+      │ └─BatchFilter { predicate: IsNotNull(p.id) }
+      │   └─BatchScan { table: p, columns: [p.id], distribution: UpstreamHashShard(p.id) }
       └─BatchExchange { order: [], dist: HashShard(r.pid) }
-        └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
+        └─BatchFilter { predicate: IsNotNull(r.pid) }
+          └─BatchScan { table: r, columns: [r.pid], distribution: SomeShard }
 - name: off by default - LEFT JOIN LATERAL over regexp_matches reads the outer side again for its domain
   before:
   - tables
@@ -551,51 +561,33 @@
     select x.id, (select max(v) from unnest(x.arr) as v) as m
     from (select id, arr from t union all select id, arr from t) as x;
   stream_plan: |-
-    StreamMaterialize { columns: [id, m, $src(hidden), t.arr(hidden), t.arr#1(hidden)], stream_key: [id, $src, t.arr], pk_columns: [id, $src, t.arr], pk_conflict: NoCheck }
-    └─StreamExchange { dist: HashShard(t.id, $src, t.arr) }
-      └─StreamHashJoin { type: LeftOuter, predicate: t.arr IS NOT DISTINCT FROM t.arr, output: [t.id, max(Unnest($0)), $src, t.arr, t.arr] }
+    StreamMaterialize { columns: [id, m, flag(hidden), t.arr(hidden), t.arr#1(hidden)], stream_key: [id, flag, t.arr], pk_columns: [id, flag, t.arr], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(t.id, flag, t.arr) }
+      └─StreamHashJoin { type: LeftOuter, predicate: t.arr IS NOT DISTINCT FROM t.arr, output: [t.id, max(Unnest($0)), flag, t.arr, t.arr] }
         ├─StreamExchange { dist: HashShard(t.arr) }
-        │ └─StreamShare { id: 7 }
-        │   └─StreamUnion { all: true }
-        │     ├─StreamExchange { dist: HashShard(t.id, 0:Int32) }
-        │     │ └─StreamProject { exprs: [t.id, t.arr, 0:Int32] }
-        │     │   └─StreamShare { id: 1 }
-        │     │     └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
-        │     └─StreamExchange { dist: HashShard(t.id, 1:Int32) }
-        │       └─StreamProject { exprs: [t.id, t.arr, 1:Int32] }
-        │         └─StreamShare { id: 1 }
-        │           └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+        │ └─StreamShare { id: 3 }
+        │   └─StreamProject { exprs: [t.id, t.arr, flag] }
+        │     └─StreamExpand { column_subsets: [[t.id, t.arr], [t.id, t.arr]] }
+        │       └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
         └─StreamProject { exprs: [t.arr, max(Unnest($0))] }
           └─StreamHashAgg { group_key: [t.arr], aggs: [max(Unnest($0)), count] }
             └─StreamHashJoin { type: LeftOuter, predicate: t.arr IS NOT DISTINCT FROM t.arr, output: [t.arr, Unnest($0), t.arr, _rw_projected_row_id] }
               ├─StreamProject { exprs: [t.arr], noop_update_hint: true }
               │ └─StreamHashAgg { group_key: [t.arr], aggs: [count] }
               │   └─StreamExchange { dist: HashShard(t.arr) }
-              │     └─StreamShare { id: 7 }
-              │       └─StreamUnion { all: true }
-              │         ├─StreamExchange { dist: HashShard(t.id, 0:Int32) }
-              │         │ └─StreamProject { exprs: [t.id, t.arr, 0:Int32] }
-              │         │   └─StreamShare { id: 1 }
-              │         │     └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
-              │         └─StreamExchange { dist: HashShard(t.id, 1:Int32) }
-              │           └─StreamProject { exprs: [t.id, t.arr, 1:Int32] }
-              │             └─StreamShare { id: 1 }
-              │               └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+              │     └─StreamShare { id: 3 }
+              │       └─StreamProject { exprs: [t.id, t.arr, flag] }
+              │         └─StreamExpand { column_subsets: [[t.id, t.arr], [t.id, t.arr]] }
+              │           └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
               └─StreamProject { exprs: [t.arr, Unnest($0), _rw_projected_row_id] }
                 └─StreamProjectSet { select_list: [$0, Unnest($0)] }
                   └─StreamProject { exprs: [t.arr], noop_update_hint: true }
                     └─StreamHashAgg { group_key: [t.arr], aggs: [count] }
                       └─StreamExchange { dist: HashShard(t.arr) }
-                        └─StreamShare { id: 7 }
-                          └─StreamUnion { all: true }
-                            ├─StreamExchange { dist: HashShard(t.id, 0:Int32) }
-                            │ └─StreamProject { exprs: [t.id, t.arr, 0:Int32] }
-                            │   └─StreamShare { id: 1 }
-                            │     └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
-                            └─StreamExchange { dist: HashShard(t.id, 1:Int32) }
-                              └─StreamProject { exprs: [t.id, t.arr, 1:Int32] }
-                                └─StreamShare { id: 1 }
-                                  └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
+                        └─StreamShare { id: 3 }
+                          └─StreamProject { exprs: [t.id, t.arr, flag] }
+                            └─StreamExpand { column_subsets: [[t.id, t.arr], [t.id, t.arr]] }
+                              └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: off by default - table joined back on its key with an aggregate over a function of itself
   before:
   - tables
@@ -611,7 +603,8 @@
       └─BatchExchange { order: [], dist: HashShard(t.id) }
         └─BatchSortAgg { group_key: [t.id], aggs: [max(JsonbArrayElementsText($1))] }
           └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-            └─BatchScan { table: t, columns: [t.id, t.j], distribution: UpstreamHashShard(t.id) }
+            └─BatchFilter { predicate: IsNotNull(t.id) }
+              └─BatchScan { table: t, columns: [t.id, t.j], distribution: UpstreamHashShard(t.id) }
 - name: self aggregate - max over a function of the row, with a filter on the outer side
   before:
   - tables
@@ -656,7 +649,8 @@
             ├─BatchExchange { order: [], dist: HashShard(t.id) }
             │ └─BatchScan { table: t, columns: [t.id, t.n], distribution: UpstreamHashShard(t.id) }
             └─BatchExchange { order: [], dist: HashShard(r.pid) }
-              └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(r.pid) }
+                └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: self aggregate - inner join, with a condition on the rows of the function
   before:
   - tables
@@ -686,7 +680,8 @@
       └─BatchHashAgg { group_key: [t.n], aggs: [max(Unnest($0))] }
         └─BatchExchange { order: [], dist: HashShard(t.n) }
           └─BatchProjectSet { select_list: [$1, Unnest($0)] }
-            └─BatchScan { table: t, columns: [t.arr, t.n], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(t.n) }
+              └─BatchScan { table: t, columns: [t.arr, t.n], distribution: SomeShard }
 - name: self aggregate kept - on a column that is not a proven key
   before:
   - tables
@@ -701,7 +696,8 @@
       └─BatchHashAgg { group_key: [w.id], aggs: [max(JsonbArrayElementsText($1))] }
         └─BatchExchange { order: [], dist: HashShard(w.id) }
           └─BatchProjectSet { select_list: [$0, JsonbArrayElementsText($1)] }
-            └─BatchScan { table: w, columns: [w.id, w.j], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(w.id) }
+              └─BatchScan { table: w, columns: [w.id, w.j], distribution: SomeShard }
 - name: off by default - each branch keeps its join
   before:
   - tables
@@ -714,11 +710,13 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchLookupJoin { type: Inner, predicate: f.dim_id = d.id, output: [f.id, d.name], lookup table: d }
     │   └─BatchExchange { order: [], dist: UpstreamHashShard(f.dim_id) }
-    │     └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
+    │     └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+    │       └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
     └─BatchExchange { order: [], dist: Single }
       └─BatchLookupJoin { type: Inner, predicate: e.ref = d.id, output: [e.id, d.name], lookup table: d }
         └─BatchExchange { order: [], dist: UpstreamHashShard(e.ref) }
-          └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
+          └─BatchFilter { predicate: IsNotNull(e.ref) }
+            └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
 - name: union join - two branches with the same inner join
   before:
   - tables
@@ -731,9 +729,9 @@
     LogicalJoin { type: Inner, on: (f.dim_id = d.id), output: [f.id, d.name] }
     ├─LogicalUnion { all: true }
     │ ├─LogicalProject { exprs: [f.dim_id, f.id] }
-    │ │ └─LogicalScan { table: f, columns: [f.id, f.dim_id] }
+    │ │ └─LogicalScan { table: f, columns: [f.id, f.dim_id], predicate: IsNotNull(f.dim_id) }
     │ └─LogicalProject { exprs: [e.ref, e.id] }
-    │   └─LogicalScan { table: e, columns: [e.id, e.ref] }
+    │   └─LogicalScan { table: e, columns: [e.id, e.ref], predicate: IsNotNull(e.ref) }
     └─LogicalScan { table: d, columns: [d.id, d.name] }
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
@@ -742,10 +740,12 @@
         └─BatchUnion { all: true }
           ├─BatchExchange { order: [], dist: Single }
           │ └─BatchProject { exprs: [f.dim_id, f.id] }
-          │   └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
+          │   └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+          │     └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
           └─BatchExchange { order: [], dist: Single }
             └─BatchProject { exprs: [e.ref, e.id] }
-              └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
+              └─BatchFilter { predicate: IsNotNull(e.ref) }
+                └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
 - name: union join - left joins with different projections above
   before:
   - tables
@@ -781,13 +781,15 @@
       │ └─BatchUnion { all: true }
       │   ├─BatchExchange { order: [], dist: Single }
       │   │ └─BatchProject { exprs: [f.dim_id, 0:Int32, f.id] }
-      │   │   └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
+      │   │   └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+      │   │     └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
       │   └─BatchExchange { order: [], dist: Single }
       │     └─BatchProject { exprs: [e.ref, 1:Int32, e.id] }
-      │       └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
+      │       └─BatchFilter { predicate: IsNotNull(e.ref) }
+      │         └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
       └─BatchExchange { order: [], dist: HashShard(d.id) }
         └─BatchProject { exprs: [d.id, d.name, d.active, (d.grp = 2:Int32) as $expr1] }
-          └─BatchFilter { predicate: (d.active OR (d.grp = 2:Int32)) }
+          └─BatchFilter { predicate: (d.active OR (d.grp = 2:Int32)) AND IsNotNull(d.id) }
             └─BatchScan { table: d, columns: [d.id, d.name, d.grp, d.active], distribution: UpstreamHashShard(d.id) }
 - name: union join - anti joins with a different filter of the joined table
   before:
@@ -817,20 +819,23 @@
     union all
     select e.id, v.cnt, e.code from e left join dagg v on e.ref = v.grp;
   batch_plan: |-
-    BatchExchange { order: [], dist: Single }
-    └─BatchProject { exprs: [f.id, count, Case((0:Int32 = 0:Int32), max(d.name), (0:Int32 = 1:Int32), null:Varchar) as $expr1] }
-      └─BatchHashJoin { type: LeftOuter, predicate: f.amt = d.grp, output: [0:Int32, f.id, null:Varchar, count, max(d.name)] }
-        ├─BatchExchange { order: [], dist: HashShard(f.amt) }
-        │ └─BatchUnion { all: true }
-        │   ├─BatchExchange { order: [], dist: Single }
-        │   │ └─BatchProject { exprs: [f.amt, 0:Int32, f.id, null:Varchar] }
-        │   │   └─BatchScan { table: f, columns: [f.id, f.amt], distribution: UpstreamHashShard(f.id) }
-        │   └─BatchExchange { order: [], dist: Single }
-        │     └─BatchProject { exprs: [e.ref, 1:Int32, e.id, e.code] }
-        │       └─BatchScan { table: e, columns: [e.id, e.code, e.ref], distribution: UpstreamHashShard(e.id) }
-        └─BatchHashAgg { group_key: [d.grp], aggs: [count, max(d.name)] }
+    BatchUnion { all: true }
+    ├─BatchExchange { order: [], dist: Single }
+    │ └─BatchHashJoin { type: LeftOuter, predicate: f.amt = d.grp, output: [f.id, count, max(d.name)] }
+    │   ├─BatchExchange { order: [], dist: HashShard(f.amt) }
+    │   │ └─BatchScan { table: f, columns: [f.id, f.amt], distribution: UpstreamHashShard(f.id) }
+    │   └─BatchHashAgg { group_key: [d.grp], aggs: [count, max(d.name)] }
+    │     └─BatchExchange { order: [], dist: HashShard(d.grp) }
+    │       └─BatchFilter { predicate: IsNotNull(d.grp) }
+    │         └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
+    └─BatchExchange { order: [], dist: Single }
+      └─BatchHashJoin { type: LeftOuter, predicate: e.ref = d.grp, output: [e.id, count, e.code] }
+        ├─BatchExchange { order: [], dist: HashShard(e.ref) }
+        │ └─BatchScan { table: e, columns: [e.id, e.code, e.ref], distribution: UpstreamHashShard(e.id) }
+        └─BatchHashAgg { group_key: [d.grp], aggs: [count] }
           └─BatchExchange { order: [], dist: HashShard(d.grp) }
-            └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
+            └─BatchFilter { predicate: IsNotNull(d.grp) }
+              └─BatchScan { table: d, columns: [d.grp], distribution: SomeShard }
 - name: union join - three branches, two of them share their join
   before:
   - tables
@@ -846,17 +851,20 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchLookupJoin { type: Inner, predicate: g.a = e.id, output: [g.id, e.code], lookup table: e }
     │   └─BatchExchange { order: [], dist: UpstreamHashShard(g.a) }
-    │     └─BatchScan { table: g, columns: [g.id, g.a], distribution: UpstreamHashShard(g.id) }
+    │     └─BatchFilter { predicate: IsNotNull(g.a) }
+    │       └─BatchScan { table: g, columns: [g.id, g.a], distribution: UpstreamHashShard(g.id) }
     └─BatchExchange { order: [], dist: Single }
       └─BatchLookupJoin { type: Inner, predicate: f.dim_id = d.id, output: [f.id, d.name], lookup table: d }
         └─BatchExchange { order: [], dist: UpstreamHashShard(f.dim_id) }
           └─BatchUnion { all: true }
             ├─BatchExchange { order: [], dist: Single }
             │ └─BatchProject { exprs: [f.dim_id, f.id] }
-            │   └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
+            │   └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+            │     └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
             └─BatchExchange { order: [], dist: Single }
               └─BatchProject { exprs: [e.ref, e.id] }
-                └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
+                └─BatchFilter { predicate: IsNotNull(e.ref) }
+                  └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
 - name: union join kept - the joined table is compared with different columns
   before:
   - tables
@@ -870,13 +878,16 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchLookupJoin { type: Inner, predicate: f.dim_id = d.id, output: [f.id, d.name], lookup table: d }
     │   └─BatchExchange { order: [], dist: UpstreamHashShard(f.dim_id) }
-    │     └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
+    │     └─BatchFilter { predicate: IsNotNull(f.dim_id) }
+    │       └─BatchScan { table: f, columns: [f.id, f.dim_id], distribution: UpstreamHashShard(f.id) }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: e.ref = d.grp, output: [e.id, d.name] }
         ├─BatchExchange { order: [], dist: HashShard(e.ref) }
-        │ └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
+        │ └─BatchFilter { predicate: IsNotNull(e.ref) }
+        │   └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
         └─BatchExchange { order: [], dist: HashShard(d.grp) }
-          └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
+          └─BatchFilter { predicate: IsNotNull(d.grp) }
+            └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
 - name: union join kept - an aggregate that depends on the order of the rows
   before:
   - tables
@@ -890,19 +901,23 @@
     ├─BatchExchange { order: [], dist: Single }
     │ └─BatchHashJoin { type: Inner, predicate: f.amt = d.grp, output: [f.id, string_agg(d.name, ',':Varchar)] }
     │   ├─BatchExchange { order: [], dist: HashShard(f.amt) }
-    │   │ └─BatchScan { table: f, columns: [f.id, f.amt], distribution: UpstreamHashShard(f.id) }
+    │   │ └─BatchFilter { predicate: IsNotNull(f.amt) }
+    │   │   └─BatchScan { table: f, columns: [f.id, f.amt], distribution: UpstreamHashShard(f.id) }
     │   └─BatchHashAgg { group_key: [d.grp], aggs: [string_agg(d.name, ',':Varchar)] }
     │     └─BatchExchange { order: [], dist: HashShard(d.grp) }
     │       └─BatchProject { exprs: [d.grp, d.name, ',':Varchar] }
-    │         └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
+    │         └─BatchFilter { predicate: IsNotNull(d.grp) }
+    │           └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
     └─BatchExchange { order: [], dist: Single }
       └─BatchHashJoin { type: Inner, predicate: e.ref = d.grp, output: [e.id, string_agg(d.name, ',':Varchar)] }
         ├─BatchExchange { order: [], dist: HashShard(e.ref) }
-        │ └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
+        │ └─BatchFilter { predicate: IsNotNull(e.ref) }
+        │   └─BatchScan { table: e, columns: [e.id, e.ref], distribution: UpstreamHashShard(e.id) }
         └─BatchHashAgg { group_key: [d.grp], aggs: [string_agg(d.name, ',':Varchar)] }
           └─BatchExchange { order: [], dist: HashShard(d.grp) }
             └─BatchProject { exprs: [d.grp, d.name, ',':Varchar] }
-              └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
+              └─BatchFilter { predicate: IsNotNull(d.grp) }
+                └─BatchScan { table: d, columns: [d.name, d.grp], distribution: SomeShard }
 - name: off by default - each branch scans the table
   before:
   - tables
@@ -1008,7 +1023,8 @@
     └─BatchExchange { order: [], dist: Single }
       └─BatchLookupJoin { type: Inner, predicate: m.b = p.id, output: [m.k, p.v], lookup table: p }
         └─BatchExchange { order: [], dist: UpstreamHashShard(m.b) }
-          └─BatchScan { table: m, columns: [m.k, m.b], distribution: UpstreamHashShard(m.k) }
+          └─BatchFilter { predicate: IsNotNull(m.b) }
+            └─BatchScan { table: m, columns: [m.k, m.b], distribution: UpstreamHashShard(m.k) }
 - name: union scans kept - union without all
   before:
   - tables
@@ -1039,26 +1055,27 @@
     from p;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM internal_last_seen_value(p.v), output: [p.id, sum(r.x), count(1:Int32)] }
+    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM p.v, output: [p.id, sum(r.x), count(1:Int32)] }
       ├─BatchHashJoin { type: LeftOuter, predicate: p.id = r.pid, output: [p.id, p.v, sum(r.x)] }
       │ ├─BatchExchange { order: [], dist: HashShard(p.id) }
       │ │ └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
       │ └─BatchProject { exprs: [sum(r.x), r.pid] }
       │   └─BatchHashAgg { group_key: [r.pid], aggs: [sum(r.x)] }
       │     └─BatchExchange { order: [], dist: HashShard(r.pid) }
-      │       └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
-      └─BatchHashAgg { group_key: [p.id, internal_last_seen_value(p.v)], aggs: [count(1:Int32)] }
-        └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v), output: [p.id, internal_last_seen_value(p.v), 1:Int32] }
+      │       └─BatchFilter { predicate: IsNotNull(r.pid) }
+      │         └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+      └─BatchHashAgg { group_key: [p.id, p.v], aggs: [count(1:Int32)] }
+        └─BatchHashJoin { type: LeftOuter, predicate: p.id = p.id AND p.v = p.v, output: [p.id, p.v, 1:Int32] }
           ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v)] }
-          │   └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
-          └─BatchProject { exprs: [p.id, internal_last_seen_value(p.v), 1:Int32] }
-            └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x > internal_last_seen_value(p.v)), output: [p.id, internal_last_seen_value(p.v)] }
+          │ └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
+          └─BatchProject { exprs: [p.id, p.v, 1:Int32] }
+            └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x > p.v), output: [p.id, p.v] }
               ├─BatchExchange { order: [], dist: HashShard(p.id) }
-              │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v)] }
+              │ └─BatchFilter { predicate: IsNotNull(p.id) }
               │   └─BatchScan { table: p, columns: [p.id, p.v], distribution: UpstreamHashShard(p.id) }
               └─BatchExchange { order: [], dist: HashShard(r.pid) }
-                └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+                └─BatchFilter { predicate: IsNotNull(r.pid) }
+                  └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting kept - two of three subqueries are not unnested alone, one apply for all
   before:
   - tables
@@ -1071,47 +1088,47 @@
     from p;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM internal_last_seen_value(p.v) AND p.g IS NOT DISTINCT FROM internal_last_seen_value(p.g), output: [p.id, sum(r.x), count(1:Int32), max(r.x)] }
+    └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM p.v AND p.g IS NOT DISTINCT FROM p.g, output: [p.id, sum(r.x), count(1:Int32), max(r.x)] }
       ├─BatchExchange { order: [], dist: HashShard(p.id, p.v, p.g) }
       │ └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
-      └─BatchExchange { order: [], dist: HashShard(p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g)) }
-        └─BatchHashJoin { type: FullOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v) AND internal_last_seen_value(p.g) IS NOT DISTINCT FROM internal_last_seen_value(p.g), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), sum(r.x), count(1:Int32), max(r.x)] }
+      └─BatchExchange { order: [], dist: HashShard(p.id, p.v, p.g) }
+        └─BatchHashJoin { type: FullOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM p.v AND p.g IS NOT DISTINCT FROM p.g, output: [p.id, p.v, p.g, sum(r.x), count(1:Int32), max(r.x)] }
           ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │ └─BatchHashJoin { type: FullOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v) AND internal_last_seen_value(p.g) IS NOT DISTINCT FROM internal_last_seen_value(p.g), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), sum(r.x), count(1:Int32)] }
-          │   ├─BatchHashAgg { group_key: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g)], aggs: [sum(r.x)] }
-          │   │ └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v) AND internal_last_seen_value(p.g) IS NOT DISTINCT FROM internal_last_seen_value(p.g), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), r.x] }
+          │ └─BatchHashJoin { type: FullOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND p.v IS NOT DISTINCT FROM p.v AND p.g IS NOT DISTINCT FROM p.g, output: [p.id, p.v, p.g, sum(r.x), count(1:Int32)] }
+          │   ├─BatchHashAgg { group_key: [p.id, p.v, p.g], aggs: [sum(r.x)] }
+          │   │ └─BatchHashJoin { type: LeftOuter, predicate: p.id = p.id AND p.v IS NOT DISTINCT FROM p.v AND p.g IS NOT DISTINCT FROM p.g, output: [p.id, p.v, p.g, r.x] }
           │   │   ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │   │   │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
-          │   │   │   └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
-          │   │   └─BatchHashJoin { type: Inner, predicate: p.id = r.pid, output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), r.x] }
+          │   │   │ └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
+          │   │   └─BatchHashJoin { type: Inner, predicate: p.id = r.pid, output: [p.id, p.v, p.g, r.x] }
           │   │     ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │   │     │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
+          │   │     │ └─BatchFilter { predicate: IsNotNull(p.id) }
           │   │     │   └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
           │   │     └─BatchExchange { order: [], dist: HashShard(r.pid) }
-          │   │       └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
-          │   └─BatchHashAgg { group_key: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g)], aggs: [count(1:Int32)] }
-          │     └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v) AND internal_last_seen_value(p.g) IS NOT DISTINCT FROM internal_last_seen_value(p.g), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), 1:Int32] }
+          │   │       └─BatchFilter { predicate: IsNotNull(r.pid) }
+          │   │         └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+          │   └─BatchHashAgg { group_key: [p.id, p.v, p.g], aggs: [count(1:Int32)] }
+          │     └─BatchHashJoin { type: LeftOuter, predicate: p.id = p.id AND p.v = p.v AND p.g IS NOT DISTINCT FROM p.g, output: [p.id, p.v, p.g, 1:Int32] }
           │       ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │       │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
-          │       │   └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
-          │       └─BatchProject { exprs: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), 1:Int32] }
-          │         └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x > internal_last_seen_value(p.v)), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
+          │       │ └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
+          │       └─BatchProject { exprs: [p.id, p.v, p.g, 1:Int32] }
+          │         └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x > p.v), output: [p.id, p.v, p.g] }
           │           ├─BatchExchange { order: [], dist: HashShard(p.id) }
-          │           │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
+          │           │ └─BatchFilter { predicate: IsNotNull(p.id) }
           │           │   └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
           │           └─BatchExchange { order: [], dist: HashShard(r.pid) }
-          │             └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
-          └─BatchHashAgg { group_key: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g)], aggs: [max(r.x)] }
-            └─BatchHashJoin { type: LeftOuter, predicate: p.id IS NOT DISTINCT FROM p.id AND internal_last_seen_value(p.v) IS NOT DISTINCT FROM internal_last_seen_value(p.v) AND internal_last_seen_value(p.g) IS NOT DISTINCT FROM internal_last_seen_value(p.g), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), r.x] }
+          │             └─BatchFilter { predicate: IsNotNull(r.pid) }
+          │               └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+          └─BatchHashAgg { group_key: [p.id, p.v, p.g], aggs: [max(r.x)] }
+            └─BatchHashJoin { type: LeftOuter, predicate: p.id = p.id AND p.v IS NOT DISTINCT FROM p.v AND p.g = p.g, output: [p.id, p.v, p.g, r.x] }
               ├─BatchExchange { order: [], dist: HashShard(p.id) }
-              │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
-              │   └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
-              └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x < internal_last_seen_value(p.g)), output: [p.id, internal_last_seen_value(p.v), internal_last_seen_value(p.g), r.x] }
+              │ └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
+              └─BatchHashJoin { type: Inner, predicate: p.id = r.pid AND (r.x < p.g), output: [p.id, p.v, p.g, r.x] }
                 ├─BatchExchange { order: [], dist: HashShard(p.id) }
-                │ └─BatchSortAgg { group_key: [p.id], aggs: [internal_last_seen_value(p.v), internal_last_seen_value(p.g)] }
+                │ └─BatchFilter { predicate: IsNotNull(p.id) }
                 │   └─BatchScan { table: p, columns: [p.id, p.v, p.g], distribution: UpstreamHashShard(p.id) }
                 └─BatchExchange { order: [], dist: HashShard(r.pid) }
-                  └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
+                  └─BatchFilter { predicate: IsNotNull(r.pid) }
+                    └─BatchScan { table: r, columns: [r.pid, r.x], distribution: SomeShard }
 - name: unnesting kept - ARRAY subqueries over functions of the outer row, one apply for all
   before:
   - tables
@@ -1129,46 +1146,40 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: ['empty':Varchar, Case(IsNull(JsonbPathQueryFirst('{}':Jsonb, '$.a':Varchar)), null:List(Varchar), $expr2) as $expr7, Case(IsNull(JsonbPathQueryFirst('{}':Jsonb, '$.b':Varchar)), null:List(Int64), $expr4) as $expr8, Case(IsNull(JsonbPathQueryFirst('{}':Jsonb, '$.c':Varchar)), null:List(Float64), $expr6) as $expr9] }
-      └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['empty':Varchar, '{}':Jsonb, $expr2, $expr4, $expr6] }
+      └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['empty':Varchar, '{}':Jsonb, $expr2, $expr4, $expr6] }
         ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
         │ └─BatchValues { rows: [['empty':Varchar, '{}':Jsonb]] }
-        └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-          └─BatchHashJoin { type: FullOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4, $expr6] }
-            ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │ └─BatchHashJoin { type: FullOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4] }
-            │   ├─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr2] }
-            │   │ └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32))] }
-            │   │   └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr1, 1:Int32] }
-            │   │     ├─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │   │     │ └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │   │     │   └─BatchValues { rows: [['{}':Jsonb]] }
-            │   │     └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar)), ARRAY[]:List(Varchar)) as $expr1, 1:Int32] }
-            │   │       └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar))] }
-            │   │         └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │   │           └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │   │             └─BatchValues { rows: [['{}':Jsonb]] }
-            │   └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Int64)) as $expr4] }
-            │     └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32))] }
-            │       └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr3, 1:Int32] }
-            │         ├─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │         │ └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │         │   └─BatchValues { rows: [['{}':Jsonb]] }
-            │         └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar)), ARRAY[]:List(Varchar))::Int64 as $expr3, 1:Int32] }
-            │           └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar))] }
-            │             └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │               └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │                 └─BatchValues { rows: [['{}':Jsonb]] }
-            └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Float64)) as $expr6] }
-              └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32))] }
-                └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr5, 1:Int32] }
-                  ├─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-                  │ └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-                  │   └─BatchValues { rows: [['{}':Jsonb]] }
+        └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4, $expr6] }
+          ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │ └─BatchFilter { predicate: IsNotNull('{}':Jsonb) }
+          │   └─BatchHashJoin { type: FullOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4] }
+          │     ├─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr2] }
+          │     │ └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32))] }
+          │     │   └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr1, 1:Int32] }
+          │     │     ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │     │     │ └─BatchValues { rows: [['{}':Jsonb]] }
+          │     │     └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │     │       └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar)), ARRAY[]:List(Varchar)) as $expr1, 1:Int32] }
+          │     │         └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar))] }
+          │     │           └─BatchValues { rows: [['{}':Jsonb]] }
+          │     └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Int64)) as $expr4] }
+          │       └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32))] }
+          │         └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr3, 1:Int32] }
+          │           ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │           │ └─BatchValues { rows: [['{}':Jsonb]] }
+          │           └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │             └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar)), ARRAY[]:List(Varchar))::Int64 as $expr3, 1:Int32] }
+          │               └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar))] }
+          │                 └─BatchValues { rows: [['{}':Jsonb]] }
+          └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Float64)) as $expr6] }
+            └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32))] }
+              └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr5, 1:Int32] }
+                ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+                │ └─BatchValues { rows: [['{}':Jsonb]] }
+                └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
                   └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.c':Varchar)), ARRAY[]:List(Varchar))::Float64 as $expr5, 1:Int32] }
                     └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.c':Varchar))] }
-                      └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-                        └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-                          └─BatchValues { rows: [['{}':Jsonb]] }
+                      └─BatchValues { rows: [['{}':Jsonb]] }
 - name: lateral - the same ARRAY subqueries, each evaluated on the outer row
   before:
   - tables
@@ -1187,43 +1198,37 @@
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
     └─BatchProject { exprs: ['empty':Varchar, Case(IsNull(JsonbPathQueryFirst('{}':Jsonb, '$.a':Varchar)), null:List(Varchar), $expr2) as $expr7, Case(IsNull(JsonbPathQueryFirst('{}':Jsonb, '$.b':Varchar)), null:List(Int64), $expr4) as $expr8, Case(IsNull(JsonbPathQueryFirst('{}':Jsonb, '$.c':Varchar)), null:List(Float64), $expr6) as $expr9] }
-      └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['empty':Varchar, '{}':Jsonb, $expr2, $expr4, $expr6] }
+      └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['empty':Varchar, '{}':Jsonb, $expr2, $expr4, $expr6] }
         ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
         │ └─BatchValues { rows: [['empty':Varchar, '{}':Jsonb]] }
-        └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-          └─BatchHashJoin { type: FullOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4, $expr6] }
-            ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │ └─BatchHashJoin { type: FullOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4] }
-            │   ├─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr2] }
-            │   │ └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32))] }
-            │   │   └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr1, 1:Int32] }
-            │   │     ├─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │   │     │ └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │   │     │   └─BatchValues { rows: [['{}':Jsonb]] }
-            │   │     └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar)), ARRAY[]:List(Varchar)) as $expr1, 1:Int32] }
-            │   │       └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar))] }
-            │   │         └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │   │           └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │   │             └─BatchValues { rows: [['{}':Jsonb]] }
-            │   └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Int64)) as $expr4] }
-            │     └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32))] }
-            │       └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr3, 1:Int32] }
-            │         ├─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │         │ └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │         │   └─BatchValues { rows: [['{}':Jsonb]] }
-            │         └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar)), ARRAY[]:List(Varchar))::Int64 as $expr3, 1:Int32] }
-            │           └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar))] }
-            │             └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-            │               └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-            │                 └─BatchValues { rows: [['{}':Jsonb]] }
-            └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Float64)) as $expr6] }
-              └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32))] }
-                └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb IS NOT DISTINCT FROM '{}':Jsonb, output: ['{}':Jsonb, $expr5, 1:Int32] }
-                  ├─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-                  │ └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-                  │   └─BatchValues { rows: [['{}':Jsonb]] }
+        └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4, $expr6] }
+          ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │ └─BatchFilter { predicate: IsNotNull('{}':Jsonb) }
+          │   └─BatchHashJoin { type: FullOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr2, $expr4] }
+          │     ├─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Varchar)) as $expr2] }
+          │     │ └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr1 order_by($expr1 ASC)) filter(IsNotNull(1:Int32))] }
+          │     │   └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr1, 1:Int32] }
+          │     │     ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │     │     │ └─BatchValues { rows: [['{}':Jsonb]] }
+          │     │     └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │     │       └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar)), ARRAY[]:List(Varchar)) as $expr1, 1:Int32] }
+          │     │         └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.a':Varchar))] }
+          │     │           └─BatchValues { rows: [['{}':Jsonb]] }
+          │     └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Int64)) as $expr4] }
+          │       └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr3 order_by($expr3 ASC)) filter(IsNotNull(1:Int32))] }
+          │         └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr3, 1:Int32] }
+          │           ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │           │ └─BatchValues { rows: [['{}':Jsonb]] }
+          │           └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+          │             └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar)), ARRAY[]:List(Varchar))::Int64 as $expr3, 1:Int32] }
+          │               └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.b':Varchar))] }
+          │                 └─BatchValues { rows: [['{}':Jsonb]] }
+          └─BatchProject { exprs: ['{}':Jsonb, Coalesce(array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32)), ARRAY[]:List(Float64)) as $expr6] }
+            └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [array_agg($expr5 order_by($expr5 ASC)) filter(IsNotNull(1:Int32))] }
+              └─BatchHashJoin { type: LeftOuter, predicate: '{}':Jsonb = '{}':Jsonb, output: ['{}':Jsonb, $expr5, 1:Int32] }
+                ├─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
+                │ └─BatchValues { rows: [['{}':Jsonb]] }
+                └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
                   └─BatchProject { exprs: ['{}':Jsonb, JsonbExtractPathTextVariadic(JsonbArrayElements(JsonbPathQueryFirst($0, '$.c':Varchar)), ARRAY[]:List(Varchar))::Float64 as $expr5, 1:Int32] }
                     └─BatchProjectSet { select_list: [$0, JsonbArrayElements(JsonbPathQueryFirst($0, '$.c':Varchar))] }
-                      └─BatchHashAgg { group_key: ['{}':Jsonb], aggs: [] }
-                        └─BatchExchange { order: [], dist: HashShard('{}':Jsonb) }
-                          └─BatchValues { rows: [['{}':Jsonb]] }
+                      └─BatchValues { rows: [['{}':Jsonb]] }

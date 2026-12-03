@@ -11,10 +11,12 @@
     create table a (k int primary key, x int, y int);
     create table b (k int primary key, x int, y int);
     create table c (k int primary key, x int);
-- name: off by default - a branch of nulls
+- name: off - a branch of nulls
   before:
   - setup_off
   sql: |
+    set streaming_prune_null_union_branches = false;
+    set batch_prune_null_union_branches = false;
     select sum(m) as s from (select k, x as m from a union all select k, null::int from b) v;
   batch_plan: |-
     BatchSimpleAgg { aggs: [sum(a.x)] }
@@ -43,13 +45,10 @@
   sql: |
     select sum(m) as s, count(m) as n, max(m) as mx from (select k, x as m from a union all select k, null::int from b) v;
   batch_plan: |-
-    BatchSimpleAgg { aggs: [sum(a.x), count(a.x), max(a.x)] }
-    └─BatchUnion { all: true }
-      ├─BatchExchange { order: [], dist: Single }
-      │ └─BatchScan { table: a, columns: [a.x], distribution: SomeShard }
-      └─BatchExchange { order: [], dist: Single }
-        └─BatchProject { exprs: [null:Int32] }
-          └─BatchScan { table: b, columns: [], distribution: SomeShard }
+    BatchSimpleAgg { aggs: [sum(sum(a.x)), sum0(count(a.x)), max(max(a.x))] }
+    └─BatchExchange { order: [], dist: Single }
+      └─BatchSimpleAgg { aggs: [sum(a.x), count(a.x), max(a.x)] }
+        └─BatchScan { table: a, columns: [a.x], distribution: SomeShard }
   stream_plan: |-
     StreamMaterialize { columns: [s, n, mx], stream_key: [], pk_columns: [], pk_conflict: NoCheck }
     └─StreamProject { exprs: [Case((sum0(count(a.x)) = 0:Int64), null:Int64, sum(sum(a.x))) as $expr1, sum0(count(a.x)), max(max(a.x))] }
@@ -113,11 +112,11 @@
     select k, sum(m) as s from (select k, sum(x) as m from a group by k union all select k, null::bigint from b group by k) v group by k;
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashAgg { group_key: [a.k], aggs: [sum(sum(a.x))] }
+    └─BatchHashAgg { group_key: [a.k], aggs: [sum($expr1)] }
       └─BatchExchange { order: [], dist: HashShard(a.k) }
         └─BatchUnion { all: true }
           ├─BatchExchange { order: [], dist: Single }
-          │ └─BatchSortAgg { group_key: [a.k], aggs: [sum(a.x)] }
+          │ └─BatchProject { exprs: [a.k, a.x::Int64 as $expr1] }
           │   └─BatchScan { table: a, columns: [a.k, a.x], distribution: UpstreamHashShard(a.k) }
           └─BatchExchange { order: [], dist: Single }
             └─BatchProject { exprs: [b.k, null:Int64] }
@@ -126,15 +125,13 @@
     StreamMaterialize { columns: [k, s], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [a.k, Case((count($expr1) = 0:Int64), null:Decimal, sum($expr1)) as $expr2] }
       └─StreamHashAgg { group_key: [a.k], aggs: [sum($expr1), count($expr1), count] }
-        └─StreamExchange { dist: HashShard(a.k) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(a.k, 0:Int32) }
-            │ └─StreamProject { exprs: [a.k, Case((count(a.x) = 0:Int64), null:Int64, sum(a.x)) as $expr1, 0:Int32] }
-            │   └─StreamHashAgg { group_key: [a.k], aggs: [sum(a.x), count(a.x), count] }
-            │     └─StreamTableScan { table: a, columns: [a.k, a.x], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
-            └─StreamExchange { dist: HashShard(b.k, 1:Int32) }
-              └─StreamProject { exprs: [b.k, null:Int64, 1:Int32] }
-                └─StreamTableScan { table: b, columns: [b.k], stream_scan_type: SnapshotBackfill, stream_key: [b.k], pk: [k], dist: UpstreamHashShard(b.k) }
+        └─StreamUnion { all: true }
+          ├─StreamExchange { dist: HashShard(a.k) }
+          │ └─StreamProject { exprs: [a.k, a.x::Int64 as $expr1, 0:Int32] }
+          │   └─StreamTableScan { table: a, columns: [a.k, a.x], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+          └─StreamExchange { dist: HashShard(b.k) }
+            └─StreamProject { exprs: [b.k, null:Int64, 1:Int32] }
+              └─StreamTableScan { table: b, columns: [b.k], stream_scan_type: SnapshotBackfill, stream_key: [b.k], pk: [k], dist: UpstreamHashShard(b.k) }
 - name: with a group key - the distinct of the null branch goes
   before:
   - setup
@@ -154,14 +151,13 @@
     StreamMaterialize { columns: [k, mx, n], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [a.k, max(a.x), count(a.x)] }
       └─StreamHashAgg { group_key: [a.k], aggs: [max(a.x), count(a.x), count] }
-        └─StreamExchange { dist: HashShard(a.k) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(a.k, 0:Int32) }
-            │ └─StreamProject { exprs: [a.k, a.x, 0:Int32] }
-            │   └─StreamTableScan { table: a, columns: [a.k, a.x], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
-            └─StreamExchange { dist: HashShard(b.k, 1:Int32) }
-              └─StreamProject { exprs: [b.k, null:Int32, 1:Int32] }
-                └─StreamTableScan { table: b, columns: [b.k], stream_scan_type: SnapshotBackfill, stream_key: [b.k], pk: [k], dist: UpstreamHashShard(b.k) }
+        └─StreamUnion { all: true }
+          ├─StreamExchange { dist: HashShard(a.k) }
+          │ └─StreamProject { exprs: [a.k, a.x, 0:Int32] }
+          │   └─StreamTableScan { table: a, columns: [a.k, a.x], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+          └─StreamExchange { dist: HashShard(b.k) }
+            └─StreamProject { exprs: [b.k, null:Int32, 1:Int32] }
+              └─StreamTableScan { table: b, columns: [b.k], stream_scan_type: SnapshotBackfill, stream_key: [b.k], pk: [k], dist: UpstreamHashShard(b.k) }
 - name: with a group key - the group by of the null branch goes, on a column that is not a key
   before:
   - setup
@@ -318,11 +314,10 @@
     StreamMaterialize { columns: [k, s], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
     └─StreamProject { exprs: [a.k, Case((count(a.x) = 0:Int64), null:Int64, sum(a.x)) as $expr1] }
       └─StreamHashAgg { group_key: [a.k], aggs: [sum(a.x), count(a.x), count] }
-        └─StreamExchange { dist: HashShard(a.k) }
-          └─StreamUnion { all: true }
-            ├─StreamExchange { dist: HashShard(a.k, 0:Int32) }
-            │ └─StreamProject { exprs: [a.k, a.x, 0:Int32] }
-            │   └─StreamTableScan { table: a, columns: [a.k, a.x], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
-            └─StreamExchange { dist: HashShard(b.k, 1:Int32) }
-              └─StreamProject { exprs: [b.k, null:Int32, 1:Int32] }
-                └─StreamTableScan { table: b, columns: [b.k], stream_scan_type: SnapshotBackfill, stream_key: [b.k], pk: [k], dist: UpstreamHashShard(b.k) }
+        └─StreamUnion { all: true }
+          ├─StreamExchange { dist: HashShard(a.k) }
+          │ └─StreamProject { exprs: [a.k, a.x, 0:Int32] }
+          │   └─StreamTableScan { table: a, columns: [a.k, a.x], stream_scan_type: SnapshotBackfill, stream_key: [a.k], pk: [k], dist: UpstreamHashShard(a.k) }
+          └─StreamExchange { dist: HashShard(b.k) }
+            └─StreamProject { exprs: [b.k, null:Int32, 1:Int32] }
+              └─StreamTableScan { table: b, columns: [b.k], stream_scan_type: SnapshotBackfill, stream_key: [b.k], pk: [k], dist: UpstreamHashShard(b.k) }

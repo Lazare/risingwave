@@ -17,9 +17,10 @@
   expected_outputs: []
 
 # The variable is off by default: nothing changes.
-- name: off by default - inner join on a key known to be null is kept
+- name: off - inner join on a key known to be null is kept
   before: [setup_off]
   sql: |
+    set streaming_simplify_null_join_keys = false;
     select a.id, b.label from a join b on a.bk = b.k where b.k is null;
   expected_outputs:
   - stream_plan
@@ -250,9 +251,10 @@
     create view chain as select a.id, a.bk, b.label from a
       left join ej on a.bk = ej.p left join b on (ej.doc->>'w')::int = b.k;
   expected_outputs: []
-- name: off by default - left join on an expression of a padded column
+- name: off - left join on an expression of a padded column
   before: [setup_expr_off]
   sql: |
+    set streaming_simplify_null_join_keys = false;
     select * from chain where bk is null;
   expected_outputs:
   - stream_plan
