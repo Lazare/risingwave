@@ -5,7 +5,7 @@
 | Kind | optimizer rule (batch) |
 | Branch | `proto/plan-reduction-batch-pass2` |
 | Status | prototype in rc7; present in rc8 |
-| Variables | `batch_reduce_keys_after_conversions` (true since rc15), `batch_over_window_to_topn` (false) |
+| Variables | `batch_reduce_keys_after_conversions` (false), `batch_over_window_to_topn` (false) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), section "BP and BT" |
 
 ## Summary
@@ -39,8 +39,8 @@ WHERE rn = 1;
 
 ## Configuration
 
-BP defaults to true since rc15, BT to false (its top-n per group cannot spill, where the sort
-could). BP does nothing without the key reduction variables. With
+Both default false (BT: its top-n per group cannot spill, where the sort could; BP: its second
+pass keeps the status ladder rule from applying to some ladders). BP does nothing without the key reduction variables. With
 [learning](cardinality-feedback.md) enabled, BT accepts `n` up to 1000 when the learned group ratio
 shows few rows per group.
 

@@ -92,8 +92,7 @@ On by default since rc15:
   `streaming_merge_set_operation_filters`, `streaming_prune_null_union_branches`,
   `streaming_fold_null_contradictions`, `streaming_push_filters_below_group_topn`;
 - batch: `batch_simplify_column_facts`, `batch_simplify_on_unique_key`,
-  `batch_status_ladder_case`, `batch_rewrite_lag_duplicates`,
-  `batch_reduce_keys_after_conversions`, `batch_simplify_null_join_keys`,
+  `batch_status_ladder_case`, `batch_rewrite_lag_duplicates`, `batch_simplify_null_join_keys`,
   `batch_null_safe_eq_to_eq`, `batch_simplify_exists_subquery`, `batch_reduce_outer_joins`,
   `batch_inline_values_join`, `batch_derive_or_restrictions`,
   `batch_merge_set_operation_filters`, `batch_prune_null_union_branches`,
@@ -105,7 +104,9 @@ Examined for rc15 and left off although exact in their main case: `*_simplify_in
 equalities: a full join or a temporal join that planned before no longer plans in streaming, and a
 batch full join becomes a nested loop join), and `*_reduce_group_keys` (a `numeric` group column
 read through `internal_last_seen_value` keeps the scale of the stored value, `219709.60`, where the
-group key printed it normalized, `219709.6`: equal values, different text; seen on TPC-H Q18).
+group key printed it normalized, `219709.6`: equal values, different text; seen on TPC-H Q18), and
+`batch_reduce_keys_after_conversions` (its second pass of the key reductions changes the plan of a
+status ladder so that `batch_status_ladder_case` no longer applies).
 
 A new default only reaches a **new cluster**: the meta node stores every session parameter at
 startup and the stored value wins over the built-in default, so a cluster that already ran an
@@ -148,7 +149,7 @@ in any image), **in progress** (no published code).
 | [Null join keys](evolutions/null-join-keys.md) | optimizer rule | `proto/plan-reduction-nullkey` | prototype in rc7 | `streaming_simplify_null_join_keys`, `batch_simplify_null_join_keys` (true since rc15) |
 | [Narrow value aggregates](evolutions/narrow-value-aggregates.md) | optimizer rule | `proto/plan-reduction-narrow-value` | prototype in rc8 | `streaming_narrow_value_aggregates`, `batch_narrow_value_aggregates` (false) |
 | [`lag` duplicates](evolutions/lag-duplicates.md) | optimizer rule | `proto/plan-reduction-batch-lag` | prototype in rc5 | `batch_rewrite_lag_duplicates` (true since rc15) |
-| [Batch second pass, window top-n](evolutions/batch-second-pass-and-window-topn.md) | optimizer rule | `proto/plan-reduction-batch-pass2` | prototype in rc7 | `batch_reduce_keys_after_conversions` (true since rc15), `batch_over_window_to_topn` (false) |
+| [Batch second pass, window top-n](evolutions/batch-second-pass-and-window-topn.md) | optimizer rule | `proto/plan-reduction-batch-pass2` | prototype in rc7 | `batch_reduce_keys_after_conversions`, `batch_over_window_to_topn` (false) |
 | [Distributed union](evolutions/distributed-union.md) | optimizer rule | `proto/plan-reduction-batch-union-dist` | prototype in rc8 | `batch_distributed_union` (false) |
 | [Cost-based join ordering with widths](evolutions/cost-based-join-ordering.md) | optimizer rule | `proto/plan-reduction-batch-joinorder` | prototype in rc5 (widths rc8) | `batch_cost_based_join_ordering` (false) |
 | [Cardinality feedback and learning](evolutions/cardinality-feedback.md) | optimizer rule | `proto/batch-cardinality-feedback`, `proto/batch-cardinality-feedback-learning` | prototype in rc5 (learning rc8) | `batch_cardinality_feedback`, `batch_cardinality_feedback_learning` (false) |

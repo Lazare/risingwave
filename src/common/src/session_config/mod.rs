@@ -490,8 +490,8 @@ pub struct SessionConfig {
     /// In a batch query, run the simplifications enabled by `batch_simplify_column_facts`,
     /// `batch_simplify_on_unique_key` and `batch_merge_repeated_lookups` a second time, after the
     /// window functions, `UNION` and distinct aggregates are converted (they create aggregations
-    /// that the first pass never sees), for at most two rounds. Defaults to true.
-    #[parameter(default = true, flags = "SESSION_INIT")]
+    /// that the first pass never sees), for at most two rounds. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
     batch_reduce_keys_after_conversions: bool,
 
     /// In a batch query, turn `row_number() OVER (PARTITION BY .. ORDER BY ..) <= n` (or `= 1`)
