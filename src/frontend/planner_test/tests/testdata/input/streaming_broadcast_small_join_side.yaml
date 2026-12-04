@@ -294,6 +294,36 @@
     select f.k from f where not exists (select 1 from c where name = 'main');
   expected_outputs:
   - stream_plan
+- name: cross join - an uncorrelated exists on a whole table, with a one-row gate
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where exists (select 1 from c);
+  expected_outputs:
+  - stream_plan
+  - batch_plan
+- name: cross join - an uncorrelated not exists on a whole table, with a one-row gate
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, f.x from f where not exists (select 1 from c where c.rate > 10);
+  expected_outputs:
+  - stream_plan
+  - batch_plan
+- name: cross join - an uncorrelated exists with a gate in one actor without the broadcast
+  before: [setup_off]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where exists (select 1 from c);
+  expected_outputs:
+  - stream_plan
+- name: cross join - a join on 1 = 1 with a distinct constant
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f join (select distinct 1 as one from c) g on 1 = 1;
+  expected_outputs:
+  - stream_plan
 - name: cross join - kept as a dynamic filter
   before: [setup]
   sql: |

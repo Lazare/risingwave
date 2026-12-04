@@ -43,6 +43,11 @@ use crate::utils::Condition;
 ///    sides swapped: it becomes a right outer, right semi or right anti join, whose left side
 ///    `BatchNestedLoopJoin` copies to every task. The left side of a left outer, semi or anti
 ///    join can not be copied: each copy of a row would be output once per task.
+/// 4. A semi or anti join without equality whose condition reads no column of the side it tests
+///    (an uncorrelated `EXISTS` or `NOT EXISTS`) tests a gate instead of that side:
+///    `SELECT 1 FROM (SELECT count(*) AS c FROM t) WHERE c > 0`, one row when `t` has rows, none
+///    when it is empty (`LogicalJoin::with_existence_gate`). The gate has at most one row, so it is
+///    copied to every task (3.) instead of gathering the outer side into one task with `t`.
 ///
 /// See `BatchNestedLoopJoin::to_distributed` for the distribution.
 ///
@@ -71,6 +76,10 @@ impl Rule<Logical> for ConstantKeyJoinRule {
         ) {
             return None;
         }
+        // 4. An uncorrelated semi or anti join tests a gate of at most one row instead of the
+        //    whole side it tests (see `LogicalJoin::with_existence_gate`).
+        let gated = join.with_existence_gate_if_uncorrelated();
+        let join = gated.as_ref().unwrap_or(join);
         // A join left without equality is a nested loop join: the equality on a constant is
         // removed only when that join copies a side that is small enough to every task.
         let removed = remove_constant_equalities(join)
@@ -85,7 +94,7 @@ impl Rule<Logical> for ConstantKeyJoinRule {
                 _ => false,
             })
         .then(|| swap_join_sides(current));
-        swapped.or(removed).map(Into::into)
+        swapped.or(removed).or(gated).map(Into::into)
     }
 }
 

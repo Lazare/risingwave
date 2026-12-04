@@ -25,6 +25,8 @@ user backfill_rate_limit
 user background_ddl
 user batch_admission_by_estimate
 user batch_broadcast_cross_join
+user batch_broadcast_cross_join_max_bytes
+user batch_broadcast_cross_join_max_proven_rows
 user batch_cardinality_feedback
 user batch_cardinality_feedback_learning
 user batch_compact_shuffle_output
@@ -136,8 +138,12 @@ user slow_ddl_notification_secs
 user source_rate_limit
 user standard_conforming_strings
 user statement_timeout
+user streaming_allow_cross_join
 user streaming_allow_jsonb_in_stream_key
 user streaming_asof_join_use_cache
+user streaming_broadcast_small_join_side
+user streaming_broadcast_small_join_side_max_estimated_rows
+user streaming_broadcast_small_join_side_max_proven_rows
 user streaming_cache_refill_policy
 user streaming_derive_or_restrictions
 user streaming_distributed_union

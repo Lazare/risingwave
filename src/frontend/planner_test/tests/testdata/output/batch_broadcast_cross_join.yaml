@@ -402,3 +402,39 @@
       ├─BatchExchange { order: [], dist: Broadcast }
       │ └─BatchValues { rows: [[1:Int32], [2:Int32], [3:Int32], [4:Int32], [5:Int32]] }
       └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+- name: exists - an uncorrelated exists tests a one-row gate copied to every task
+  before:
+  - setup
+  sql: |
+    select t.id from t where exists (select 1 from c);
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightSemi, predicate: true, output: all }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32] }
+      │   └─BatchFilter { predicate: (sum0(count) > 0:Int64) }
+      │     └─BatchSimpleAgg { aggs: [sum0(count)] }
+      │       └─BatchExchange { order: [], dist: Single }
+      │         └─BatchSimpleAgg { aggs: [count] }
+      │           └─BatchScan { table: c, columns: [], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+- name: exists - an uncorrelated not exists with a condition on the outer side
+  before:
+  - setup
+  sql: |
+    select t.id from t where t.v > 3 and not exists (select 1 from c where c.rate > 10);
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightAnti, predicate: true, output: all }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32] }
+      │   └─BatchFilter { predicate: (sum0(count) > 0:Int64) }
+      │     └─BatchSimpleAgg { aggs: [sum0(count)] }
+      │       └─BatchExchange { order: [], dist: Single }
+      │         └─BatchSimpleAgg { aggs: [count] }
+      │           └─BatchProject { exprs: [] }
+      │             └─BatchFilter { predicate: (c.rate > 10:Int32) }
+      │               └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchProject { exprs: [t.id] }
+        └─BatchFilter { predicate: (t.v > 3:Int32) }
+          └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }

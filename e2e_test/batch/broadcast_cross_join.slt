@@ -144,6 +144,18 @@ statement ok
 create table bcj_small_anti_cond_on (id int);
 
 statement ok
+create table bcj_gate_exists_off (id int);
+
+statement ok
+create table bcj_gate_exists_on (id int);
+
+statement ok
+create table bcj_gate_not_exists_cond_off (id int, v int);
+
+statement ok
+create table bcj_gate_not_exists_cond_on (id int, v int);
+
+statement ok
 create table bcj_kept_left_off (id int, cid varchar);
 
 statement ok
@@ -518,6 +530,42 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_gate_exists_off;
+
+statement ok
+delete from bcj_gate_exists_on;
+
+statement ok
+insert into bcj_gate_exists_off select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_exists_on select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_gate_not_exists_cond_off;
+
+statement ok
+delete from bcj_gate_not_exists_cond_on;
+
+statement ok
+insert into bcj_gate_not_exists_cond_off select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_not_exists_cond_on select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -712,6 +760,22 @@ select
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
   (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_on group by id except select id, count(*) as bcj_rows from bcj_gate_exists_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_off group by id except select id, count(*) as bcj_rows from bcj_gate_exists_on group by id) y),
+  (select count(*) from bcj_gate_exists_on) - (select count(*) from bcj_gate_exists_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
+  (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
 ----
 0 0 0
 
@@ -1105,6 +1169,42 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_gate_exists_off;
+
+statement ok
+delete from bcj_gate_exists_on;
+
+statement ok
+insert into bcj_gate_exists_off select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_exists_on select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_gate_not_exists_cond_off;
+
+statement ok
+delete from bcj_gate_not_exists_cond_on;
+
+statement ok
+insert into bcj_gate_not_exists_cond_off select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_not_exists_cond_on select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -1299,6 +1399,22 @@ select
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
   (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_on group by id except select id, count(*) as bcj_rows from bcj_gate_exists_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_off group by id except select id, count(*) as bcj_rows from bcj_gate_exists_on group by id) y),
+  (select count(*) from bcj_gate_exists_on) - (select count(*) from bcj_gate_exists_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
+  (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
 ----
 0 0 0
 
@@ -1699,6 +1815,42 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_gate_exists_off;
+
+statement ok
+delete from bcj_gate_exists_on;
+
+statement ok
+insert into bcj_gate_exists_off select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_exists_on select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_gate_not_exists_cond_off;
+
+statement ok
+delete from bcj_gate_not_exists_cond_on;
+
+statement ok
+insert into bcj_gate_not_exists_cond_off select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_not_exists_cond_on select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -1893,6 +2045,22 @@ select
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
   (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_on group by id except select id, count(*) as bcj_rows from bcj_gate_exists_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_off group by id except select id, count(*) as bcj_rows from bcj_gate_exists_on group by id) y),
+  (select count(*) from bcj_gate_exists_on) - (select count(*) from bcj_gate_exists_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
+  (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
 ----
 0 0 0
 
@@ -2283,6 +2451,42 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_gate_exists_off;
+
+statement ok
+delete from bcj_gate_exists_on;
+
+statement ok
+insert into bcj_gate_exists_off select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_exists_on select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_gate_not_exists_cond_off;
+
+statement ok
+delete from bcj_gate_not_exists_cond_on;
+
+statement ok
+insert into bcj_gate_not_exists_cond_off select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_not_exists_cond_on select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -2477,6 +2681,22 @@ select
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
   (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_on group by id except select id, count(*) as bcj_rows from bcj_gate_exists_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_off group by id except select id, count(*) as bcj_rows from bcj_gate_exists_on group by id) y),
+  (select count(*) from bcj_gate_exists_on) - (select count(*) from bcj_gate_exists_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
+  (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
 ----
 0 0 0
 
@@ -2864,6 +3084,42 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_gate_exists_off;
+
+statement ok
+delete from bcj_gate_exists_on;
+
+statement ok
+insert into bcj_gate_exists_off select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_exists_on select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_gate_not_exists_cond_off;
+
+statement ok
+delete from bcj_gate_not_exists_cond_on;
+
+statement ok
+insert into bcj_gate_not_exists_cond_off select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_not_exists_cond_on select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -3058,6 +3314,22 @@ select
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
   (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
   (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_on group by id except select id, count(*) as bcj_rows from bcj_gate_exists_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_off group by id except select id, count(*) as bcj_rows from bcj_gate_exists_on group by id) y),
+  (select count(*) from bcj_gate_exists_on) - (select count(*) from bcj_gate_exists_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
+  (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
 ----
 0 0 0
 
@@ -3446,6 +3718,42 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_gate_exists_off;
+
+statement ok
+delete from bcj_gate_exists_on;
+
+statement ok
+insert into bcj_gate_exists_off select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_exists_on select id from bcj_t where exists (select 1 from bcj_c);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_gate_not_exists_cond_off;
+
+statement ok
+delete from bcj_gate_not_exists_cond_on;
+
+statement ok
+insert into bcj_gate_not_exists_cond_off select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_gate_not_exists_cond_on select id, v from bcj_t where v > 30 and not exists (select 1 from bcj_c where rate > 60);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -3645,6 +3953,22 @@ select
 
 query III
 select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_on group by id except select id, count(*) as bcj_rows from bcj_gate_exists_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_gate_exists_off group by id except select id, count(*) as bcj_rows from bcj_gate_exists_on group by id) y),
+  (select count(*) from bcj_gate_exists_on) - (select count(*) from bcj_gate_exists_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
+  (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select id, cid, count(*) as bcj_rows from bcj_kept_left_on group by id, cid except select id, cid, count(*) as bcj_rows from bcj_kept_left_off group by id, cid) x),
   (select count(*) from (select id, cid, count(*) as bcj_rows from bcj_kept_left_off group by id, cid except select id, cid, count(*) as bcj_rows from bcj_kept_left_on group by id, cid) y),
   (select count(*) from bcj_kept_left_on) - (select count(*) from bcj_kept_left_off);
@@ -3672,6 +3996,18 @@ drop table bcj_kept_left_on;
 
 statement ok
 drop table bcj_kept_left_off;
+
+statement ok
+drop table bcj_gate_not_exists_cond_on;
+
+statement ok
+drop table bcj_gate_not_exists_cond_off;
+
+statement ok
+drop table bcj_gate_exists_on;
+
+statement ok
+drop table bcj_gate_exists_off;
 
 statement ok
 drop table bcj_small_anti_cond_on;

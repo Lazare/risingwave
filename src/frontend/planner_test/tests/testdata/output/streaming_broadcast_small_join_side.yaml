@@ -772,6 +772,110 @@
               └─StreamProject { exprs: [1:Int32, c.name] }
                 └─StreamFilter { predicate: (c.name = 'main':Varchar) }
                   └─StreamTableScan { table: c, columns: [c.name], pk_scan_range: name = Some(Utf8("main")), stream_scan_type: SnapshotBackfill, stream_key: [c.name], pk: [name], dist: UpstreamHashShard(c.name) }
+- name: cross join - an uncorrelated exists on a whole table, with a one-row gate
+  before:
+  - setup
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where exists (select 1 from c);
+  batch_plan: |-
+    BatchNestedLoopJoin { type: LeftSemi, predicate: true, output: all }
+    ├─BatchExchange { order: [], dist: Single }
+    │ └─BatchScan { table: f, columns: [f.k], distribution: UpstreamHashShard(f.k) }
+    └─BatchExchange { order: [], dist: Single }
+      └─BatchScan { table: c, columns: [], distribution: SomeShard }
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamTableScan { table: c, columns: [c.name], stream_scan_type: SnapshotBackfill, stream_key: [c.name], pk: [name], dist: UpstreamHashShard(c.name) }
+- name: cross join - an uncorrelated not exists on a whole table, with a one-row gate
+  before:
+  - setup
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, f.x from f where not exists (select 1 from c where c.rate > 10);
+  batch_plan: |-
+    BatchNestedLoopJoin { type: LeftAnti, predicate: true, output: all }
+    ├─BatchExchange { order: [], dist: Single }
+    │ └─BatchScan { table: f, columns: [f.k, f.x], distribution: UpstreamHashShard(f.k) }
+    └─BatchExchange { order: [], dist: Single }
+      └─BatchProject { exprs: [] }
+        └─BatchFilter { predicate: (c.rate > 10:Int32) }
+          └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+  stream_plan: |-
+    StreamMaterialize { columns: [k, x], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftAnti, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k, f.x] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, f.x, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamProject { exprs: [c.name] }
+                            └─StreamFilter { predicate: (c.rate > 10:Int32) }
+                              └─StreamTableScan { table: c, columns: [c.name, c.rate], stream_scan_type: SnapshotBackfill, stream_key: [c.name], pk: [name], dist: UpstreamHashShard(c.name) }
+- name: cross join - an uncorrelated exists with a gate in one actor without the broadcast
+  before:
+  - setup_off
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where exists (select 1 from c);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, 1:Int32(hidden)], stream_key: [k, 1:Int32], pk_columns: [k, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
+      └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = 1:Int32, output: all }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(1:Int32) }
+          └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+            └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+              └─StreamProject { exprs: [sum0(count)] }
+                └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                  └─StreamExchange { dist: Single }
+                    └─StreamStatelessSimpleAgg { aggs: [count] }
+                      └─StreamTableScan { table: c, columns: [c.name], stream_scan_type: SnapshotBackfill, stream_key: [c.name], pk: [name], dist: UpstreamHashShard(c.name) }
+- name: cross join - a join on 1 = 1 with a distinct constant
+  before:
+  - setup
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f join (select distinct 1 as one from c) g on 1 = 1;
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: Inner, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, 1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, $1, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32, 1:Int32], noop_update_hint: true }
+                └─StreamHashAgg { group_key: [1:Int32], aggs: [count] }
+                  └─StreamExchange { dist: HashShard(1:Int32) }
+                    └─StreamProject { exprs: [1:Int32, c.name] }
+                      └─StreamTableScan { table: c, columns: [c.name], stream_scan_type: SnapshotBackfill, stream_key: [c.name], pk: [name], dist: UpstreamHashShard(c.name) }
 - name: cross join - kept as a dynamic filter
   before:
   - setup

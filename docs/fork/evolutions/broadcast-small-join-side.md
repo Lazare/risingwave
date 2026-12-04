@@ -176,6 +176,24 @@ the job is created: the join is a cross join, its state keeps both inputs, and i
 single actor unless one side is copied to every actor (the notice says which side, or that none
 qualifies).
 
+- **Uncorrelated `EXISTS` / `NOT EXISTS`.** A semi or anti join whose condition reads no column
+  of the side it tests (`WHERE [NOT] EXISTS (SELECT 1 FROM t ...)`, any uncorrelated semi or anti
+  join) does not depend on the rows of `t`, only on whether `t` has rows. `t` is replaced by a
+  gate, `SELECT 1 FROM (SELECT count(*) AS c FROM t) WHERE c > 0`: one row when `t` has rows,
+  none when it is empty, and the join is a semi or anti join on a constant key with that gate,
+  its condition unchanged (it reads the other side only). The rows are the same: a row of the
+  other side has a match in `t` exactly when its condition holds and `t` has rows, that is when
+  it has a match in the gate. The gate keeps no row of `t` (the count is a value of a simple
+  aggregation), and changes only when `t` becomes empty or non-empty: the count changes on
+  every change of `t`, but the projection of the constant `1` over it turns each update into an
+  update to the same row, which the projection drops (`noop_update_hint`, now set for any
+  projection that reads no input column). The gate has at most one row and an empty stream
+  key, so `streaming_broadcast_small_join_side` copies it to every actor and keys the join by
+  the outer side alone. The join still keeps the outer rows in its state: when the gate
+  appears or disappears, every outer row must be emitted or retracted. A join written
+  `JOIN (SELECT DISTINCT 1 AS one FROM t) g ON 1 = 1` (whose `1 = 1` is folded to `TRUE`) is an
+  inner join without equality: it gets the constant key, and its small side (a distinct
+  constant, an empty unique key) is copied.
 - **Exact for every join type.** The equality `1 = 1` is `TRUE` for every pair of rows, so the
   hash join on it pairs the same rows as the join without it: inner, left, right and full outer,
   semi and anti joins alike (an anti or outer join sees all the rows of the other side, which all
@@ -210,6 +228,12 @@ the statistics of a table, or estimated not larger than the other side) put no b
 of the copies. For an inner join, the side that may be copied goes on the left, the smaller one by
 its estimated memory when both may.
 
+**Uncorrelated `EXISTS` / `NOT EXISTS` in batch.** Upstream plans them as a nested loop semi or
+anti join whose both sides are gathered into one task, the outer side buffered there. The rule
+now tests the same one-row gate as in streaming (`count(*) > 0` over the subquery), which it then
+copies to every task: the outer side stays distributed and the rows of the subquery are only
+counted. A side of at most one row is not gated again.
+
 **Default of `batch_broadcast_cross_join_max_bytes`: 8 MiB.** Every task of the other side holds a
 copy, and a compute node runs about one task per core: with 32 tasks on a node, 8 MiB per copy is
 256 MiB, the room that a node keeps beyond the reservations of admission
@@ -236,7 +260,8 @@ the state of operators, and does not reserve the copies either: the threshold bo
 ## Tests
 
 - Planner: `streaming_broadcast_small_join_side.yaml` (cross joins of every type, refused without
-  `streaming_allow_cross_join`, a dynamic filter kept; a side fixed by its primary key, an
+  `streaming_allow_cross_join`, a dynamic filter kept, uncorrelated `EXISTS` and `NOT EXISTS`
+  with their gate, with and without the broadcast, a join on `1 = 1` with a distinct constant; a side fixed by its primary key, an
   aggregation without group key, one constant row, `LIMIT 1`, semi and anti joins, mirrors, a large
   side without primary key, the key of a materialized view, the threshold, and the kept cases:
   right or full outer joins, another equality, different constants; 10 rows copied, 11 rows not
@@ -244,9 +269,12 @@ the state of operators, and does not reserve the copies either: the threshold bo
   3, copied with 5, a one-row side kept with 0); the threshold with a provable bound and with
   statistics),
   `batch_broadcast_cross_join.yaml` (left joins swapped; a side small or large by its estimated
-  memory, without estimate, with the estimates disabled, the proven limit changed).
+  memory, without estimate, with the estimates disabled, the proven limit changed; uncorrelated
+  `EXISTS` and `NOT EXISTS` with their gate).
 - Differential: `e2e_test/streaming/broadcast_small_join_side.slt` (every query with and without
   the variables, compared with the batch query after the backfill and after rounds of changes of
   both sides: the small side updated, overwritten, emptied, back under another key, the gate
   opened and closed, views read by other views; cross joins of every type compared with the same
-  joins written `ON 1 = 1` by hand).
+  joins written `ON 1 = 1` by hand; uncorrelated `EXISTS` and `NOT EXISTS` while the table of the
+  subquery goes from no row to one, to many, and back to none, the outer side changing
+  meanwhile).

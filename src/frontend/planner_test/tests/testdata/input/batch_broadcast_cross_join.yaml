@@ -231,3 +231,15 @@
     select t.id, v.x from t left join (values (1), (2), (3), (4), (5)) v(x) on t.v > v.x;
   expected_outputs:
   - batch_plan
+- name: exists - an uncorrelated exists tests a one-row gate copied to every task
+  before: [setup]
+  sql: |
+    select t.id from t where exists (select 1 from c);
+  expected_outputs:
+  - batch_plan
+- name: exists - an uncorrelated not exists with a condition on the outer side
+  before: [setup]
+  sql: |
+    select t.id from t where t.v > 3 and not exists (select 1 from c where c.rate > 10);
+  expected_outputs:
+  - batch_plan

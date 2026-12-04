@@ -933,8 +933,10 @@ pub struct SessionConfig {
     /// refuses, as a hash join on a constant key, the plan of the same join written `ON 1 = 1`:
     /// exact for every join type, its state keeps both inputs, and it runs in one actor unless
     /// `streaming_broadcast_small_join_side` copies its small side to every actor. A notice says
-    /// which. Joins planned as dynamic filters or temporal joins are not affected. Only turns an
-    /// error into a plan. Defaults to false.
+    /// which. An uncorrelated semi or anti join (`WHERE [NOT] EXISTS (SELECT ... FROM t)` without
+    /// reference to the outer row) is joined with a gate of at most one row that tells whether `t`
+    /// has rows (`count(*) > 0`), instead of the rows of `t`. Joins planned as dynamic filters or
+    /// temporal joins are not affected. Only turns an error into a plan. Defaults to false.
     #[parameter(default = false, flags = "SESSION_INIT")]
     streaming_allow_cross_join: bool,
 

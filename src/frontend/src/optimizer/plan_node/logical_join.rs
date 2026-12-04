@@ -585,6 +585,12 @@ impl LogicalJoin {
         let (left, right, on, join_type, output_indices) = self.clone().decompose();
         let left_len = left.schema().len();
         let right_len = right.schema().len();
+        // An uncorrelated semi or anti join (its condition reads no column of the side it tests):
+        // that side is replaced by a gate of at most one row, which tells whether it has rows.
+        if let Some(gated) = self.with_existence_gate_if_uncorrelated() {
+            gated.warn_cross_join(true);
+            return Some(gated);
+        }
         let with_one = |side: PlanRef| -> PlanRef {
             let mut exprs: Vec<ExprImpl> = (0..side.schema().len())
                 .map(|column| InputRef::new(column, side.schema()[column].data_type()).into())
@@ -612,19 +618,171 @@ impl LogicalJoin {
             on,
             output_indices,
         );
-        let how = match keyed.broadcast_small_side() {
-            Some(true) => "its right side, small, is copied to every actor".to_owned(),
-            Some(false) => "its left side, small, is copied to every actor".to_owned(),
-            None => "it runs in a single actor (no side may be copied to every actor with \
-                     streaming_broadcast_small_join_side)"
-                .to_owned(),
-        };
-        ctx.warn_to_user(format!(
-            "The streaming job contains a {join_type:?} join without equality between its sides \
-             (a cross join), planned as a join on a constant key: its state keeps both inputs, and \
-             {how}."
-        ));
+        keyed.warn_cross_join(false);
         Some(keyed)
+    }
+
+    /// Fork (`streaming_allow_cross_join`): the notice sent when a join without equality is
+    /// planned on a constant key (`self`, the keyed join): its state and the actors it runs in.
+    fn warn_cross_join(&self, gated: bool) {
+        let join_type = self.join_type();
+        let how = match self.broadcast_small_side() {
+            Some(true) => "its right side, small, is copied to every actor",
+            Some(false) => "its left side, small, is copied to every actor",
+            None => {
+                "it runs in a single actor (no side may be copied to every actor with \
+                 streaming_broadcast_small_join_side)"
+            }
+        };
+        let message = if gated {
+            format!(
+                "The streaming job contains an uncorrelated {join_type:?} join (EXISTS or NOT \
+                 EXISTS without reference to the outer row), planned as a join on a constant key \
+                 with a one-row gate that tells whether the subquery has rows: its state keeps \
+                 the outer rows, and {how}."
+            )
+        } else {
+            format!(
+                "The streaming job contains a {join_type:?} join without equality between its \
+                 sides (a cross join), planned as a join on a constant key: its state keeps both \
+                 inputs, and {how}."
+            )
+        };
+        self.ctx().warn_to_user(message);
+    }
+
+    /// Fork (`streaming_allow_cross_join`, `batch_broadcast_cross_join`): this join with an
+    /// existence gate (see [`Self::with_existence_gate`]) when it is a semi or anti join without
+    /// equality whose condition reads no column of the side it tests, else `None`.
+    pub(crate) fn with_existence_gate_if_uncorrelated(&self) -> Option<Self> {
+        let tested_right = match self.join_type() {
+            JoinType::LeftSemi | JoinType::LeftAnti => true,
+            JoinType::RightSemi | JoinType::RightAnti => false,
+            _ => return None,
+        };
+        if !self.eq_indexes().is_empty() {
+            return None;
+        }
+        let left_len = self.left().schema().len();
+        let right_len = self.right().schema().len();
+        let tested = if tested_right {
+            left_len..left_len + right_len
+        } else {
+            0..left_len
+        };
+        let uncorrelated = self
+            .on()
+            .collect_input_refs(left_len + right_len)
+            .ones()
+            .all(|column| !tested.contains(&column));
+        if !uncorrelated {
+            return None;
+        }
+        // A side of at most one row (a gate among others) is its own gate: none is added, which
+        // also keeps the rewrite from applying to its own result.
+        let tested_side = if tested_right {
+            self.right()
+        } else {
+            self.left()
+        };
+        if crate::optimizer::rule::row_bound::row_count_upper_bound(&tested_side)
+            .is_some_and(|rows| rows <= 1)
+        {
+            return None;
+        }
+        let (left, right, on, join_type, output_indices) = self.clone().decompose();
+        Some(Self::with_existence_gate(
+            left,
+            right,
+            on,
+            join_type,
+            output_indices,
+            tested_right,
+        ))
+    }
+
+    /// Fork (`streaming_allow_cross_join`): an uncorrelated semi or anti join, whose condition
+    /// reads no column of the side it tests (`WHERE [NOT] EXISTS (SELECT ... FROM t)`), joined
+    /// with a gate instead of that side: the gate is `SELECT 1 FROM (SELECT count(*) AS c FROM t)
+    /// WHERE c > 0`, one row when `t` has rows, none when it is empty. The other side gets a
+    /// constant column `1` and the join is on the equality of the two constants, with its
+    /// condition unchanged. The join keeps the same rows: a row of the other side has a match in
+    /// `t` (its condition holds and `t` has rows) exactly when it has one in the gate.
+    ///
+    /// The gate holds no row of `t` (the count is a value), changes only when `t` becomes empty or
+    /// non-empty (the projection of the constant drops the updates of the count, see
+    /// `Project::likely_produces_noop_updates`), and has at most one row and an empty stream key:
+    /// `streaming_broadcast_small_join_side` copies it to every actor and keys the join by the
+    /// other side alone. The join still keeps the rows of the other side, which it emits or
+    /// retracts when the gate changes.
+    fn with_existence_gate(
+        left: PlanRef,
+        right: PlanRef,
+        on: Condition,
+        join_type: JoinType,
+        output_indices: Vec<usize>,
+        tested_right: bool,
+    ) -> Self {
+        use crate::optimizer::plan_node::LogicalProject;
+        use crate::optimizer::plan_node::generic::{Agg, PlanAggCall};
+
+        let gate = |tested: PlanRef| -> PlanRef {
+            let count: PlanRef =
+                Agg::new(vec![PlanAggCall::count_star()], Vec::new().into(), tested).into();
+            let non_empty = LogicalFilter::create_with_expr(
+                count,
+                crate::expr::FunctionCall::new_unchecked(
+                    ExprType::GreaterThan,
+                    vec![
+                        InputRef::new(0, DataType::Int64).into(),
+                        ExprImpl::literal_bigint(0),
+                    ],
+                    DataType::Boolean,
+                )
+                .into(),
+            );
+            LogicalProject::new(non_empty, vec![ExprImpl::literal_int(1)]).into()
+        };
+        let with_one = |side: PlanRef| -> PlanRef {
+            let mut exprs: Vec<ExprImpl> = (0..side.schema().len())
+                .map(|column| InputRef::new(column, side.schema()[column].data_type()).into())
+                .collect();
+            exprs.push(ExprImpl::literal_int(1));
+            LogicalProject::new(side, exprs).into()
+        };
+        let left_len = left.schema().len();
+        let right_len = right.schema().len();
+        let (new_left, new_right, mut on) = if tested_right {
+            // The condition reads the left side only, whose columns keep their index.
+            (with_one(left), gate(right), on)
+        } else {
+            // The condition reads the right side only, whose columns move to after the gate.
+            let mut mapping = ColIndexMapping::new(
+                (0..left_len + right_len)
+                    .map(|column| (column >= left_len).then(|| column - left_len + 1))
+                    .collect(),
+                1 + right_len + 1,
+            );
+            (gate(left), with_one(right), on.rewrite_expr(&mut mapping))
+        };
+        let (gate_index, one_index) = if tested_right {
+            (left_len + 1, left_len)
+        } else {
+            (0, 1 + right_len)
+        };
+        on.conjunctions.push(
+            crate::expr::FunctionCall::new_unchecked(
+                ExprType::Equal,
+                vec![
+                    InputRef::new(one_index, DataType::Int32).into(),
+                    InputRef::new(gate_index, DataType::Int32).into(),
+                ],
+                DataType::Boolean,
+            )
+            .into(),
+        );
+        // The output of a semi or anti join holds the columns of its kept side, at their index.
+        Self::with_output_indices(new_left, new_right, join_type, on, output_indices)
     }
 
     /// Fork (`streaming_broadcast_small_join_side`): this cross join, whose inputs are rewritten

@@ -127,6 +127,21 @@ CROSS = [
     ('x_anti', 'k int',
      f"select f.k from {F} f where not exists (select 1 from {C} where name = 'main')",
      f"select f.k from {FK} f where not exists (select 1 from {MAIN} c where c.one = f.one)"),
+    # Uncorrelated semi and anti joins: a one-row gate on the emptiness of the whole table.
+    ('x_exists', 'k int',
+     f"select f.k from {F} f where exists (select 1 from {C})",
+     f"select f.k from {FK} f where f.one in (select 1 from {C})"),
+    ('x_not_exists', 'k int, x int',
+     f"select f.k, f.x from {F} f where not exists (select 1 from {C} where rate > 4)",
+     f"select f.k, f.x from {FK} f where not exists "
+     f"(select 1 from (select 1 as one from {C} where rate > 4) c where c.one = f.one)"),
+    ('x_exists_cond', 'k int',
+     f"select f.k from {F} f where f.x > 3 and exists (select 1 from {C} where lo is not null)",
+     f"select f.k from {FK} f where f.x > 3 and f.one in "
+     f"(select 1 from {C} where lo is not null)"),
+    ('x_distinct_one', 'k int',
+     f"select f.k from {F} f join (select distinct 1 as one from {C}) g on 1 = 1",
+     f"select f.k from {FK} f join (select distinct 1 as one from {C}) g on f.one = g.one"),
     ('x_large', 'g int, x int, name varchar',
      f"select n.g, n.x, c.name from {N} n cross join {C} c",
      f"select n.g, n.x, c.name from (select g, x, 1 as one from {N}) n join "
@@ -264,6 +279,25 @@ compare_all("After the large side is filled again")
 stmt(f"insert into {C} values ('main', 3, 1), ('other', 4, 2)")
 stmt(f"insert into {G} values (1, true)")
 compare_all("After the small side is filled again")
+
+out.append("# Seventh round: the table of the uncorrelated subqueries goes from no row to one, to many\n"
+           "# (many inserts while it has rows), and back to none, the other side changing meanwhile.\n")
+stmt(f"delete from {C}")
+stmt(f"update {F} set x = coalesce(x, 0) + 2")
+compare_all("After the table is emptied")
+stmt(f"insert into {C} values ('main', 6, 1)")
+stmt(f"insert into {F} values (50, 1, 1), (51, 2, 9)")
+compare_all("After one row")
+for i in range(20):
+    stmt(f"insert into {C} values ('n{i}', {i}, {i % 3})")
+stmt(f"delete from {F} where k = 2")
+compare_all("After many rows")
+stmt(f"update {C} set rate = 0")
+compare_all("After no row passes the filter of the subquery")
+stmt(f"delete from {C} where name <> 'main'")
+stmt(f"delete from {C}")
+stmt(f"update {F} set x = 5 where k = 50")
+compare_all("After the table is emptied again")
 
 out.append("# Cleanup.\n")
 for sfx in ('on', 'off', 'ref'):

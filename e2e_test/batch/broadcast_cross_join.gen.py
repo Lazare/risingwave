@@ -66,6 +66,11 @@ CASES = [
     ('small_anti_cond', 'id int',
      f"select id from {TV} where not exists (select 1 from (select rate, 1 as one from {C} "
      f"where id = 'b') m where m.one = {TV}.one and m.rate > {TV}.v)"),
+    # Uncorrelated semi and anti joins: a one-row gate on the emptiness of the subquery.
+    ('gate_exists', 'id int',
+     f"select id from {T} where exists (select 1 from {C})"),
+    ('gate_not_exists_cond', 'id int, v int',
+     f"select id, v from {T} where v > 30 and not exists (select 1 from {C} where rate > 60)"),
     # Left as they are.
     ('kept_left', 'id int, cid varchar',
      f"select {T}.id, {C}.id as cid from {T} left join {C} on {T}.v > {C}.rate + 90"),

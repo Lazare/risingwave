@@ -353,6 +353,13 @@ impl Project<StreamPlanRef> {
     /// Returns whether the `Project` is likely to produce noop updates. If so, the executor will
     /// eliminate them to avoid emitting unnecessary changes.
     pub(crate) fn likely_produces_noop_updates(&self) -> bool {
+        // Fork: a projection that reads no input column turns every update into a noop update
+        // (the existence gate of `streaming_allow_cross_join`, which projects a constant over a
+        // count).
+        if !self.exprs.is_empty() && self.exprs.iter().all(|expr| !expr.has_input_ref()) {
+            return true;
+        }
+
         // 1. `NOW()` is often truncated to a granularity such as day, week, or month, which
         //    seldom changes. Eliminate noop updates can reduce unnecessary changes.
         if self.input.as_stream_now().is_some() {
