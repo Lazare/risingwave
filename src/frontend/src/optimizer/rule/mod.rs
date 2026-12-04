@@ -326,6 +326,8 @@ mod null_contradiction_rule;
 pub use null_contradiction_rule::*;
 mod in_list_coalesce_simplify_rule;
 pub use in_list_coalesce_simplify_rule::*;
+// A provable upper bound of the rows of a plan (`*_broadcast_small_join_side`).
+pub(crate) mod row_bound;
 // Rule `ConstantKeyJoinRule` (`batch_broadcast_cross_join`).
 mod constant_key_join_rule;
 pub use constant_key_join_rule::*;

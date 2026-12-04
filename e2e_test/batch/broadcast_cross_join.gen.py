@@ -49,6 +49,23 @@ CASES = [
      f"on {TV}.one = m.one"),
     ('small_right_join', 'mx int, id int',
      f"select m.mx, {T}.id from (select max(rate) as mx from {C}) m right join {T} on {T}.v > m.mx"),
+    # Left outer, semi and anti joins whose right side is small: swapped, the small side copied.
+    ('small_left_constant_key', 'id int, mx int',
+     f"select {TV}.id, m.mx from {TV} left join (select 1 as one, max(rate) as mx from {C}) m "
+     f"on {TV}.one = m.one"),
+    ('small_left_pk', 'id int, rate int',
+     f"select {TV}.id, c.rate from {TV} left join (select rate, 1 as one from {C} where id = 'b') c "
+     f"on {TV}.one = c.one"),
+    ('small_left_in_list', 'id int, rate int',
+     f"select {TV}.id, c.rate from {TV} left join "
+     f"(select rate, 1 as one from {C} where id in ('a', 'c', 'none')) c on {TV}.one = c.one"),
+    ('small_left_non_equi', 'id int, x int',
+     f"select {T}.id, v.x from {T} left join (values (10), (50), (null::int)) v(x) on {T}.v > v.x"),
+    ('small_semi', 'id int',
+     f"select id from {TV} where {TV}.one in (select 1 from {C} where id = 'b')"),
+    ('small_anti_cond', 'id int',
+     f"select id from {TV} where not exists (select 1 from (select rate, 1 as one from {C} "
+     f"where id = 'b') m where m.one = {TV}.one and m.rate > {TV}.v)"),
     # Left as they are.
     ('kept_left', 'id int, cid varchar',
      f"select {T}.id, {C}.id as cid from {T} left join {C} on {T}.v > {C}.rate + 90"),

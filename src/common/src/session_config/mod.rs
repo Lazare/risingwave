@@ -893,14 +893,69 @@ pub struct SessionConfig {
 
     // Rule `ConstantKeyJoinRule` and `BatchNestedLoopJoin::to_distributed`
     // (`batch_broadcast_cross_join`).
-    /// In a batch query, run a cross join (an inner join without equality between its sides, or
-    /// whose equalities compare the same constant on both sides, such as `a.one = b.one` with
-    /// `1 AS one` on both sides) as a nested loop join that copies its smaller side (by the
-    /// estimates, when there are some) to every task of the other side, instead of gathering both
-    /// sides into one task. Also for right outer, semi and anti nested loop joins. Defaults to
-    /// false.
+    /// In a batch query, run a cross join (a join without equality between its sides, or whose
+    /// equalities compare the same constant on both sides, such as `a.one = b.one` with `1 AS one`
+    /// on both sides) as a nested loop join that copies its small side to every task of the other
+    /// side, instead of gathering both sides into one task: for inner, left or right outer, semi
+    /// and anti joins, the side whose unmatched rows the join does not output (a left join has its
+    /// sides swapped). A side is small when it provably has at most
+    /// `batch_broadcast_cross_join_max_proven_rows` rows, or when its estimated memory is at most
+    /// `batch_broadcast_cross_join_max_bytes`. Defaults to false.
     #[parameter(default = false, flags = "SESSION_INIT")]
     batch_broadcast_cross_join: bool,
+
+    /// With `batch_broadcast_cross_join`, the most rows that a side of a cross join may provably
+    /// have (by its structure and the constants that its predicates give its keys, never by
+    /// statistics) to be copied to every task. 0 disables this test. Defaults to 10.
+    #[parameter(default = 10usize, flags = "SESSION_INIT")]
+    batch_broadcast_cross_join_max_proven_rows: usize,
+
+    /// With `batch_broadcast_cross_join`, the most memory, in bytes, that the rows of a side of a
+    /// cross join may take by the estimates of the planner (rows times the width of a row) to be
+    /// copied to every task. Every task of the other side holds a copy, counted in the memory of
+    /// the query when it is built. 0 disables this test. Defaults to 8388608 (8 MiB).
+    #[parameter(default = 8388608u64, flags = "SESSION_INIT")]
+    batch_broadcast_cross_join_max_bytes: u64,
+
+    // `LogicalJoin::logical_rewrite_for_stream` (`streaming_allow_cross_join`).
+    /// In the plan of a new streaming job, plan a join without equality between its sides (`CROSS
+    /// JOIN`, a comma join, `ON true`, or only other conditions), which a streaming job otherwise
+    /// refuses, as a hash join on a constant key, the plan of the same join written `ON 1 = 1`:
+    /// exact for every join type, its state keeps both inputs, and it runs in one actor unless
+    /// `streaming_broadcast_small_join_side` copies its small side to every actor. A notice says
+    /// which. Joins planned as dynamic filters or temporal joins are not affected. Only turns an
+    /// error into a plan. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_allow_cross_join: bool,
+
+    // `LogicalJoin::logical_rewrite_for_stream` (`streaming_broadcast_small_join_side`).
+    /// In the plan of a new streaming job, run a join whose equalities compare the same constant
+    /// on both sides (a cross join written `a.one = b.one` with `1 AS one` on both sides) in every
+    /// actor instead of one: the other side is spread over the actors by a hash of its stream key,
+    /// and every actor holds a copy of the small side. For inner, left outer, left semi and left
+    /// anti joins whose right side is small (and their mirrors): it provably has at most
+    /// `streaming_broadcast_small_join_side_max_proven_rows` rows, or it is estimated to have fewer
+    /// than `streaming_broadcast_small_join_side_max_estimated_rows`. When the small side's stream
+    /// key is fixed (one row), the join is keyed by the stream key of the other side alone. The
+    /// small side is stored once per virtual node (`streaming_max_parallelism` copies). Defaults
+    /// to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_broadcast_small_join_side: bool,
+
+    /// With `streaming_broadcast_small_join_side`, the most rows that the small side may provably
+    /// have (by its structure and the constants that its predicates give its keys: its key fixed
+    /// by equalities or an `IN` list, an aggregation without group key, a `LIMIT`, constant
+    /// rows..., never by statistics). A proof holds for the life of the job. 0 disables this test.
+    /// Defaults to 10.
+    #[parameter(default = 10usize, flags = "SESSION_INIT")]
+    streaming_broadcast_small_join_side_max_proven_rows: usize,
+
+    /// With `streaming_broadcast_small_join_side`, also copy a small side that the planner
+    /// estimates (table statistics), or proves, to have fewer rows than this number. An estimate
+    /// holds when the job is created: the table may grow later, and every actor then holds a copy
+    /// of all its rows. 0 disables the estimates. Defaults to 0.
+    #[parameter(default = 0usize, flags = "SESSION_INIT")]
+    streaming_broadcast_small_join_side_max_estimated_rows: usize,
 
     // Rule `JoinBelowGroupOpRule` (`batch_push_join_below_group_ops`).
     /// In a batch query, compute an inner or semi join on the group columns of a top-n per group

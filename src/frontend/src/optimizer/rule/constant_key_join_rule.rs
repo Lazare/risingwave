@@ -15,9 +15,11 @@
 use risingwave_pb::plan_common::JoinType;
 
 use super::column_facts_simplify_rule::{ColumnFacts, column_facts, expr_facts};
-use super::cost_based_join_ordering_rule::{estimated_rows, table_rows};
+use super::cost_based_join_ordering_rule::{estimated_rows, relation_cost, table_rows};
 use super::join_commute_rule::swap_join_sides;
 use super::prelude::{PlanRef, *};
+use super::row_bound::row_count_upper_bound;
+use super::unique_key_simplify_rule::unique_keys_of;
 use crate::expr::{Expr, ExprImpl, ExprType, InputRef};
 use crate::optimizer::plan_node::generic::GenericPlanRef;
 use crate::optimizer::plan_node::{LogicalJoin, PlanTreeNodeBinary, PlanTreeNodeUnary};
@@ -32,27 +34,32 @@ use crate::utils::Condition;
 ///    to write a cross join that a streaming job accepts) is `TRUE` for every pair of rows: it is
 ///    removed. Planned as a hash join, it sends every row of both sides to the one task of the
 ///    hash of the constant; without it, the join is a nested loop join.
-/// 2. An inner join without equality between its sides whose right side is estimated smaller than
-///    its left side has its sides swapped: the left side of a nested loop join is the one that it
-///    buffers, and the one that `BatchNestedLoopJoin` copies to every task.
+/// 2. An inner join without equality between its sides whose right side may be copied to every
+///    task and whose left side may not, or is estimated larger, has its sides swapped: the left
+///    side of a nested loop join is the one that it buffers, and the one that
+///    `BatchNestedLoopJoin` copies to every task.
+/// 3. A left outer, left semi or left anti join without equality between its sides (once 1.
+///    removed its equalities on a constant) whose right side may be copied to every task has its
+///    sides swapped: it becomes a right outer, right semi or right anti join, whose left side
+///    `BatchNestedLoopJoin` copies to every task. The left side of a left outer, semi or anti
+///    join can not be copied: each copy of a row would be output once per task.
 ///
 /// See `BatchNestedLoopJoin::to_distributed` for the distribution.
 ///
-/// Without estimates of both sides, a side is copied to every task only when it is provably small
-/// ([`is_provably_small`]: constant rows, a limit, an aggregation without group key, a table whose
-/// statistics count few rows...): an inner join whose right side is provably small and whose left
-/// side is not has its sides swapped, and the left side of a nested loop join that is neither
-/// provably small nor estimated smaller than the right side is not copied
-/// ([`may_broadcast_left_side`]); the equality on a constant is then kept (1.), so that the join
-/// stays the plan it was without the variable.
+/// A side may be copied to every task ([`may_broadcast_side`]) when it provably has at most
+/// `batch_broadcast_cross_join_max_proven_rows` rows, or when its estimated memory is at most
+/// `batch_broadcast_cross_join_max_bytes`. When no side of the nested loop join may be copied, the
+/// equality on a constant is kept (1.), so that the join stays the plan it was without the
+/// variable.
 ///
 /// # Correctness
 ///
 /// 1. The column facts (see [`column_facts`]) say that the operand of each side holds the same
 ///    non-`NULL` constant in every row of that side, for the simple types whose equal values are
 ///    identical: the equality is `TRUE` for every pair, so removing a conjunct that is always
-///    `TRUE` keeps the condition, whatever the type of the join. 2. Swapping the sides of an inner
-///    join, with the output columns mapped back, is an identity.
+///    `TRUE` keeps the condition, whatever the type of the join. 2. and 3. Swapping the sides of
+///    a join, with its type mirrored (`JoinCommuteRule::inverse_join_type`) and the output
+///    columns mapped back, is an identity.
 pub struct ConstantKeyJoinRule;
 
 impl Rule<Logical> for ConstantKeyJoinRule {
@@ -69,9 +76,14 @@ impl Rule<Logical> for ConstantKeyJoinRule {
         let removed = remove_constant_equalities(join)
             .filter(|removed| !removed.eq_indexes().is_empty() || may_broadcast_a_side(removed));
         let current = removed.as_ref().unwrap_or(join);
-        let swapped = (current.join_type() == JoinType::Inner
-            && current.eq_indexes().is_empty()
-            && should_swap(&current.left(), &current.right()))
+        let swapped = (current.eq_indexes().is_empty()
+            && match current.join_type() {
+                JoinType::Inner => should_swap(&current.left(), &current.right()),
+                JoinType::LeftOuter | JoinType::LeftSemi | JoinType::LeftAnti => {
+                    may_broadcast_side(&current.right())
+                }
+                _ => false,
+            })
         .then(|| swap_join_sides(current));
         swapped.or(removed).map(Into::into)
     }
@@ -107,40 +119,104 @@ pub fn is_provably_small(plan: &PlanRef) -> bool {
     })
 }
 
-/// Whether the left side of a nested loop join may be copied to every task of its right side
-/// (`batch_broadcast_cross_join`): it is provably small, or the estimates of both sides say that
-/// it is not larger than the right side.
-pub fn may_broadcast_left_side(left: &PlanRef, right: &PlanRef) -> bool {
-    is_provably_small(left)
-        || matches!(
-            (estimated_rows(left), estimated_rows(right)),
-            (Some(left), Some(right)) if left <= right
+/// Whether a side of a nested loop join may be copied to every task of the other side
+/// (`batch_broadcast_cross_join`): it provably has at most
+/// `batch_broadcast_cross_join_max_proven_rows` rows ([`row_count_upper_bound`]), or the memory of
+/// its rows, estimated by the cost-based estimator (pessimistic rows times the width of a row,
+/// with the learned ratios of the cardinality feedback when `batch_cardinality_feedback_learning`
+/// is on), is at most `batch_broadcast_cross_join_max_bytes`. A limit of 0 disables its test.
+/// Every task holds a copy: the bound is on the memory of one copy.
+pub fn may_broadcast_side(side: &PlanRef) -> bool {
+    let (max_proven_rows, max_bytes) = {
+        let ctx = side.ctx();
+        let session = ctx.session_ctx();
+        let config = session.config();
+        (
+            config.batch_broadcast_cross_join_max_proven_rows(),
+            config.batch_broadcast_cross_join_max_bytes(),
         )
+    };
+    if max_proven_rows > 0
+        && row_count_upper_bound(side).is_some_and(|rows| rows <= max_proven_rows)
+    {
+        return true;
+    }
+    max_bytes > 0 && estimated_bytes(side).is_some_and(|bytes| bytes <= max_bytes as f64)
+}
+
+/// The estimated memory of the rows of `plan`: pessimistic rows times the width of a row, or `None`
+/// without an estimate.
+fn estimated_bytes(plan: &PlanRef) -> Option<f64> {
+    relation_cost(plan).map(|cost| cost.rows_hi * cost.width)
 }
 
 /// Whether the nested loop join that `join` becomes copies one of its sides to every task: its
-/// left side, or for an inner join, either side (the smaller one is put on the left).
+/// left side, or for an inner join, either side (the smaller one is put on the left), or the right
+/// side of a left outer, semi or anti join (its sides are then swapped).
 fn may_broadcast_a_side(join: &LogicalJoin) -> bool {
     match join.join_type() {
-        JoinType::Inner => {
-            may_broadcast_left_side(&join.left(), &join.right())
-                || may_broadcast_left_side(&join.right(), &join.left())
-        }
+        JoinType::Inner => may_broadcast_side(&join.left()) || may_broadcast_side(&join.right()),
         JoinType::RightOuter | JoinType::RightSemi | JoinType::RightAnti => {
-            may_broadcast_left_side(&join.left(), &join.right())
+            may_broadcast_side(&join.left())
+        }
+        JoinType::LeftOuter | JoinType::LeftSemi | JoinType::LeftAnti => {
+            may_broadcast_side(&join.right())
         }
         _ => false,
     }
 }
 
 /// Whether the sides of an inner nested loop join are swapped, so that the left side, the one
-/// copied to every task, is the smaller one: by the estimates of both sides when there are some,
-/// else when only the right side is provably small.
+/// copied to every task, may be copied, and is the smaller one when both may (by their estimated
+/// memory, when known).
 fn should_swap(left: &PlanRef, right: &PlanRef) -> bool {
-    match (estimated_rows(left), estimated_rows(right)) {
-        (Some(left), Some(right)) => right < left,
-        _ => !is_provably_small(left) && is_provably_small(right),
+    match (may_broadcast_side(left), may_broadcast_side(right)) {
+        (true, true) => matches!(
+            (estimated_bytes(left), estimated_bytes(right)),
+            (Some(left), Some(right)) if right < left
+        ),
+        (false, true) => true,
+        _ => false,
     }
+}
+
+/// `streaming_broadcast_small_join_side`: whether a side of a cross join is small enough to be
+/// copied to every actor of a streaming job: when `max_proven_rows` is not 0, it provably has at
+/// most `max_proven_rows` rows ([`row_count_upper_bound`]: constant rows, a limit, an aggregation
+/// without group key, a key fixed to a few constants, and what is built on them), or an empty
+/// unique key (a view whose proven unique keys include the empty key); or, when
+/// `max_estimated_rows` is not 0, it is estimated (table statistics), or proven, to have fewer than
+/// `max_estimated_rows` rows. The copies are exact whatever the size: this only bounds their cost.
+pub fn is_small_join_side(
+    side: &PlanRef,
+    max_proven_rows: usize,
+    max_estimated_rows: usize,
+) -> bool {
+    let bound = row_count_upper_bound(side);
+    if max_proven_rows > 0
+        && (bound.is_some_and(|rows| rows <= max_proven_rows)
+            || unique_keys_of(side).iter().any(|key| key.is_empty()))
+    {
+        return true;
+    }
+    max_estimated_rows > 0
+        && (bound.is_some_and(|rows| rows < max_estimated_rows)
+            || estimated_rows(side).is_some_and(|rows| rows < max_estimated_rows as f64))
+}
+
+/// `streaming_broadcast_small_join_side`: whether every row of `plan`, a plan rewritten for
+/// streaming, has the same stream key: the stream key is empty, or each of its columns holds the
+/// same value in every row (column facts). Changes on one stream key arrive in order and keep at
+/// most one row with that key: `plan` holds at most one row at every moment, not only at barriers.
+pub fn has_single_stream_key(plan: &PlanRef) -> bool {
+    let Some(key) = plan.stream_key() else {
+        return false;
+    };
+    if key.is_empty() {
+        return true;
+    }
+    let constants = column_facts(plan).constant_columns();
+    key.iter().all(|column| constants.contains(column))
 }
 
 impl ConstantKeyJoinRule {
@@ -150,8 +226,8 @@ impl ConstantKeyJoinRule {
 }
 
 /// The join without the equalities between its sides whose operands are the same constant, or
-/// `None` if it has none.
-fn remove_constant_equalities(join: &LogicalJoin) -> Option<LogicalJoin> {
+/// `None` if it has none. Also used by `streaming_broadcast_small_join_side`.
+pub fn remove_constant_equalities(join: &LogicalJoin) -> Option<LogicalJoin> {
     let left_len = join.left().schema().len();
     let left_facts = column_facts(&join.left());
     let right_facts = column_facts(&join.right());

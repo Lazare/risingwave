@@ -548,6 +548,16 @@ impl Distill for StreamHashJoin {
             }),
         ));
 
+        // Fork (`streaming_broadcast_small_join_side`): the side copied to every actor.
+        if let Some(salt) = self.core.broadcast_salt {
+            let side = if salt.small_side_is_right {
+                "right"
+            } else {
+                "left"
+            };
+            vec.push(("broadcast", Pretty::from(side)));
+        }
+
         let get_other_cond = |conjunction_idx| {
             Pretty::debug(&ExprDisplay {
                 expr: &self.eq_join_predicate().other_cond().conjunctions[conjunction_idx],
