@@ -119,6 +119,35 @@ pub struct Join<PlanRef> {
     pub on: JoinOn,
     pub join_type: JoinType,
     pub output_indices: Vec<usize>,
+    /// Fork (`streaming_broadcast_small_join_side`): the join is a cross join whose small side is
+    /// copied to every actor, see [`BroadcastSalt`]. `None` for every other join.
+    pub broadcast_salt: Option<BroadcastSalt>,
+}
+
+/// Fork (`streaming_broadcast_small_join_side`): a join of a streaming job whose only equality
+/// joins a salt, added by `LogicalJoin::logical_rewrite_for_stream` to a cross join (a join whose
+/// equalities compared the same constant on both sides).
+///
+/// - The last column of the *large* side is the salt `rw_vnode(n, <stream key of that side>)`, a
+///   number in `0..n` computed from the stream key of the row.
+/// - The *small* side is copied `n` times by a `ProjectSet` of `generate_series(0, n - 1)`: its
+///   last column is the `projected_row_id` of the copy, `0..n`.
+/// - The only equality of the join is `salt = projected_row_id`: every row of the large side meets
+///   exactly one full copy of the small side, so the join outputs the same rows as the cross join.
+///
+/// The stream key of the join is the stream key of the large side, plus the stream key of the
+/// small side without its `projected_row_id` (a row of the large side meets one copy only), and
+/// without the join key (the salt is a function of the stream key of the large side). When the
+/// stream key of the small side is fixed (`small_side_single_key`: empty, or columns that hold one
+/// value in every row), every change of the small side concerns the same key, so the small side
+/// holds at most one row at every moment, in order: the stream key of the large side alone is a
+/// key of the join.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BroadcastSalt {
+    /// Whether the small side, the one copied to every actor, is the right side.
+    pub small_side_is_right: bool,
+    /// Whether the stream key of the small side is empty or fixed (see [`BroadcastSalt`]).
+    pub small_side_single_key: bool,
 }
 
 pub(crate) fn has_repeated_element(slice: &[usize]) -> bool {
@@ -137,6 +166,7 @@ impl<PlanRef: GenericPlanRef> Join<PlanRef> {
             on: self.on.clone(),
             join_type: self.join_type,
             output_indices: self.output_indices.clone(),
+            broadcast_salt: self.broadcast_salt,
         }
     }
 
@@ -174,6 +204,7 @@ impl<PlanRef: GenericPlanRef> Join<PlanRef> {
             on: JoinOn::Condition(on),
             join_type,
             output_indices,
+            broadcast_salt: None,
         }
     }
 
@@ -191,6 +222,7 @@ impl<PlanRef: GenericPlanRef> Join<PlanRef> {
             on: JoinOn::EqPredicate(eq_join_predicate),
             join_type,
             output_indices,
+            broadcast_salt: None,
         }
     }
 }
@@ -303,6 +335,9 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Join<PlanRef> {
     }
 
     fn stream_key(&self) -> Option<Vec<usize>> {
+        if let Some(salt) = self.broadcast_salt {
+            return self.broadcast_salt_stream_key(salt);
+        }
         let eq_indexes = self.eq_indexes();
         let left_pk = self.left.stream_key()?;
         let right_pk = self.right.stream_key()?;
@@ -517,6 +552,7 @@ impl<PlanRef: GenericPlanRef> Join<PlanRef> {
             join_type,
             on: JoinOn::Condition(on),
             output_indices: (0..out_column_num).collect(),
+            broadcast_salt: None,
         }
     }
 
@@ -534,6 +570,7 @@ impl<PlanRef: GenericPlanRef> Join<PlanRef> {
             join_type,
             on: JoinOn::EqPredicate(eq_join_predicate),
             output_indices: (0..out_column_num).collect(),
+            broadcast_salt: None,
         }
     }
 
@@ -635,6 +672,63 @@ impl<PlanRef: GenericPlanRef> Join<PlanRef> {
             self.output_indices.iter().map(|x| Some(*x)).collect(),
             self.internal_column_num(),
         )
+    }
+
+    /// The stream key of a join with a broadcast salt, see [`BroadcastSalt`]: the stream key of
+    /// the large side, plus, unless the stream key of the small side is fixed, that key without
+    /// the `projected_row_id` of the copy (the last column of the small side). The salt and the
+    /// `projected_row_id` are not part of it.
+    fn broadcast_salt_stream_key(&self, salt: BroadcastSalt) -> Option<Vec<usize>> {
+        let i2o = self.i2o_col_mapping();
+        self.broadcast_salt_internal_key_of(salt)?
+            .iter()
+            .map(|&index| i2o.try_map(index))
+            .collect()
+    }
+
+    /// The stream key of a join with a broadcast salt (see [`Self::broadcast_salt_stream_key`]),
+    /// as internal columns, or `None` for another join or without the stream keys of the sides.
+    pub fn broadcast_salt_internal_key(&self) -> Option<Vec<usize>> {
+        self.broadcast_salt_internal_key_of(self.broadcast_salt?)
+    }
+
+    fn broadcast_salt_internal_key_of(&self, salt: BroadcastSalt) -> Option<Vec<usize>> {
+        let left_len = self.left.schema().len();
+        let right_len = self.right.schema().len();
+        let l2i = self.l2i_col_mapping();
+        let r2i = self.r2i_col_mapping();
+        let (large_key, large_map, small_key, small_map, small_len) = if salt.small_side_is_right {
+            (
+                self.left.stream_key()?,
+                &l2i,
+                self.right.stream_key()?,
+                &r2i,
+                right_len,
+            )
+        } else {
+            (
+                self.right.stream_key()?,
+                &r2i,
+                self.left.stream_key()?,
+                &l2i,
+                left_len,
+            )
+        };
+        let mut key_internal = large_key
+            .iter()
+            .map(|&column| large_map.try_map(column))
+            .collect::<Option<Vec<_>>>()?;
+        if !salt.small_side_single_key {
+            // The columns of the small side are absent from the output of a semi or anti join on
+            // the large side: only its stream key remains.
+            key_internal.extend(
+                small_key
+                    .iter()
+                    .filter(|&&column| column != small_len - 1)
+                    .filter_map(|&column| small_map.try_map(column)),
+            );
+        }
+        Some(key_internal.into_iter().unique().collect_vec())
     }
 
     pub fn add_which_join_key_to_pk(&self) -> EitherOrBoth<(), ()> {

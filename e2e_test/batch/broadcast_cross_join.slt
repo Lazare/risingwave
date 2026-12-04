@@ -108,6 +108,42 @@ statement ok
 create table bcj_small_right_join_on (mx int, id int);
 
 statement ok
+create table bcj_small_left_constant_key_off (id int, mx int);
+
+statement ok
+create table bcj_small_left_constant_key_on (id int, mx int);
+
+statement ok
+create table bcj_small_left_pk_off (id int, rate int);
+
+statement ok
+create table bcj_small_left_pk_on (id int, rate int);
+
+statement ok
+create table bcj_small_left_in_list_off (id int, rate int);
+
+statement ok
+create table bcj_small_left_in_list_on (id int, rate int);
+
+statement ok
+create table bcj_small_left_non_equi_off (id int, x int);
+
+statement ok
+create table bcj_small_left_non_equi_on (id int, x int);
+
+statement ok
+create table bcj_small_semi_off (id int);
+
+statement ok
+create table bcj_small_semi_on (id int);
+
+statement ok
+create table bcj_small_anti_cond_off (id int);
+
+statement ok
+create table bcj_small_anti_cond_on (id int);
+
+statement ok
 create table bcj_kept_left_off (id int, cid varchar);
 
 statement ok
@@ -374,6 +410,114 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_small_left_constant_key_off;
+
+statement ok
+delete from bcj_small_left_constant_key_on;
+
+statement ok
+insert into bcj_small_left_constant_key_off select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_constant_key_on select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_pk_off;
+
+statement ok
+delete from bcj_small_left_pk_on;
+
+statement ok
+insert into bcj_small_left_pk_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_pk_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_in_list_off;
+
+statement ok
+delete from bcj_small_left_in_list_on;
+
+statement ok
+insert into bcj_small_left_in_list_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_in_list_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_non_equi_off;
+
+statement ok
+delete from bcj_small_left_non_equi_on;
+
+statement ok
+insert into bcj_small_left_non_equi_off select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_non_equi_on select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_semi_off;
+
+statement ok
+delete from bcj_small_semi_on;
+
+statement ok
+insert into bcj_small_semi_off select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_semi_on select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_anti_cond_off;
+
+statement ok
+delete from bcj_small_anti_cond_on;
+
+statement ok
+insert into bcj_small_anti_cond_off select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_anti_cond_on select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -520,6 +664,54 @@ select
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id) x),
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id) y),
   (select count(*) from bcj_small_right_join_on) - (select count(*) from bcj_small_right_join_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx) x),
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx) y),
+  (select count(*) from bcj_small_left_constant_key_on) - (select count(*) from bcj_small_left_constant_key_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate) y),
+  (select count(*) from bcj_small_left_pk_on) - (select count(*) from bcj_small_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate) y),
+  (select count(*) from bcj_small_left_in_list_on) - (select count(*) from bcj_small_left_in_list_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x) x),
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x) y),
+  (select count(*) from bcj_small_left_non_equi_on) - (select count(*) from bcj_small_left_non_equi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_on group by id except select id, count(*) as bcj_rows from bcj_small_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_off group by id except select id, count(*) as bcj_rows from bcj_small_semi_on group by id) y),
+  (select count(*) from bcj_small_semi_on) - (select count(*) from bcj_small_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
+  (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
 ----
 0 0 0
 
@@ -805,6 +997,114 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_small_left_constant_key_off;
+
+statement ok
+delete from bcj_small_left_constant_key_on;
+
+statement ok
+insert into bcj_small_left_constant_key_off select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_constant_key_on select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_pk_off;
+
+statement ok
+delete from bcj_small_left_pk_on;
+
+statement ok
+insert into bcj_small_left_pk_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_pk_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_in_list_off;
+
+statement ok
+delete from bcj_small_left_in_list_on;
+
+statement ok
+insert into bcj_small_left_in_list_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_in_list_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_non_equi_off;
+
+statement ok
+delete from bcj_small_left_non_equi_on;
+
+statement ok
+insert into bcj_small_left_non_equi_off select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_non_equi_on select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_semi_off;
+
+statement ok
+delete from bcj_small_semi_on;
+
+statement ok
+insert into bcj_small_semi_off select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_semi_on select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_anti_cond_off;
+
+statement ok
+delete from bcj_small_anti_cond_on;
+
+statement ok
+insert into bcj_small_anti_cond_off select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_anti_cond_on select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -951,6 +1251,54 @@ select
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id) x),
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id) y),
   (select count(*) from bcj_small_right_join_on) - (select count(*) from bcj_small_right_join_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx) x),
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx) y),
+  (select count(*) from bcj_small_left_constant_key_on) - (select count(*) from bcj_small_left_constant_key_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate) y),
+  (select count(*) from bcj_small_left_pk_on) - (select count(*) from bcj_small_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate) y),
+  (select count(*) from bcj_small_left_in_list_on) - (select count(*) from bcj_small_left_in_list_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x) x),
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x) y),
+  (select count(*) from bcj_small_left_non_equi_on) - (select count(*) from bcj_small_left_non_equi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_on group by id except select id, count(*) as bcj_rows from bcj_small_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_off group by id except select id, count(*) as bcj_rows from bcj_small_semi_on group by id) y),
+  (select count(*) from bcj_small_semi_on) - (select count(*) from bcj_small_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
+  (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
 ----
 0 0 0
 
@@ -1243,6 +1591,114 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_small_left_constant_key_off;
+
+statement ok
+delete from bcj_small_left_constant_key_on;
+
+statement ok
+insert into bcj_small_left_constant_key_off select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_constant_key_on select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_pk_off;
+
+statement ok
+delete from bcj_small_left_pk_on;
+
+statement ok
+insert into bcj_small_left_pk_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_pk_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_in_list_off;
+
+statement ok
+delete from bcj_small_left_in_list_on;
+
+statement ok
+insert into bcj_small_left_in_list_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_in_list_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_non_equi_off;
+
+statement ok
+delete from bcj_small_left_non_equi_on;
+
+statement ok
+insert into bcj_small_left_non_equi_off select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_non_equi_on select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_semi_off;
+
+statement ok
+delete from bcj_small_semi_on;
+
+statement ok
+insert into bcj_small_semi_off select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_semi_on select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_anti_cond_off;
+
+statement ok
+delete from bcj_small_anti_cond_on;
+
+statement ok
+insert into bcj_small_anti_cond_off select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_anti_cond_on select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -1389,6 +1845,54 @@ select
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id) x),
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id) y),
   (select count(*) from bcj_small_right_join_on) - (select count(*) from bcj_small_right_join_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx) x),
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx) y),
+  (select count(*) from bcj_small_left_constant_key_on) - (select count(*) from bcj_small_left_constant_key_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate) y),
+  (select count(*) from bcj_small_left_pk_on) - (select count(*) from bcj_small_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate) y),
+  (select count(*) from bcj_small_left_in_list_on) - (select count(*) from bcj_small_left_in_list_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x) x),
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x) y),
+  (select count(*) from bcj_small_left_non_equi_on) - (select count(*) from bcj_small_left_non_equi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_on group by id except select id, count(*) as bcj_rows from bcj_small_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_off group by id except select id, count(*) as bcj_rows from bcj_small_semi_on group by id) y),
+  (select count(*) from bcj_small_semi_on) - (select count(*) from bcj_small_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
+  (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
 ----
 0 0 0
 
@@ -1671,6 +2175,114 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_small_left_constant_key_off;
+
+statement ok
+delete from bcj_small_left_constant_key_on;
+
+statement ok
+insert into bcj_small_left_constant_key_off select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_constant_key_on select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_pk_off;
+
+statement ok
+delete from bcj_small_left_pk_on;
+
+statement ok
+insert into bcj_small_left_pk_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_pk_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_in_list_off;
+
+statement ok
+delete from bcj_small_left_in_list_on;
+
+statement ok
+insert into bcj_small_left_in_list_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_in_list_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_non_equi_off;
+
+statement ok
+delete from bcj_small_left_non_equi_on;
+
+statement ok
+insert into bcj_small_left_non_equi_off select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_non_equi_on select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_semi_off;
+
+statement ok
+delete from bcj_small_semi_on;
+
+statement ok
+insert into bcj_small_semi_off select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_semi_on select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_anti_cond_off;
+
+statement ok
+delete from bcj_small_anti_cond_on;
+
+statement ok
+insert into bcj_small_anti_cond_off select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_anti_cond_on select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -1817,6 +2429,54 @@ select
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id) x),
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id) y),
   (select count(*) from bcj_small_right_join_on) - (select count(*) from bcj_small_right_join_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx) x),
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx) y),
+  (select count(*) from bcj_small_left_constant_key_on) - (select count(*) from bcj_small_left_constant_key_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate) y),
+  (select count(*) from bcj_small_left_pk_on) - (select count(*) from bcj_small_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate) y),
+  (select count(*) from bcj_small_left_in_list_on) - (select count(*) from bcj_small_left_in_list_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x) x),
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x) y),
+  (select count(*) from bcj_small_left_non_equi_on) - (select count(*) from bcj_small_left_non_equi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_on group by id except select id, count(*) as bcj_rows from bcj_small_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_off group by id except select id, count(*) as bcj_rows from bcj_small_semi_on group by id) y),
+  (select count(*) from bcj_small_semi_on) - (select count(*) from bcj_small_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
+  (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
 ----
 0 0 0
 
@@ -2096,6 +2756,114 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_small_left_constant_key_off;
+
+statement ok
+delete from bcj_small_left_constant_key_on;
+
+statement ok
+insert into bcj_small_left_constant_key_off select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_constant_key_on select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_pk_off;
+
+statement ok
+delete from bcj_small_left_pk_on;
+
+statement ok
+insert into bcj_small_left_pk_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_pk_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_in_list_off;
+
+statement ok
+delete from bcj_small_left_in_list_on;
+
+statement ok
+insert into bcj_small_left_in_list_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_in_list_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_non_equi_off;
+
+statement ok
+delete from bcj_small_left_non_equi_on;
+
+statement ok
+insert into bcj_small_left_non_equi_off select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_non_equi_on select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_semi_off;
+
+statement ok
+delete from bcj_small_semi_on;
+
+statement ok
+insert into bcj_small_semi_off select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_semi_on select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_anti_cond_off;
+
+statement ok
+delete from bcj_small_anti_cond_on;
+
+statement ok
+insert into bcj_small_anti_cond_off select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_anti_cond_on select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -2242,6 +3010,54 @@ select
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id) x),
   (select count(*) from (select mx, id, count(*) as bcj_rows from bcj_small_right_join_off group by mx, id except select mx, id, count(*) as bcj_rows from bcj_small_right_join_on group by mx, id) y),
   (select count(*) from bcj_small_right_join_on) - (select count(*) from bcj_small_right_join_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx) x),
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx) y),
+  (select count(*) from bcj_small_left_constant_key_on) - (select count(*) from bcj_small_left_constant_key_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate) y),
+  (select count(*) from bcj_small_left_pk_on) - (select count(*) from bcj_small_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate) y),
+  (select count(*) from bcj_small_left_in_list_on) - (select count(*) from bcj_small_left_in_list_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x) x),
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x) y),
+  (select count(*) from bcj_small_left_non_equi_on) - (select count(*) from bcj_small_left_non_equi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_on group by id except select id, count(*) as bcj_rows from bcj_small_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_off group by id except select id, count(*) as bcj_rows from bcj_small_semi_on group by id) y),
+  (select count(*) from bcj_small_semi_on) - (select count(*) from bcj_small_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
+  (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
 ----
 0 0 0
 
@@ -2522,6 +3338,114 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_small_left_constant_key_off;
+
+statement ok
+delete from bcj_small_left_constant_key_on;
+
+statement ok
+insert into bcj_small_left_constant_key_off select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_constant_key_on select bcj_tv.id, m.mx from bcj_tv left join (select 1 as one, max(rate) as mx from bcj_c) m on bcj_tv.one = m.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_pk_off;
+
+statement ok
+delete from bcj_small_left_pk_on;
+
+statement ok
+insert into bcj_small_left_pk_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_pk_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id = 'b') c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_in_list_off;
+
+statement ok
+delete from bcj_small_left_in_list_on;
+
+statement ok
+insert into bcj_small_left_in_list_off select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_in_list_on select bcj_tv.id, c.rate from bcj_tv left join (select rate, 1 as one from bcj_c where id in ('a', 'c', 'none')) c on bcj_tv.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_left_non_equi_off;
+
+statement ok
+delete from bcj_small_left_non_equi_on;
+
+statement ok
+insert into bcj_small_left_non_equi_off select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_left_non_equi_on select bcj_t.id, v.x from bcj_t left join (values (10), (50), (null::int)) v(x) on bcj_t.v > v.x;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_semi_off;
+
+statement ok
+delete from bcj_small_semi_on;
+
+statement ok
+insert into bcj_small_semi_off select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_semi_on select id from bcj_tv where bcj_tv.one in (select 1 from bcj_c where id = 'b');
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_small_anti_cond_off;
+
+statement ok
+delete from bcj_small_anti_cond_on;
+
+statement ok
+insert into bcj_small_anti_cond_off select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_small_anti_cond_on select id from bcj_tv where not exists (select 1 from (select rate, 1 as one from bcj_c where id = 'b') m where m.one = bcj_tv.one and m.rate > bcj_tv.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -2673,6 +3597,54 @@ select
 
 query III
 select
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx) x),
+  (select count(*) from (select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_off group by id, mx except select id, mx, count(*) as bcj_rows from bcj_small_left_constant_key_on group by id, mx) y),
+  (select count(*) from bcj_small_left_constant_key_on) - (select count(*) from bcj_small_left_constant_key_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_pk_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_pk_on group by id, rate) y),
+  (select count(*) from bcj_small_left_pk_on) - (select count(*) from bcj_small_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate) x),
+  (select count(*) from (select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_off group by id, rate except select id, rate, count(*) as bcj_rows from bcj_small_left_in_list_on group by id, rate) y),
+  (select count(*) from bcj_small_left_in_list_on) - (select count(*) from bcj_small_left_in_list_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x) x),
+  (select count(*) from (select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_off group by id, x except select id, x, count(*) as bcj_rows from bcj_small_left_non_equi_on group by id, x) y),
+  (select count(*) from bcj_small_left_non_equi_on) - (select count(*) from bcj_small_left_non_equi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_on group by id except select id, count(*) as bcj_rows from bcj_small_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_semi_off group by id except select id, count(*) as bcj_rows from bcj_small_semi_on group by id) y),
+  (select count(*) from bcj_small_semi_on) - (select count(*) from bcj_small_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_small_anti_cond_off group by id except select id, count(*) as bcj_rows from bcj_small_anti_cond_on group by id) y),
+  (select count(*) from bcj_small_anti_cond_on) - (select count(*) from bcj_small_anti_cond_off);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select id, cid, count(*) as bcj_rows from bcj_kept_left_on group by id, cid except select id, cid, count(*) as bcj_rows from bcj_kept_left_off group by id, cid) x),
   (select count(*) from (select id, cid, count(*) as bcj_rows from bcj_kept_left_off group by id, cid except select id, cid, count(*) as bcj_rows from bcj_kept_left_on group by id, cid) y),
   (select count(*) from bcj_kept_left_on) - (select count(*) from bcj_kept_left_off);
@@ -2700,6 +3672,42 @@ drop table bcj_kept_left_on;
 
 statement ok
 drop table bcj_kept_left_off;
+
+statement ok
+drop table bcj_small_anti_cond_on;
+
+statement ok
+drop table bcj_small_anti_cond_off;
+
+statement ok
+drop table bcj_small_semi_on;
+
+statement ok
+drop table bcj_small_semi_off;
+
+statement ok
+drop table bcj_small_left_non_equi_on;
+
+statement ok
+drop table bcj_small_left_non_equi_off;
+
+statement ok
+drop table bcj_small_left_in_list_on;
+
+statement ok
+drop table bcj_small_left_in_list_off;
+
+statement ok
+drop table bcj_small_left_pk_on;
+
+statement ok
+drop table bcj_small_left_pk_off;
+
+statement ok
+drop table bcj_small_left_constant_key_on;
+
+statement ok
+drop table bcj_small_left_constant_key_off;
 
 statement ok
 drop table bcj_small_right_join_on;

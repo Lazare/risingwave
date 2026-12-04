@@ -38,8 +38,8 @@ pub struct BatchNestedLoopJoin {
     pub base: PlanBase<Batch>,
     core: generic::Join<PlanRef>,
     /// `batch_broadcast_cross_join`: the left side is small enough to be copied to every task of
-    /// the right side (provably small, or estimated not larger than the right side, see
-    /// `may_broadcast_left_side`).
+    /// the right side (provably few rows, or a small estimated memory, see
+    /// `may_broadcast_side`).
     broadcast_left: bool,
 }
 
