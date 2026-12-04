@@ -89,7 +89,7 @@ CASES = [
      "select v.k, v.rate, f.g from sbsj_left_pk_{sfx} v join " + F + " f on v.k = f.k"),
     # A gate: a view of zero or one row in practice, not provably.
     ('gate', 'k int',
-     f"select f.k from {FK} f join (select 1 as one from {G} where open order by id limit 1) g "
+     f"select f.k from {FK} f join (select 1 as one from {G} where is_open order by id limit 1) g "
      f"on f.one = g.one"),
     # Kept by the rule: the small side is the preserved one, or the join is a full join.
     ('kept_right', 'k int, rate int',
@@ -187,7 +187,7 @@ stmt("SET RW_IMPLICIT_FLUSH TO true")
 stmt(f"create table {F} (k int primary key, g int, x int)")
 stmt(f"create table {N} (g int, x int)")
 stmt(f"create table {C} (name varchar primary key, rate int, lo int)")
-stmt(f"create table {G} (id int primary key, open boolean)")
+stmt(f"create table {G} (id int primary key, is_open boolean)")
 out.append("# Rows present before the materialized views are created: they go through the backfill.\n")
 stmt(f"insert into {F} values " + ", ".join(
     f"({k}, {k % 3}, {(k * 7) % 11 if k % 5 else 'null'})" for k in range(1, 41)))
@@ -229,12 +229,12 @@ out.append("# Second round: the one row of the small side changes (an update, th
 stmt(f"update {C} set rate = 6, lo = 4 where name = 'main'")
 stmt(f"insert into {C} values ('main', 7, 3)")
 stmt(f"update {C} set rate = 10 where name = 'other'")
-stmt(f"update {G} set open = true where id = 2")
+stmt(f"update {G} set is_open = true where id = 2")
 compare_all("After the update of the small side")
 
 out.append("# Third round: the small side goes from one row to none.\n")
 stmt(f"delete from {C} where name = 'main'")
-stmt(f"update {G} set open = false")
+stmt(f"update {G} set is_open = false")
 compare_all("After the small side is emptied")
 query('I', "select count(*) from sbsj_anti_on", ["39"])
 
@@ -246,7 +246,7 @@ compare_all("After the changes of the large side")
 out.append("# Fifth round: the small side comes back, under another key and then under its key.\n")
 stmt(f"delete from {C} where name = 'third'")
 stmt(f"insert into {C} values ('main', 1, 7)")
-stmt(f"update {G} set open = true where id = 1")
+stmt(f"update {G} set is_open = true where id = 1")
 compare_all("After the small side comes back")
 stmt(f"delete from {C} where name = 'main'")
 stmt(f"insert into {C} values ('fourth', 1, 7), ('main', 2, 1)")

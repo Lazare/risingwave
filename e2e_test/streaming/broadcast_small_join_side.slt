@@ -18,7 +18,7 @@ statement ok
 create table sbsj_c (name varchar primary key, rate int, lo int);
 
 statement ok
-create table sbsj_g (id int primary key, open boolean);
+create table sbsj_g (id int primary key, is_open boolean);
 
 # Rows present before the materialized views are created: they go through the backfill.
 
@@ -107,7 +107,7 @@ statement ok
 create materialized view sbsj_join_on_mv_off as select v.k, v.rate, f.g from sbsj_left_pk_off v join sbsj_f f on v.k = f.k;
 
 statement ok
-create materialized view sbsj_gate_off as select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one;
+create materialized view sbsj_gate_off as select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one;
 
 statement ok
 create materialized view sbsj_kept_right_off as select f.k, c.rate from (select k, g, x, 1 as one from sbsj_f) f right join (select name, rate, lo, 1 as one from sbsj_c where name = 'main') c on f.one = c.one;
@@ -215,7 +215,7 @@ statement ok
 create materialized view sbsj_join_on_mv_on as select v.k, v.rate, f.g from sbsj_left_pk_on v join sbsj_f f on v.k = f.k;
 
 statement ok
-create materialized view sbsj_gate_on as select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one;
+create materialized view sbsj_gate_on as select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one;
 
 statement ok
 create materialized view sbsj_kept_right_on as select f.k, c.rate from (select k, g, x, 1 as one from sbsj_f) f right join (select name, rate, lo, 1 as one from sbsj_c where name = 'main') c on f.one = c.one;
@@ -637,9 +637,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -1278,9 +1278,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -1545,7 +1545,7 @@ statement ok
 update sbsj_c set rate = 10 where name = 'other';
 
 statement ok
-update sbsj_g set open = true where id = 2;
+update sbsj_g set is_open = true where id = 2;
 
 # After the update of the small side: with and without the rule, every materialized view holds the rows of the batch query.
 
@@ -1895,9 +1895,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -2155,7 +2155,7 @@ statement ok
 delete from sbsj_c where name = 'main';
 
 statement ok
-update sbsj_g set open = false;
+update sbsj_g set is_open = false;
 
 # After the small side is emptied: with and without the rule, every materialized view holds the rows of the batch query.
 
@@ -2505,9 +2505,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -3120,9 +3120,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -3383,7 +3383,7 @@ statement ok
 insert into sbsj_c values ('main', 1, 7);
 
 statement ok
-update sbsj_g set open = true where id = 1;
+update sbsj_g set is_open = true where id = 1;
 
 # After the small side comes back: with and without the rule, every materialized view holds the rows of the batch query.
 
@@ -3733,9 +3733,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -4341,9 +4341,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -4951,9 +4951,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -5565,9 +5565,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 
@@ -6173,9 +6173,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k) x),
-  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
-  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where open order by id limit 1) g on f.one = g.one) q);
+  (select count(*) from (select k, count(*) as sbsj_rows from sbsj_gate_on group by k except select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k) x),
+  (select count(*) from (select k, count(*) as sbsj_rows from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q group by k except select k, count(*) as sbsj_rows from sbsj_gate_on group by k) y),
+  (select count(*) from sbsj_gate_on) - (select count(*) from (select f.k from (select k, g, x, 1 as one from sbsj_f) f join (select 1 as one from sbsj_g where is_open order by id limit 1) g on f.one = g.one) q);
 ----
 0 0 0
 

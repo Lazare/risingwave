@@ -923,7 +923,7 @@ pub struct SessionConfig {
     /// With `batch_broadcast_cross_join`, the most memory, in bytes, that the rows of a side of a
     /// cross join may take by the estimates of the planner (rows times the width of a row) to be
     /// copied to every task. Every task of the other side holds a copy, counted in the memory of
-    /// the query when it is built. 0 disables this test. Defaults to 8388608 (8 MiB).
+    /// the query when it is built. 0 disables this test. Defaults to 8388608 bytes.
     #[parameter(default = 8388608u64, flags = "SESSION_INIT")]
     batch_broadcast_cross_join_max_bytes: u64,
 
