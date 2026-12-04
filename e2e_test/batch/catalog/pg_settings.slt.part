@@ -165,6 +165,7 @@ user streaming_merge_repeated_lookups
 user streaming_merge_set_operation_filters
 user streaming_merge_stacked_aggregations
 user streaming_merge_union_scans
+user streaming_mv_distribution_guard
 user streaming_narrow_value_aggregates
 user streaming_narrow_values_through_filters
 user streaming_null_safe_eq_to_eq
