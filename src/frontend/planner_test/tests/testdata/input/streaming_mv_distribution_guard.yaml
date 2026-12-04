@@ -1,0 +1,70 @@
+# Tests for `streaming_mv_distribution_guard` (`StreamMaterialize::rewrite_input`): a materialized
+# view whose rows keep the distribution of a join through row-wise operators is shuffled by its
+# stream key, unless the columns of that distribution are a unique key of the rows.
+- id: setup_off
+  sql: |
+    create table f (k int primary key, status varchar, d_id int, x int);
+    create table d (id int primary key, label varchar);
+    create table s (status varchar primary key, rank int);
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_mv_distribution_guard = true;
+    create table f (k int primary key, status varchar, d_id int, x int);
+    create table d (id int primary key, label varchar);
+    create table s (status varchar primary key, rank int);
+  expected_outputs: []
+
+# Off by default: the view keeps the distribution of the join (by `status`, few values).
+- name: off by default - a projection of a join on a column with few values
+  before: [setup_off]
+  sql: |
+    select f.k, f.x + 1 as y, s.rank from f join s on f.status = s.status;
+  expected_outputs:
+  - stream_plan
+
+# Shuffled by the stream key.
+- name: a projection of a join on a column that is not a unique key
+  before: [setup]
+  sql: |
+    select f.k, f.x + 1 as y, s.rank from f join s on f.status = s.status;
+  expected_outputs:
+  - stream_plan
+- name: a filter and a projection above a left join
+  before: [setup]
+  sql: |
+    select f.k, upper(d.label) as label from f left join d on f.d_id = d.id where coalesce(d.label, '') <> 'x';
+  expected_outputs:
+  - stream_plan
+- name: a join on a constant
+  before: [setup]
+  sql: |
+    select f.k, s.rank + 1 as r from (select k, 1 as one from f) f join (select rank, 1 as one from s where status = 'open') s on f.one = s.one;
+  expected_outputs:
+  - stream_plan
+
+# Kept: the distribution is a unique key of the rows, or the input is not a join.
+- name: kept - a join on the primary key of the large side
+  before: [setup]
+  sql: |
+    select f.k, f.x + 1 as y, d.label from f join d on f.k = d.id;
+  expected_outputs:
+  - stream_plan
+- name: kept - an aggregation above a join
+  before: [setup]
+  sql: |
+    select s.rank, count(*) as cnt from f join s on f.status = s.status group by s.rank;
+  expected_outputs:
+  - stream_plan
+- name: upstream - the join itself at the top is shuffled with or without the variable
+  before: [setup]
+  sql: |
+    select f.k, s.rank from f join s on f.status = s.status;
+  expected_outputs:
+  - stream_plan
+- name: kept - a projection of a table
+  before: [setup]
+  sql: |
+    select k, x + 1 as y from f;
+  expected_outputs:
+  - stream_plan

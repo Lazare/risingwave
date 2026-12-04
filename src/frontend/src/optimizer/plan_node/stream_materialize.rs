@@ -35,7 +35,8 @@ use super::derive::derive_columns;
 use super::stream::prelude::*;
 use super::utils::{Distill, TableCatalogBuilder, childless_record};
 use super::{
-    ExprRewritable, PlanTreeNodeUnary, StreamNode, StreamPlanRef as PlanRef, reorganize_elements_id,
+    ExprRewritable, PlanTreeNodeBinary, PlanTreeNodeUnary, StreamNode, StreamPlanRef as PlanRef,
+    reorganize_elements_id,
 };
 use crate::catalog::table_catalog::{TableCatalog, TableType, TableVersion};
 use crate::catalog::{DatabaseId, SchemaId};
@@ -289,6 +290,63 @@ impl StreamMaterialize {
             .then(|| RequiredDist::shard_by_exact_key(input.schema().len(), &columns))
     }
 
+    /// Fork (`streaming_mv_distribution_guard`): whether the input of a materialized view keeps
+    /// the hash distribution of a join through row-wise operators (projections, filters, project
+    /// sets, materialized expressions, dynamic filters on their left input), and that distribution
+    /// may put many rows on one virtual node: its columns are not a unique key of the rows (they
+    /// do not determine the stream key), or they all hold one value (one virtual node). The view
+    /// is then shuffled by its stream key, as upstream does when its input is the join itself
+    /// (<https://github.com/risingwavelabs/risingwave/issues/12824>), so that a low-cardinality
+    /// join key does not skew the view and every backfill that reads it.
+    ///
+    /// Only a distribution within the stream key is shuffled again (otherwise changes of one key
+    /// may already be on several actors), and only for a retractable or append-only input alike:
+    /// the shuffle never changes the rows.
+    fn inherits_skewed_join_distribution(input: &PlanRef) -> bool {
+        let Distribution::HashShard(dist_key) = input.distribution() else {
+            return false;
+        };
+        let Some(stream_key) = input.stream_key() else {
+            return false;
+        };
+        if dist_key.is_empty() || !dist_key.iter().all(|column| stream_key.contains(column)) {
+            return false;
+        }
+        // The node that decides the distribution: the first one below the row-wise operators.
+        let mut node = input.clone();
+        loop {
+            node = if let Some(project) = node.as_stream_project() {
+                project.input()
+            } else if let Some(filter) = node.as_stream_filter() {
+                filter.input()
+            } else if let Some(project_set) = node.as_stream_project_set() {
+                project_set.input()
+            } else if let Some(exprs) = node.as_stream_materialized_exprs() {
+                exprs.input()
+            } else if let Some(dynamic_filter) = node.as_stream_dynamic_filter() {
+                dynamic_filter.left()
+            } else {
+                break;
+            };
+        }
+        let is_join = node.as_stream_hash_join().is_some()
+            || node.as_stream_temporal_join().is_some()
+            || node.as_stream_delta_join().is_some();
+        if !is_join {
+            return false;
+        }
+        let len = input.schema().len();
+        let bits = |columns: &[usize]| {
+            let mut bits = FixedBitSet::with_capacity(len);
+            columns.iter().for_each(|&column| bits.insert(column));
+            bits
+        };
+        let fd = input.functional_dependency();
+        let constant = fd.is_determined_by(&FixedBitSet::with_capacity(len), &bits(dist_key));
+        let unique = fd.is_determined_by(&bits(dist_key), &bits(stream_key));
+        constant || !unique
+    }
+
     /// Rewrite the input to satisfy the required distribution if necessary, according to the type.
     fn rewrite_input(
         input: PlanRef,
@@ -320,6 +378,19 @@ impl StreamMaterialize {
                         || matches!(input.as_stream_delta_join(), Some(_join));
 
                     if is_stream_join {
+                        return Ok(required_dist.stream_enforce(input));
+                    }
+
+                    // Fork (`streaming_mv_distribution_guard`): the same when the distribution
+                    // of a join reaches the view through row-wise operators, unless it is a
+                    // unique key of the rows.
+                    if input
+                        .ctx()
+                        .session_ctx()
+                        .config()
+                        .streaming_mv_distribution_guard()
+                        && Self::inherits_skewed_join_distribution(&input)
+                    {
                         return Ok(required_dist.stream_enforce(input));
                     }
 
