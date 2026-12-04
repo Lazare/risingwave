@@ -5,7 +5,7 @@
 | Kind | optimizer rule and distribution (batch); performance defect of upstream plans, not a wrong result |
 | Branch | `proto/plan-reduction-contradictions` |
 | Status | prototype, candidate |
-| Variables | `batch_broadcast_cross_join` (false) |
+| Variables | `batch_broadcast_cross_join` (false), `batch_broadcast_cross_join_max_bytes` (8 MiB, see [small sides](broadcast-small-join-side.md)) |
 | Design note | [`streaming-plan-reduction.md`](../../dev/src/design/streaming-plan-reduction.md), section "BC" |
 
 ## Summary
@@ -62,8 +62,11 @@ Local execution is unchanged (both inputs `Single`).
 
 ## Not done
 
-- Left outer, left semi, left anti and full outer nested loop joins: the copies of a left row
-  would each be output (padded, or tested for a match) once per task.
+- Full outer nested loop joins, and the left side of left outer, semi and anti joins: the copies
+  of a left row would each be output (padded, or tested for a match) once per task. Left outer,
+  semi and anti joins whose right side is small have their sides swapped instead (see
+  [small sides](broadcast-small-join-side.md)), which also replaced the test of the side to copy
+  by a bound on its estimated memory.
 - A hash join that broadcasts its build side when it is small (a classic broadcast hash join): the
   constant-key case is turned into a nested loop join instead, which needs no key.
 - Streaming: a streaming job has no nested loop join; the join on a constant stays a hash join on

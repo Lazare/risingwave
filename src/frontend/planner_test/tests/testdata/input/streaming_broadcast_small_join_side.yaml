@@ -1,0 +1,303 @@
+# Tests for `streaming_broadcast_small_join_side` (`LogicalJoin::logical_rewrite_for_stream`): a
+# join whose equalities compare the same constant on both sides (a cross join) runs in every actor:
+# the large side is spread by a salt computed from its stream key, the small side is copied once
+# per virtual node, and the join is on the salt.
+- id: setup_off
+  sql: |
+    create table f (k int primary key, g int, x int);
+    create table c (name varchar primary key, rate int, lo int);
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_broadcast_small_join_side = true;
+    create table f (k int primary key, g int, x int);
+    create table n (g int, x int);
+    create table c (name varchar primary key, rate int, lo int);
+  expected_outputs: []
+
+# Off by default: the join on the constant runs in one actor, and the view is distributed by the
+# constant, with the key of the small side and the constant in its key.
+- name: off by default - a left join on a constant with a one-row side
+  before: [setup_off]
+  sql: |
+    select f.k, f.x, c.rate from (select k, x, 1 as one from f) f left join (select rate, 1 as one from c where name = 'main') c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+
+# Rewritten: the small side has at most one row.
+- name: a left join with a side whose primary key is fixed - keyed by the large side alone
+  before: [setup]
+  sql: |
+    select f.k, f.x, c.rate from (select k, x, 1 as one from f) f left join (select rate, 1 as one from c where name = 'main') c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+  - stream_dist_plan
+- name: an inner join with a side whose primary key is fixed
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, 1 as one from f) f join (select rate, 1 as one from c where name = 'main') c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: an inner join with an aggregation without group key and a condition between the sides
+  before: [setup]
+  sql: |
+    select f.k, m.mr from (select k, x, 1 as one from f) f join (select 1 as one, max(rate) as mr from c) m on f.one = m.one and f.x < m.mr;
+  expected_outputs:
+  - stream_plan
+- name: a left join with one constant row
+  before: [setup]
+  sql: |
+    set streaming_inline_values_join = false;
+    select f.k, v.label from (select k, 1 as one from f) f left join (values (1, 'only')) v(one, label) on f.one = v.one;
+  expected_outputs:
+  - stream_plan
+- name: a left join with a limit 1 - its empty stream key leaves the key
+  before: [setup]
+  sql: |
+    select f.k, t.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c order by rate limit 1) t on f.one = t.one;
+  expected_outputs:
+  - stream_plan
+- name: a left semi join
+  before: [setup]
+  sql: |
+    select f.k from (select k, 1 as one from f) f where f.one in (select 1 from c where name = 'main');
+  expected_outputs:
+  - stream_plan
+- name: a left anti join with a condition between the sides
+  before: [setup]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where not exists (select 1 from (select rate, 1 as one from c where name = 'main') c where c.one = f.one and c.rate > f.x);
+  expected_outputs:
+  - stream_plan
+- name: a right join whose left side is small - normalized to a left join, the small side copied
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select rate, 1 as one from c where name = 'main') c right join (select k, 1 as one from f) f on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: an inner join whose left side is small - the left side is copied
+  before: [setup]
+  sql: |
+    select c.rate, f.k from (select rate, 1 as one from c where name = 'main') c join (select k, 1 as one from f) f on c.one = f.one;
+  expected_outputs:
+  - stream_plan
+- name: a large side without primary key
+  before: [setup]
+  sql: |
+    select n.g, n.x, c.rate from (select g, x, 1 as one from n) n left join (select rate, 1 as one from c where name = 'main') c on n.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: an aggregation above the join
+  before: [setup]
+  sql: |
+    select c.rate, count(*) as cnt from (select k, 1 as one from f) f left join (select rate, 1 as one from c where name = 'main') c on f.one = c.one group by c.rate;
+  expected_outputs:
+  - stream_plan
+
+# A side provably of at most 10 rows is always copied (its key stays in the stream key of the
+# join). A larger or unbounded side only with `streaming_broadcast_small_join_side_max_estimated_rows`, when
+# it is proven or estimated to have fewer rows.
+- name: a side of at most 10 rows by a limit
+  before: [setup]
+  sql: |
+    select f.k, t.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c order by rate limit 10) t on f.one = t.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - a side of at most 11 rows by a limit
+  before: [setup]
+  sql: |
+    select f.k, t.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c order by rate limit 11) t on f.one = t.one;
+  expected_outputs:
+  - stream_plan
+- name: a side of 10 constant rows
+  before: [setup]
+  sql: |
+    set streaming_inline_values_join = false;
+    select f.k, v.x from (select k, 1 as one from f) f join (values (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10)) v(one, x) on f.one = v.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - a side of 11 constant rows
+  before: [setup]
+  sql: |
+    set streaming_inline_values_join = false;
+    select f.k, v.x from (select k, 1 as one from f) f join (values (1, 1), (1, 2), (1, 3), (1, 4), (1, 5), (1, 6), (1, 7), (1, 8), (1, 9), (1, 10), (1, 11)) v(one, x) on f.one = v.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - a side of 5 constant rows with a proven limit of 3
+  before: [setup]
+  sql: |
+    set streaming_inline_values_join = false;
+    set streaming_broadcast_small_join_side_max_proven_rows = 3;
+    select f.k, v.x from (select k, 1 as one from f) f join (values (1, 1), (1, 2), (1, 3), (1, 4), (1, 5)) v(one, x) on f.one = v.one;
+  expected_outputs:
+  - stream_plan
+- name: a side of 5 constant rows with a proven limit of 5
+  before: [setup]
+  sql: |
+    set streaming_inline_values_join = false;
+    set streaming_broadcast_small_join_side_max_proven_rows = 5;
+    select f.k, v.x from (select k, 1 as one from f) f join (values (1, 1), (1, 2), (1, 3), (1, 4), (1, 5)) v(one, x) on f.one = v.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - a one-row side with the proven limit disabled
+  before: [setup]
+  sql: |
+    set streaming_broadcast_small_join_side_max_proven_rows = 0;
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c where name = 'main') c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: a side whose primary key is restricted to a list of constants
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c where name in ('a', 'b', 'c')) c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: a side made of a union of two one-row sides
+  before: [setup]
+  sql: |
+    select f.k, u.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c where name = 'a' union all select max(rate), 1 from c) u on f.one = u.one;
+  expected_outputs:
+  - stream_plan
+- name: a side of 11 rows proven fewer than the threshold
+  before: [setup]
+  sql: |
+    set streaming_broadcast_small_join_side_max_estimated_rows = 100;
+    select f.k, t.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c order by rate limit 11) t on f.one = t.one;
+  expected_outputs:
+  - stream_plan
+- name: a side estimated (statistics) to have fewer rows than the threshold
+  before: [setup]
+  sql: |
+    set streaming_broadcast_small_join_side_max_estimated_rows = 100;
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c) c on f.one = c.one;
+  table_row_counts:
+    f: 1000000
+    c: 50
+  expected_outputs:
+  - stream_plan
+- name: kept - a side estimated to have more rows than the threshold
+  before: [setup]
+  sql: |
+    set streaming_broadcast_small_join_side_max_estimated_rows = 100;
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c) c on f.one = c.one;
+  table_row_counts:
+    f: 1000000
+    c: 5000
+  expected_outputs:
+  - stream_plan
+- name: kept - a side estimated small without the threshold
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c) c on f.one = c.one;
+  table_row_counts:
+    f: 1000000
+    c: 50
+  expected_outputs:
+  - stream_plan
+- name: kept - a side without bound nor statistics
+  before: [setup]
+  sql: |
+    set streaming_broadcast_small_join_side_max_estimated_rows = 100;
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 1 as one from c) c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+
+# Kept: the copied side would be a side whose unmatched rows the join outputs, or the join is not
+# a cross join.
+- name: kept - a right join whose small side is the preserved one
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, 1 as one from f) f right join (select rate, 1 as one from c where name = 'main') c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - a full join
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, 1 as one from f) f full join (select rate, 1 as one from c where name = 'main') c on f.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - an equality on columns besides the constant
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, g, 1 as one from f) f left join (select rate, lo, 1 as one from c where name = 'main') c on f.one = c.one and f.g = c.lo;
+  expected_outputs:
+  - stream_plan
+- name: kept - different constants on both sides
+  before: [setup]
+  sql: |
+    select f.k, c.rate from (select k, 1 as one from f) f left join (select rate, 2 as two from c where name = 'main') c on f.one = c.two;
+  expected_outputs:
+  - stream_plan
+
+# `streaming_allow_cross_join` (off by default): a join without equality is planned as the join on
+# a constant key that users write by hand, in one actor, or with its small side copied to every
+# actor when `streaming_broadcast_small_join_side` applies.
+- name: cross join - refused without the variable
+  before: [setup_off]
+  sql: |
+    select f.k, c.rate from f cross join c;
+  expected_outputs:
+  - stream_error
+- name: cross join - two large sides in one actor
+  before: [setup_off]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, c.rate from f cross join c;
+  expected_outputs:
+  - stream_plan
+- name: cross join - a comma join with a one-row side copied
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, c.rate from f, c where c.name = 'main';
+  expected_outputs:
+  - stream_plan
+- name: cross join - a left join on true with an aggregation without group key
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, m.mr from f left join (select max(rate) as mr from c) m on true;
+  expected_outputs:
+  - stream_plan
+- name: cross join - an inner join with a condition and no equality
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, c.rate from f join (select rate, lo from c where name = 'main') c on f.x > c.lo;
+  expected_outputs:
+  - stream_plan
+- name: cross join - a right join on true, the preserved side small, one actor
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, c.rate from f right join (select rate from c where name = 'main') c on true;
+  expected_outputs:
+  - stream_plan
+- name: cross join - a full join on true, one actor
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k, c.rate from f full join (select rate from c where name = 'main') c on true;
+  expected_outputs:
+  - stream_plan
+- name: cross join - an uncorrelated exists
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where exists (select 1 from c where name = 'main');
+  expected_outputs:
+  - stream_plan
+- name: cross join - an uncorrelated not exists
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where not exists (select 1 from c where name = 'main');
+  expected_outputs:
+  - stream_plan
+- name: cross join - kept as a dynamic filter
+  before: [setup]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from f where f.x > (select max(rate) from c);
+  expected_outputs:
+  - stream_plan

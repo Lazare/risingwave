@@ -93,19 +93,20 @@
       │     └─BatchSimpleAgg { aggs: [max(c.rate)] }
       │       └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
       └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
-- name: kept - a right join turned into a left join copies no side
+- name: a right join turned into a left join has its small side swapped back and copied
   before:
   - setup
   sql: |
     select m.mx, t.id from (select max(rate) as mx from c) m right join t on t.v > m.mx;
   batch_plan: |-
-    BatchNestedLoopJoin { type: LeftOuter, predicate: (t.v > max(max(c.rate))), output: [max(max(c.rate)), t.id] }
-    ├─BatchExchange { order: [], dist: Single }
-    │ └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
-    └─BatchSimpleAgg { aggs: [max(max(c.rate))] }
-      └─BatchExchange { order: [], dist: Single }
-        └─BatchSimpleAgg { aggs: [max(c.rate)] }
-          └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: (t.v > max(max(c.rate))), output: [max(max(c.rate)), t.id] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchSimpleAgg { aggs: [max(max(c.rate))] }
+      │   └─BatchExchange { order: [], dist: Single }
+      │     └─BatchSimpleAgg { aggs: [max(c.rate)] }
+      │       └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
 - name: a join on the same constant on both sides
   before:
   - setup
@@ -204,3 +205,200 @@
     │ └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
     └─BatchExchange { order: [], dist: Single }
       └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+- name: left - a left join on a constant with an aggregation without group key
+  before:
+  - setup
+  sql: |
+    select tv.id, m.mx from tv left join (select 1 as one, max(rate) as mx from c) m on tv.one = m.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: true, output: [t.id, max(max(c.rate))] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32, max(max(c.rate))] }
+      │   └─BatchSimpleAgg { aggs: [max(max(c.rate))] }
+      │     └─BatchExchange { order: [], dist: Single }
+      │       └─BatchSimpleAgg { aggs: [max(c.rate)] }
+      │         └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+- name: left - a left join on a constant with a side whose primary key is fixed
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.rate from tv left join (select rate, 1 as one from c where id = 'main') cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: true, output: [t.id, c.rate] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [c.rate, 1:Int32] }
+      │   └─BatchScan { table: c, columns: [c.rate], scan_ranges: [c.id = Utf8("main")], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+- name: left - a left join on a constant with a side whose primary key is in a list
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.rate from tv left join (select rate, 1 as one from c where id in ('a', 'b')) cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: true, output: [t.id, c.rate] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [c.rate, 1:Int32] }
+      │   └─BatchScan { table: c, columns: [c.rate], scan_ranges: [c.id = Utf8("a"), c.id = Utf8("b")], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+- name: left - a left semi join on a constant
+  before:
+  - setup
+  sql: |
+    select tv.id from tv where tv.one in (select 1 from c where id = 'main');
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightSemi, predicate: true, output: all }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32] }
+      │   └─BatchScan { table: c, columns: [], scan_ranges: [c.id = Utf8("main")], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+- name: left - a left anti join with a condition between the sides
+  before:
+  - setup
+  sql: |
+    select tv.id from tv where not exists (select 1 from (select rate, 1 as one from c where id = 'main') m where m.one = tv.one and m.rate > tv.v);
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightAnti, predicate: (c.rate > t.v), output: [1:Int32] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32, c.rate] }
+      │   └─BatchScan { table: c, columns: [c.rate], scan_ranges: [c.id = Utf8("main")], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+- name: left - a left join without equality
+  before:
+  - setup
+  sql: |
+    select t.id, m.mx from t left join (select max(rate) as mx from c) m on t.v > m.mx;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: (t.v > max(max(c.rate))), output: [t.id, max(max(c.rate))] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchSimpleAgg { aggs: [max(max(c.rate))] }
+      │   └─BatchExchange { order: [], dist: Single }
+      │     └─BatchSimpleAgg { aggs: [max(c.rate)] }
+      │       └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+- name: left - a side small by its estimated memory
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.cid from tv left join cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: true, output: [t.id, c.id] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [c.id, 1:Int32] }
+      │   └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+  table_row_counts:
+    c: 100
+    t: 1000000
+- name: left - kept, a side large by its estimated memory
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.cid from tv left join cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchHashJoin { type: LeftOuter, predicate: 1:Int32 = 1:Int32, output: [t.id, c.id] }
+      ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
+      │ └─BatchProject { exprs: [t.id, 1:Int32] }
+      │   └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+      └─BatchExchange { order: [], dist: HashShard(1:Int32) }
+        └─BatchProject { exprs: [c.id, 1:Int32] }
+          └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+  table_row_counts:
+    c: 10000000
+    t: 1000000
+- name: left - kept, a side small by its estimates with the estimates disabled
+  before:
+  - setup
+  sql: |
+    set batch_broadcast_cross_join_max_bytes = 0;
+    select tv.id, cv.cid from tv left join cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchHashJoin { type: LeftOuter, predicate: 1:Int32 = 1:Int32, output: [t.id, c.id] }
+      ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
+      │ └─BatchProject { exprs: [t.id, 1:Int32] }
+      │   └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+      └─BatchExchange { order: [], dist: HashShard(1:Int32) }
+        └─BatchProject { exprs: [c.id, 1:Int32] }
+          └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+  table_row_counts:
+    c: 100
+    t: 1000000
+- name: left - kept, a side without estimate nor bound
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.cid from tv left join cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchHashJoin { type: LeftOuter, predicate: 1:Int32 = 1:Int32, output: [t.id, c.id] }
+      ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
+      │ └─BatchProject { exprs: [t.id, 1:Int32] }
+      │   └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+      └─BatchExchange { order: [], dist: HashShard(1:Int32) }
+        └─BatchProject { exprs: [c.id, 1:Int32] }
+          └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+- name: inner - a side small by its estimated memory is copied
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.cid from tv join cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: Inner, predicate: true, output: [t.id, c.id] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+  table_row_counts:
+    c: 100
+    t: 1000000
+- name: inner - kept, both sides large by their estimated memory
+  before:
+  - setup
+  sql: |
+    select tv.id, cv.cid from tv join cv on tv.one = cv.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchHashJoin { type: Inner, predicate: 1:Int32 = 1:Int32, output: [t.id, c.id] }
+      ├─BatchExchange { order: [], dist: HashShard(1:Int32) }
+      │ └─BatchProject { exprs: [t.id, 1:Int32] }
+      │   └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+      └─BatchExchange { order: [], dist: HashShard(1:Int32) }
+        └─BatchProject { exprs: [c.id, 1:Int32] }
+          └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+  table_row_counts:
+    c: 10000000
+    t: 1000000
+- name: left - kept, a side of 5 constant rows with a proven limit of 3 and no estimates
+  before:
+  - setup
+  sql: |
+    set batch_broadcast_cross_join_max_proven_rows = 3;
+    set batch_broadcast_cross_join_max_bytes = 0;
+    select t.id, v.x from t left join (values (1), (2), (3), (4), (5)) v(x) on t.v > v.x;
+  batch_plan: |-
+    BatchNestedLoopJoin { type: LeftOuter, predicate: (t.v > *VALUES*_0.column_0), output: [t.id, *VALUES*_0.column_0] }
+    ├─BatchExchange { order: [], dist: Single }
+    │ └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+    └─BatchValues { rows: [[1:Int32], [2:Int32], [3:Int32], [4:Int32], [5:Int32]] }
+- name: left - a side of 5 constant rows with a proven limit of 5 and no estimates
+  before:
+  - setup
+  sql: |
+    set batch_broadcast_cross_join_max_proven_rows = 5;
+    set batch_broadcast_cross_join_max_bytes = 0;
+    select t.id, v.x from t left join (values (1), (2), (3), (4), (5)) v(x) on t.v > v.x;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: (t.v > *VALUES*_0.column_0), output: [t.id, *VALUES*_0.column_0] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchValues { rows: [[1:Int32], [2:Int32], [3:Int32], [4:Int32], [5:Int32]] }
+      └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
