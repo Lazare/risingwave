@@ -5,3 +5,9 @@ enable_selective_barrier = true
 # Embedded Python functions are off by default; the UDF tests of `ci_validate.sh udf` need them.
 [udf]
 enable_embedded_python_udf = true
+
+# Validation of `validate/constjoin-mvguard-on` only: the small join sides copied to every actor
+# and the distribution guard of materialized views, on for every streaming job of the suites.
+[session_init]
+streaming_broadcast_small_join_side = "true"
+streaming_mv_distribution_guard = "true"
