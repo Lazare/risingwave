@@ -12,6 +12,8 @@ name: Fork Branches Check
 
 permissions:
   contents: read
+  # Lists and downloads the compiler cache saved by earlier runs (scripts/fork/sccache-artifact.sh).
+  actions: read
 
 on:
   workflow_dispatch:
@@ -72,6 +74,14 @@ jobs:
       # Without debug info the test binaries fit the disk and the memory of a hosted runner.
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
+      # Size limit of the compiler cache; the least recently used entries go first.
+      SCCACHE_CACHE_SIZE: 6G
+      # The server keeps its statistics until the end of the job (a link can last more than
+      # the default idle timeout of 10 minutes).
+      SCCACHE_IDLE_TIMEOUT: '0'
+      # One branch saves the compiler cache for the next runs: the branches share the tag and
+      # most of their dependencies, and an artifact name is unique within a run.
+      SAVE_SCCACHE: ${{ matrix.branch == 'selective-barriers' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -141,6 +151,23 @@ jobs:
           done
           cargo binstall -y --locked cargo-nextest
 
+      # Only the dependencies of the tested crates and of the binary come from the cache: a test
+      # binary is not cacheable.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+          disable_annotations: 'true'
+
+      - name: Restore the compiler cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The script comes from the commit of this workflow, like the mirror script.
+          git show "$GITHUB_SHA:scripts/fork/sccache-artifact.sh" > "$RUNNER_TEMP/sccache-artifact.sh"
+          bash "$RUNNER_TEMP/sccache-artifact.sh" setup
+          SCCACHE_DIR="$RUNNER_TEMP/sccache" \
+            bash "$RUNNER_TEMP/sccache-artifact.sh" restore sccache-check-amd64 sccache-unit-tests-amd64
+
       # `--locked`: a branch that needs a dependency must carry its own lines of `Cargo.lock`.
       - name: Library tests
         id: lib
@@ -165,6 +192,38 @@ jobs:
         id: binary
         if: ${{ !cancelled() && steps.lib.outcome != 'skipped' }}
         run: cargo build --locked -p risingwave_cmd_all
+
+      - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        id: sccache_pack
+        if: ${{ !cancelled() }}
+        run: |
+          df -h /
+          du -sh target "$SCCACHE_DIR" 2>/dev/null || true
+          sccache --show-stats | tee "$RUNNER_TEMP/sccache-stats.txt"
+          {
+            echo "### Compiler cache"
+            echo '```'
+            cat "$RUNNER_TEMP/sccache-stats.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$SAVE_SCCACHE" == true && "${{ steps.binary.outcome }}" == success ]]; then
+            rm -rf target
+            bash "$RUNNER_TEMP/sccache-artifact.sh" pack "$RUNNER_TEMP/sccache.tar"
+          fi
+
+      - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        if: ${{ !cancelled() && env.SAVE_SCCACHE == 'true' && steps.binary.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-check-amd64
+          path: ${{ runner.temp }}/sccache.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Summary
         if: ${{ always() }}

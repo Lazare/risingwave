@@ -1,13 +1,19 @@
-# End-to-end validation of the whole fork on a GitHub runner, meant for an integration branch
+# End-to-end validation of the whole fork on GitHub runners, meant for an integration branch
 # (the tag plus every `fork/*` branch): a dev build (debug assertions on, embedded UDF runtimes)
 # started by risedev, with Postgres, a Kafka API (Redpanda) and MySQL in containers, then the tests
 # of `scripts/selective_barriers` (connector and sink matrix, sinks into tables, chaos tests of
 # selective barriers, `docs/dev/src/design/selective-barriers.md`), the streaming, batch and UDF
 # SLT, SLT of Postgres CDC with the Debezium based engine and the native one, and the recovery of
-# a snapshot backfill job caught up with its upstream; the streaming SLT runs on a second runner
-# of the same job. Another job upgrades in place: it creates sources, sinks and functions with the
-# binary of the deployed commit, restarts on the same data with the binary of the commit under
-# test and checks every object. A last job runs the unit tests of the main crates.
+# a snapshot backfill job caught up with its upstream. Another job upgrades in place: it creates
+# sources, sinks and functions with the binary of the deployed commit, restarts on the same data
+# with the binary of the commit under test and checks every object. A last job runs the unit
+# tests of the main crates.
+#
+# One job compiles (through sccache, whose cache is carried from run to run as an artifact, see
+# scripts/fork/sccache-artifact.sh) and uploads the binaries; the test jobs run them on clusters
+# of their own, in parallel. The streaming and batch SLT are cut into shards of contiguous files
+# (scripts/selective_barriers/slt_shards.py); the `Summary` job joins their logs, applies the
+# checks of a whole run and uploads the outputs under the same artifact names as before.
 #
 # It builds no image. To run it:
 # - push the commit to validate to a branch named `validate/<anything>`, or
@@ -16,6 +22,8 @@ name: Fork Validation
 
 permissions:
   contents: read
+  # Lists and downloads the compiler cache saved by earlier runs (scripts/fork/sccache-artifact.sh).
+  actions: read
 
 on:
   workflow_dispatch:
@@ -38,164 +46,67 @@ concurrency:
   group: fork-validation-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '3'
+  # Debug assertions stay on; without debug info the build fits the disk and the memory of a
+  # hosted runner.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  # Size limit of the compiler cache; the least recently used entries go first.
+  SCCACHE_CACHE_SIZE: 6G
+  # The server keeps its statistics until the end of the job (a link can last more than
+  # the default idle timeout of 10 minutes).
+  SCCACHE_IDLE_TIMEOUT: '0'
+  OUT: ${{ github.workspace }}/selbar-out
+  ROUNDS: ${{ inputs.rounds || '8' }}
+  PGHOST: localhost
+  PGPORT: '5433'
+  PGUSER: postgres
+  PGDATABASE: postgres
+  KAFKA_BROKER: localhost:9092
+  KAFKA_CONTAINER: sb-kafka
+  MYSQL_HOST: 127.0.0.1
+  MYSQL_CONTAINER: sb-mysql
+  MYSQL_PASSWORD: sbroot
+  # Number of shards of each SLT suite: the same as the number of entries of the matrix of its
+  # job below.
+  STREAMING_SHARDS: '6'
+  BATCH_SHARDS: '5'
+
 jobs:
-  validate:
-    # Two runners: the streaming SLT alone takes about three hours, more than what the other
-    # steps leave of the time limit of a job. Both build the same tree and start the same
-    # services.
-    name: Build and test${{ matrix.part == 'streaming' && ' (streaming SLT)' || '' }}
+  build:
+    name: Build
     runs-on: ubuntu-24.04
-    # GitHub-hosted runners kill a job after 6 hours.
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [main, streaming]
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_BUILD_JOBS: '3'
-      # Debug assertions stay on; without debug info the build fits the disk and the memory of
-      # a hosted runner.
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      OUT: ${{ github.workspace }}/selbar-out
-      ROUNDS: ${{ inputs.rounds || '8' }}
-      PGHOST: localhost
-      PGPORT: '5433'
-      PGUSER: postgres
-      PGDATABASE: postgres
-      KAFKA_BROKER: localhost:9092
-      KAFKA_CONTAINER: sb-kafka
-      MYSQL_HOST: 127.0.0.1
-      MYSQL_CONTAINER: sb-mysql
-      MYSQL_PASSWORD: sbroot
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
-      - name: Free disk space and add swap
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift
-          sudo docker image prune --all --force || true
-          sudo fallocate -l 16G /swapfile-build
-          sudo chmod 600 /swapfile-build
-          sudo mkswap /swapfile-build
-          sudo swapon /swapfile-build
-          df -h /
-          free -h
-
-      - name: Install build and test dependencies
-        run: |
-          # A mirror of Ubuntu can be unreachable for an hour: each of the 5 rounds tries several
-          # mirrors in turn.
-          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
-            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
-            curl git unzip tmux psmisc postgresql-client maven python3-psycopg2 \
-            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
-
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/fork-validation-setup
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
+          compile: 'true'
+          maven-cache: 'true'
 
-      # Maven Central often refuses the shared addresses of hosted runners (HTTP 429), and a
-      # branch that never ran has no Maven cache. Its mirror on Google Cloud Storage has no such
-      # limit.
-      - name: Use a mirror of Maven Central
-        run: |
-          mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<'XML'
-          <settings>
-            <mirrors>
-              <mirror>
-                <id>google-maven-central</id>
-                <name>Mirror of Maven Central on Google Cloud Storage</name>
-                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
-                <mirrorOf>central</mirrorOf>
-              </mirror>
-            </mirrors>
-          </settings>
-          XML
-          cat ~/.m2/settings.xml
-
-      - name: Install Rust toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- --no-modify-path --default-toolchain none -y
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          # The toolchain version comes from the `rust-toolchain` file.
-          rustup toolchain install --profile minimal
-          rustup component add rustfmt
-          rustup show
-
-      - name: Cache cargo registry
-        uses: actions/cache@v4
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-amd64-
+          version: v0.19.0
+          disable_annotations: 'true'
 
-      - name: Install risedev tools
+      - name: Restore the compiler cache
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
-          for i in 1 2 3 4 5; do
-            curl -L --proto '=https' --tlsv1.2 -sSf \
-              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
-              | bash && break
-            [ "$i" = 5 ] && exit 1
-            sleep $((i * 15))
-          done
-          cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+          scripts/fork/sccache-artifact.sh setup
+          SCCACHE_DIR="$RUNNER_TEMP/sccache" \
+            scripts/fork/sccache-artifact.sh restore sccache-validation-dev-amd64
 
-      - name: Start Postgres, Kafka API and MySQL
-        run: |
-          docker run -d --name sb-postgres -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
-            postgres:15 -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50
-          docker run -d --name sb-kafka -p 9092:9092 redpandadata/redpanda:v24.2.7 \
-            redpanda start --smp 1 --memory 700M --reserve-memory 0M --overprovisioned \
-            --node-id 0 --check=false --kafka-addr 0.0.0.0:9092 \
-            --advertise-kafka-addr localhost:9092
-          docker run -d --name sb-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=sbroot \
-            -e MYSQL_DATABASE=sbdb mysql:8.0 --server-id=1 --log-bin=mysql-bin \
-            --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON \
-            --enforce-gtid-consistency=ON --innodb-buffer-pool-size=128M --performance-schema=OFF
-          # MySQL over TCP: during its first start the image runs a temporary server without
-          # networking, which answers on the socket and then stops; only the final server
-          # listens on TCP.
-          for i in $(seq 1 60); do
-            if psql -Atc "select 1" >/dev/null 2>&1 \
-              && docker exec sb-kafka rpk cluster info >/dev/null 2>&1 \
-              && docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
-              echo "services ready after $i tries"
-              break
-            fi
-            sleep 3
-          done
-          psql -Atc "show wal_level"
-          docker exec sb-kafka rpk cluster info
-          docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select version()"
+      # risedev and risingwave_cmd_all as `./risedev b` builds them, and the WASM module of the
+      # UDF tests. Then risedev uses these binaries instead of building (ENABLE_BUILD_RUST=false).
+      - name: Compile
+        id: compile
+        run: scripts/selective_barriers/ci_validate.sh compile rust wasm
 
-      - name: Configure risedev
-        run: |
-          # ENABLE_UDF builds the embedded UDF runtimes (JavaScript, Python, WASM).
-          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\nENABLE_BUILD_RW_CONNECTOR=true\nENABLE_UDF=true\n' \
-            > risedev-components.user.env
-          cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
-
-      - name: Build the WASM module of the UDF tests
-        working-directory: e2e_test/udf/embedded_wasm
-        run: |
-          rustup target add wasm32-wasip1
-          cargo build --release
-          ls -l target/wasm32-wasip1/release/udf.wasm
-
-      - name: Build and start once
+      - name: Build the connector node and start once
         id: build
         # The build of the connector node downloads from Maven Central, which sometimes
         # refuses requests (HTTP 429). A retry reuses what is already built.
@@ -209,61 +120,122 @@ jobs:
           done
           exit 1
 
+      - name: Pack the binaries
+        run: scripts/selective_barriers/ci_validate.sh pack "$RUNNER_TEMP/fv-binaries.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fv-binaries
+          path: ${{ runner.temp }}/fv-binaries.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          sccache --show-stats | tee "$RUNNER_TEMP/sccache-stats.txt"
+          {
+            echo "### Compiler cache"
+            echo '```'
+            cat "$RUNNER_TEMP/sccache-stats.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          scripts/fork/sccache-artifact.sh pack "$RUNNER_TEMP/sccache.tar"
+
+      - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-validation-dev-amd64
+          path: ${{ runner.temp }}/sccache.tar
+          # The entries are compressed by sccache already.
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fv-build
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 3
+
+  connectors:
+    name: Connectors, sinks, UDF and recovery
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    outputs:
+      matrix_on: ${{ steps.matrix_on.outcome }}
+      matrix_on_cf12: ${{ steps.matrix_on_cf12.outcome }}
+      matrix_off_cf12: ${{ steps.matrix_off_cf12.outcome }}
+      sink_into_table: ${{ steps.sink_into_table.outcome }}
+      cdc_postgres: ${{ steps.cdc_postgres.outcome }}
+      sink_chaos: ${{ steps.sink_chaos.outcome }}
+      sink_final_delete: ${{ steps.sink_final_delete.outcome }}
+      udf: ${{ steps.udf.outcome }}
+      snapshot_backfill_recovery: ${{ steps.snapshot_backfill_recovery.outcome }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/fork-validation-setup
+        with:
+          services: 'true'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fv-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the binaries
+        id: unpack
+        run: scripts/selective_barriers/ci_validate.sh unpack "$RUNNER_TEMP/fv-binaries.tar.zst"
+
       - name: Connectors and sinks, selective barriers on
         id: matrix_on
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh matrix selbar-on
 
       - name: Connectors and sinks, selective barriers on, checkpoint_frequency = 12
         id: matrix_on_cf12
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh matrix selbar-on-cf12
 
       - name: Connectors and sinks, selective barriers off, checkpoint_frequency = 12 (reference)
         id: matrix_off_cf12
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh matrix selbar-cf12
 
       - name: Sinks into tables (SLT)
         id: sink_into_table
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh sink-into-table
 
       - name: Postgres CDC with both engines (SLT)
         id: cdc_postgres
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh cdc-postgres
 
       - name: Decoupled sink chaos
         id: sink_chaos
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh sink-chaos
 
       - name: Final delete of a Postgres upsert sink that lags or recovers (SLT)
         id: sink_final_delete
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh sink-final-delete
-
-      - name: Selective barrier suite with chaos (off, on, on with checkpoint_frequency = 30)
-        id: suite
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
-        run: scripts/selective_barriers/ci_validate.sh suite
-
-      - name: Streaming SLT, selective barriers on
-        id: streaming
-        # Leaves time for the summary and the upload of the logs before the limit of the job.
-        timeout-minutes: 300
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'streaming' }}
-        run: scripts/selective_barriers/ci_validate.sh streaming
-
-      - name: Batch SLT, selective barriers on
-        id: batch
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
-        run: scripts/selective_barriers/ci_validate.sh batch
 
       - name: User-defined functions and their purity options (SLT)
         id: udf
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         run: scripts/selective_barriers/ci_validate.sh udf
 
       # A job created with snapshot backfill, killed while caught up with its upstream, must be
@@ -273,7 +245,7 @@ jobs:
       # script or binary fails the step.
       - name: Recovery of a snapshot backfill job caught up with its upstream
         id: snapshot_backfill_recovery
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.part == 'main' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           ./risedev k >/dev/null 2>&1 || true
@@ -283,27 +255,219 @@ jobs:
           scripts/snapshot_backfill/recovered_caught_up_job.sh "$PWD/target/debug/risingwave" \
             "$OUT/snapshot-backfill-recovery"
 
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fv-connectors
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 3
+
+  suite:
+    name: Selective barrier suite with chaos
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      suite: ${{ steps.suite.outcome }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/fork-validation-setup
+        with:
+          services: 'true'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fv-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the binaries
+        id: unpack
+        run: scripts/selective_barriers/ci_validate.sh unpack "$RUNNER_TEMP/fv-binaries.tar.zst"
+
+      - name: Selective barrier suite with chaos (off, on, on with checkpoint_frequency = 30)
+        id: suite
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: scripts/selective_barriers/ci_validate.sh suite
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fv-suite
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 3
+
+  streaming:
+    name: Streaming SLT (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # As many entries as STREAMING_SHARDS.
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/fork-validation-setup
+        with:
+          services: 'true'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fv-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the binaries
+        id: unpack
+        run: scripts/selective_barriers/ci_validate.sh unpack "$RUNNER_TEMP/fv-binaries.tar.zst"
+
+      - name: Streaming SLT, selective barriers on
+        id: streaming
+        # Leaves time for the upload of the logs before the limit of the job.
+        timeout-minutes: 150
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: |
+          test "${{ strategy.job-total }}" = "$STREAMING_SHARDS"
+          scripts/selective_barriers/ci_validate.sh streaming ${{ matrix.shard }} "$STREAMING_SHARDS"
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fv-streaming-${{ matrix.shard }}
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 3
+
+  batch:
+    name: Batch SLT (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        # As many entries as BATCH_SHARDS.
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/fork-validation-setup
+        with:
+          services: 'true'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: fv-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the binaries
+        id: unpack
+        run: scripts/selective_barriers/ci_validate.sh unpack "$RUNNER_TEMP/fv-binaries.tar.zst"
+
+      - name: Batch SLT, selective barriers on
+        id: batch
+        timeout-minutes: 150
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: |
+          test "${{ strategy.job-total }}" = "$BATCH_SHARDS"
+          scripts/selective_barriers/ci_validate.sh batch ${{ matrix.shard }} "$BATCH_SHARDS"
+
+      - name: Upload outputs and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fv-batch-${{ matrix.shard }}
+          path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 3
+
+  # Joins the outputs of the test jobs into the artifacts of a whole run (`fork-validation`, and
+  # `fork-validation-streaming` for the streaming SLT) and writes the summary of the run.
+  report:
+    name: Summary
+    needs: [build, connectors, suite, streaming, batch]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fv-streaming-*
+          path: selbar-out-streaming
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fv-{build,connectors,suite,batch-*}
+          path: selbar-out
+          merge-multiple: true
+
+      - name: Join the logs of the streaming shards
+        id: streaming
+        if: ${{ !cancelled() && needs.build.result == 'success' }}
+        env:
+          OUT: ${{ github.workspace }}/selbar-out-streaming
+        run: scripts/selective_barriers/ci_validate.sh merge-slt streaming "$STREAMING_SHARDS"
+
+      - name: Join the logs of the batch shards
+        id: batch
+        if: ${{ !cancelled() && needs.build.result == 'success' }}
+        run: scripts/selective_barriers/ci_validate.sh merge-slt batch "$BATCH_SHARDS"
+
       - name: Summary
         if: ${{ always() }}
+        env:
+          # A step that did not run in a job that did not run: skipped.
+          BUILD: ${{ needs.build.result }}
+          MATRIX_ON: ${{ needs.connectors.outputs.matrix_on || 'skipped' }}
+          MATRIX_ON_CF12: ${{ needs.connectors.outputs.matrix_on_cf12 || 'skipped' }}
+          MATRIX_OFF_CF12: ${{ needs.connectors.outputs.matrix_off_cf12 || 'skipped' }}
+          SINK_INTO_TABLE: ${{ needs.connectors.outputs.sink_into_table || 'skipped' }}
+          CDC_POSTGRES: ${{ needs.connectors.outputs.cdc_postgres || 'skipped' }}
+          SINK_CHAOS: ${{ needs.connectors.outputs.sink_chaos || 'skipped' }}
+          SINK_FINAL_DELETE: ${{ needs.connectors.outputs.sink_final_delete || 'skipped' }}
+          SUITE: ${{ needs.suite.outputs.suite || 'skipped' }}
+          STREAMING_JOBS: ${{ needs.streaming.result }}
+          STREAMING_MERGE: ${{ steps.streaming.outcome }}
+          BATCH_JOBS: ${{ needs.batch.result }}
+          BATCH_MERGE: ${{ steps.batch.outcome }}
+          UDF: ${{ needs.connectors.outputs.udf || 'skipped' }}
+          SNAPSHOT_BACKFILL_RECOVERY: ${{ needs.connectors.outputs.snapshot_backfill_recovery || 'skipped' }}
         run: |
+          # A suite is a success when all its shards and the checks of the whole run are.
+          joined() {
+            if [[ "$1" == success && "$2" == success ]]; then echo success
+            elif [[ "$1" == skipped ]]; then echo skipped
+            elif [[ "$1" == cancelled ]]; then echo cancelled
+            else echo failure; fi
+          }
           {
             echo "## Fork validation"
             echo ""
             echo "| Step | Result |"
             echo "|---|---|"
-            echo "| Build and start | ${{ steps.build.outcome }} |"
-            echo "| Connectors and sinks, on | ${{ steps.matrix_on.outcome }} |"
-            echo "| Connectors and sinks, on, checkpoint_frequency = 12 | ${{ steps.matrix_on_cf12.outcome }} |"
-            echo "| Connectors and sinks, off, checkpoint_frequency = 12 (reference) | ${{ steps.matrix_off_cf12.outcome }} |"
-            echo "| Sinks into tables (SLT) | ${{ steps.sink_into_table.outcome }} |"
-            echo "| Postgres CDC with both engines (SLT) | ${{ steps.cdc_postgres.outcome }} |"
-            echo "| Decoupled sink chaos | ${{ steps.sink_chaos.outcome }} |"
-            echo "| Final delete of a Postgres upsert sink | ${{ steps.sink_final_delete.outcome }} |"
-            echo "| Suite with chaos | ${{ steps.suite.outcome }} |"
-            echo "| Streaming SLT | ${{ steps.streaming.outcome }} |"
-            echo "| Batch SLT | ${{ steps.batch.outcome }} |"
-            echo "| User-defined functions (SLT) | ${{ steps.udf.outcome }} |"
-            echo "| Recovery of a caught-up snapshot backfill job | ${{ steps.snapshot_backfill_recovery.outcome }} |"
+            echo "| Build and start | $BUILD |"
+            echo "| Connectors and sinks, on | $MATRIX_ON |"
+            echo "| Connectors and sinks, on, checkpoint_frequency = 12 | $MATRIX_ON_CF12 |"
+            echo "| Connectors and sinks, off, checkpoint_frequency = 12 (reference) | $MATRIX_OFF_CF12 |"
+            echo "| Sinks into tables (SLT) | $SINK_INTO_TABLE |"
+            echo "| Postgres CDC with both engines (SLT) | $CDC_POSTGRES |"
+            echo "| Decoupled sink chaos | $SINK_CHAOS |"
+            echo "| Final delete of a Postgres upsert sink | $SINK_FINAL_DELETE |"
+            echo "| Suite with chaos | $SUITE |"
+            echo "| Streaming SLT ($STREAMING_SHARDS shards) | $(joined "$STREAMING_JOBS" "$STREAMING_MERGE") |"
+            echo "| Batch SLT ($BATCH_SHARDS shards) | $(joined "$BATCH_JOBS" "$BATCH_MERGE") |"
+            echo "| User-defined functions (SLT) | $UDF |"
+            echo "| Recovery of a caught-up snapshot backfill job | $SNAPSHOT_BACKFILL_RECOVERY |"
             for f in "$OUT"/matrix-*.log "$OUT"/snapshot-backfill-recovery/summary.txt; do
               [ -f "$f" ] || continue
               echo ""
@@ -318,29 +482,26 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: fork-validation${{ matrix.part == 'streaming' && '-streaming' || '' }}
+          name: fork-validation
           path: selbar-out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the outputs and logs of the streaming SLT
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fork-validation-streaming
+          path: selbar-out-streaming/
           if-no-files-found: warn
           retention-days: 14
 
   upgrade:
     name: Upgrade in place
+    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 240
     env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_BUILD_JOBS: '3'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      OUT: ${{ github.workspace }}/selbar-out
-      PGHOST: localhost
-      PGPORT: '5433'
-      PGUSER: postgres
-      PGDATABASE: postgres
-      KAFKA_BROKER: localhost:9092
-      KAFKA_CONTAINER: sb-kafka
-      MYSQL_HOST: 127.0.0.1
-      MYSQL_CONTAINER: sb-mysql
-      MYSQL_PASSWORD: sbroot
       # The commit that the upgrade starts from: the one of the image deployed before this
       # change. Default: integration-2026-w46-rc17.
       UPGRADE_BASE: ${{ inputs.upgrade_base || '952da7de22' }}
@@ -350,143 +511,58 @@ jobs:
           # The base commit of the upgrade is checked out later.
           fetch-depth: 0
 
-      - name: Free disk space and add swap
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
-            /opt/hostedtoolcache/CodeQL /usr/share/swift
-          sudo docker image prune --all --force || true
-          sudo fallocate -l 16G /swapfile-build
-          sudo chmod 600 /swapfile-build
-          sudo mkswap /swapfile-build
-          sudo swapon /swapfile-build
-          df -h /
-          free -h
-
-      - name: Install build and test dependencies
-        run: |
-          # A mirror of Ubuntu can be unreachable for an hour: each of the 5 rounds tries several
-          # mirrors in turn.
-          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
-            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
-            curl git unzip tmux psmisc postgresql-client maven python3-psycopg2 \
-            libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
-
-      - uses: actions/setup-java@v4
+      - uses: ./.github/actions/fork-validation-setup
         with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
+          compile: 'true'
+          maven-cache: 'true'
+          services: 'true'
 
-      # Maven Central often refuses the shared addresses of hosted runners (HTTP 429), and a
-      # branch that never ran has no Maven cache. Its mirror on Google Cloud Storage has no such
-      # limit.
-      - name: Use a mirror of Maven Central
-        run: |
-          mkdir -p ~/.m2
-          cat > ~/.m2/settings.xml <<'XML'
-          <settings>
-            <mirrors>
-              <mirror>
-                <id>google-maven-central</id>
-                <name>Mirror of Maven Central on Google Cloud Storage</name>
-                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
-                <mirrorOf>central</mirrorOf>
-              </mirror>
-            </mirrors>
-          </settings>
-          XML
-          cat ~/.m2/settings.xml
-
-      - name: Install Rust toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- --no-modify-path --default-toolchain none -y
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          # The toolchain version comes from the `rust-toolchain` file.
-          rustup toolchain install --profile minimal
-          rustup component add rustfmt
-          rustup show
-
-      - name: Cache cargo registry
-        uses: actions/cache@v4
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-amd64-
+          version: v0.19.0
+          disable_annotations: 'true'
 
-      - name: Install risedev tools
+      # The base commit changes rarely: its build is mostly taken from this cache.
+      - name: Restore the compiler cache
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
-          for i in 1 2 3 4 5; do
-            curl -L --proto '=https' --tlsv1.2 -sSf \
-              https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
-              | bash && break
-            [ "$i" = 5 ] && exit 1
-            sleep $((i * 15))
-          done
-          cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+          # A copy outside the tree: the base commit checked out below does not have the script.
+          cp scripts/fork/sccache-artifact.sh "$RUNNER_TEMP/sccache-artifact.sh"
+          bash "$RUNNER_TEMP/sccache-artifact.sh" setup
+          SCCACHE_DIR="$RUNNER_TEMP/sccache" \
+            bash "$RUNNER_TEMP/sccache-artifact.sh" restore sccache-upgrade-base-dev-amd64 sccache-validation-dev-amd64
 
-      - name: Start Postgres, Kafka API and MySQL
-        run: |
-          docker run -d --name sb-postgres -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
-            postgres:15 -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50
-          docker run -d --name sb-kafka -p 9092:9092 redpandadata/redpanda:v24.2.7 \
-            redpanda start --smp 1 --memory 700M --reserve-memory 0M --overprovisioned \
-            --node-id 0 --check=false --kafka-addr 0.0.0.0:9092 \
-            --advertise-kafka-addr localhost:9092
-          docker run -d --name sb-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=sbroot \
-            -e MYSQL_DATABASE=sbdb mysql:8.0 --server-id=1 --log-bin=mysql-bin \
-            --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON \
-            --enforce-gtid-consistency=ON --innodb-buffer-pool-size=128M --performance-schema=OFF
-          # MySQL over TCP: during its first start the image runs a temporary server without
-          # networking, which answers on the socket and then stops; only the final server
-          # listens on TCP.
-          for i in $(seq 1 60); do
-            if psql -Atc "select 1" >/dev/null 2>&1 \
-              && docker exec sb-kafka rpk cluster info >/dev/null 2>&1 \
-              && docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
-              echo "services ready after $i tries"
-              break
-            fi
-            sleep 3
-          done
-          psql -Atc "show wal_level"
-          docker exec sb-kafka rpk cluster info
-          docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select version()"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fv-binaries
+          path: ${{ runner.temp }}
 
-      - name: Configure risedev
+      # The WASM module of the UDF tests comes from the commit under test for both versions.
+      - name: Unpack the WASM module
         run: |
-          # ENABLE_UDF builds the embedded UDF runtimes (JavaScript, Python, WASM).
-          printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\nENABLE_BUILD_RW_CONNECTOR=true\nENABLE_UDF=true\n' \
-            > risedev-components.user.env
-          cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
-
-      - name: Build the WASM module of the UDF tests
-        working-directory: e2e_test/udf/embedded_wasm
-        run: |
-          rustup target add wasm32-wasip1
-          cargo build --release
-          ls -l target/wasm32-wasip1/release/udf.wasm
+          tar -I zstd -xf "$RUNNER_TEMP/fv-binaries.tar.zst" \
+            e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm
+          ls -l e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm
 
       # The binary comes from the base commit, the test scripts from the commit under test.
       - name: Check out the base commit
         run: |
           cp -r scripts/selective_barriers "$RUNNER_TEMP/selective_barriers"
+          cp -r .github/actions "$RUNNER_TEMP/actions"
           git checkout --force --detach "$UPGRADE_BASE"
           git log --oneline -1
           rm -rf scripts/selective_barriers
           cp -r "$RUNNER_TEMP/selective_barriers" scripts/selective_barriers
+          # The end of the job runs the post steps of the setup action, from this directory.
+          mkdir -p .github
+          cp -rn "$RUNNER_TEMP/actions" .github/
           cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
 
       - name: Build the base version and start once
         id: build_base
         run: |
+          scripts/selective_barriers/ci_validate.sh compile rust || exit 1
           for attempt in 1 2 3 4; do
             if scripts/selective_barriers/ci_validate.sh build; then
               exit 0
@@ -496,6 +572,33 @@ jobs:
           done
           exit 1
 
+      - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        id: sccache_pack
+        if: ${{ !cancelled() && steps.build_base.outcome == 'success' }}
+        run: |
+          sccache --show-stats | tee "$RUNNER_TEMP/sccache-stats.txt"
+          {
+            echo "### Compiler cache (base version)"
+            echo '```'
+            cat "$RUNNER_TEMP/sccache-stats.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          bash "$RUNNER_TEMP/sccache-artifact.sh" pack "$RUNNER_TEMP/sccache.tar"
+
+      - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.sccache_pack.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-upgrade-base-dev-amd64
+          path: ${{ runner.temp }}/sccache.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+
       # Creates the sources, tables, views, sinks and functions that the upgrade must keep
       # working. A scenario may fail on the base version (e.g. one that checks a later change):
       # the next steps tell what the upgrade does with the objects that exist.
@@ -504,11 +607,13 @@ jobs:
         continue-on-error: true
         run: scripts/selective_barriers/ci_validate.sh matrix selbar-on
 
+      # The data directory stays; the binaries become those of the commit under test.
       - name: Check out the commit under test
         run: |
           git checkout --force --detach "$GITHUB_SHA"
           git log --oneline -1
           cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
+          scripts/selective_barriers/ci_validate.sh unpack "$RUNNER_TEMP/fv-binaries.tar.zst"
 
       - name: Restart on the same data with the new version and check every object
         id: after_upgrade
@@ -517,7 +622,7 @@ jobs:
             if scripts/selective_barriers/ci_validate.sh after-upgrade selbar-on; then
               exit 0
             fi
-            # Only a failed build is retried: once the checks ran, their result stands.
+            # Only a failed start is retried: once the checks ran, their result stands.
             if [ -f "$OUT/after-upgrade-selbar-on.log" ]; then
               exit 1
             fi
@@ -560,12 +665,6 @@ jobs:
     name: Unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 350
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_BUILD_JOBS: '3'
-      # Without debug info the test binaries fit the disk and the memory of a hosted runner.
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@v5
 
@@ -623,6 +722,21 @@ jobs:
           done
           cargo binstall -y --locked cargo-nextest
 
+      # Only the dependencies of the tested crates come from the cache: a test binary is not
+      # cacheable.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+          disable_annotations: 'true'
+
+      - name: Restore the compiler cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/fork/sccache-artifact.sh setup
+          SCCACHE_DIR="$RUNNER_TEMP/sccache" \
+            scripts/fork/sccache-artifact.sh restore sccache-unit-tests-amd64
+
       # The library tests of the crates that hold the engine: meta (barrier scheduler), stream,
       # storage, batch, frontend, connectors and common.
       - name: Library tests
@@ -642,6 +756,34 @@ jobs:
         id: hummock
         if: ${{ !cancelled() }}
         run: cargo nextest run --no-fail-fast -p risingwave_hummock_test --features test
+
+      - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        id: sccache_pack
+        if: ${{ !cancelled() }}
+        run: |
+          sccache --show-stats | tee "$RUNNER_TEMP/sccache-stats.txt"
+          {
+            echo "### Compiler cache"
+            echo '```'
+            cat "$RUNNER_TEMP/sccache-stats.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -rf target
+          scripts/fork/sccache-artifact.sh pack "$RUNNER_TEMP/sccache.tar"
+
+      - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
+        if: ${{ !cancelled() && steps.sccache_pack.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-unit-tests-amd64
+          path: ${{ runner.temp }}/sccache.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
 
       - name: Summary
         if: ${{ always() }}
