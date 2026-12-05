@@ -23,6 +23,13 @@ and batch plans (`batch_mv_functional_dependencies`): `*_reduce_group_keys` remo
 columns from group keys, and with the extended unique keys a set of columns that determines a
 key of the view is unique.
 
+One derivation is added with it (under `*_extended_unique_keys`): in a left or right outer join
+whose condition holds nothing but equalities and whose optional side is determined by its
+compared columns, the compared columns of the other side alone determine the columns of the
+optional side (two rows with the same values match the same row, or none). Before, only all the
+columns of the other side together did. This is the dependency `g -> label` of a view that joins
+a dimension on its key.
+
 ## Planning metadata only
 
 The primary key, the distribution and the storage of the view do not depend on what is recorded.

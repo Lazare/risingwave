@@ -86,6 +86,11 @@ CASES = [
      + ") u group by bid) g group by amount"),
     ('x_dedup', 'kind, id, tag, amount',
      "select distinct kind, id, tag, amount from (" + KINDS + ") u"),
+    # An expand made by grouping sets: every set holds the key, then one of them does not.
+    ('x_gsets', 'id, tag, amount, n',
+     'select id, tag, sum(amount) as amount, count(*) as n from {p}a group by grouping sets ((id), (id, tag))'),
+    ('x_gsets_kept', 'id, tag, amount, n',
+     'select id, tag, sum(amount) as amount, count(*) as n from {p}a group by grouping sets ((tag), (id, tag))'),
     # Left as they are.
     ('x_same', 'bid, amount, n',
      "select bid, max(amount) as amount, count(*) as n from ("
@@ -141,6 +146,12 @@ CASES = [
     ('m_nodep', 'label, n',
      'select label, count(*) as n from {p}td_{sfx} group by label'),
 ]
+
+# A streaming full outer join does not output the rows whose stream key columns are all `NULL`
+# (a filter above the join, with or without the variables), which a batch query outputs: a row
+# without match whose join column is `NULL`. For these cases, where a join column of both sides may
+# be `NULL`, the materialized view is compared with the rows of the batch query whose `k` is set.
+NULL_KEY_CASES = {'f_aggs', 'f_nullsafe', 'f_nullable'}
 
 ROUNDS = [
     ('First data: rows in one branch, in both, in none, NULLs, join rows with and without a match', [
@@ -239,7 +250,11 @@ def compare_all(title):
         same_rows(f"{P}{name}_on", f"{P}{name}_off", cols)
     for name, cols, sql in CASES:
         same_rows(f"{P}{name}_on", f"{P}{name}_off", cols)
-        same_rows(f"{P}{name}_on", f"({sql_of(sql, 'off')}) q", cols)
+        if name in NULL_KEY_CASES:
+            same_rows(f"(select * from {P}{name}_on where k is not null) m",
+                      f"(select * from ({sql_of(sql, 'off')}) q0 where k is not null) q", cols)
+        else:
+            same_rows(f"{P}{name}_on", f"({sql_of(sql, 'off')}) q", cols)
 
 
 out.append(f"""# Differential test of {', '.join('`' + v + '`' for v in VARS)}: every query is

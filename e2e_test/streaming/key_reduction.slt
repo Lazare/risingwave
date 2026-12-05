@@ -120,6 +120,12 @@ statement ok
 create materialized view kr_x_dedup_off as select distinct kind, id, tag, amount from (select 'k1' as kind, id, tag, amount from kr_a where c1 > 0 union all select 'k2' as kind, id, tag, amount from kr_a where c2 > 0) u;
 
 statement ok
+create materialized view kr_x_gsets_off as select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag));
+
+statement ok
+create materialized view kr_x_gsets_kept_off as select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag));
+
+statement ok
 create materialized view kr_x_same_off as select bid, max(amount) as amount, count(*) as n from (select kr_hid('ns', id, array['k1']) as bid, amount from kr_a where c1 is not null union all select kr_hid('ns', id, array['k1']) as bid, amount from kr_a where c2 is not null) u group by bid;
 
 statement ok
@@ -217,6 +223,12 @@ create materialized view kr_x_nested_on as select amount, count(*) as n from (se
 
 statement ok
 create materialized view kr_x_dedup_on as select distinct kind, id, tag, amount from (select 'k1' as kind, id, tag, amount from kr_a where c1 > 0 union all select 'k2' as kind, id, tag, amount from kr_a where c2 > 0) u;
+
+statement ok
+create materialized view kr_x_gsets_on as select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag));
+
+statement ok
+create materialized view kr_x_gsets_kept_on as select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag));
 
 statement ok
 create materialized view kr_x_same_on as select bid, max(amount) as amount, count(*) as n from (select kr_hid('ns', id, array['k1']) as bid, amount from kr_a where c1 is not null union all select kr_hid('ns', id, array['k1']) as bid, amount from kr_a where c2 is not null) u group by bid;
@@ -450,6 +462,38 @@ select
 
 query III
 select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from kr_x_gsets_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from kr_x_gsets_kept_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n) x),
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n) y),
   (select count(*) from kr_x_same_on) - (select count(*) from kr_x_same_off);
@@ -538,9 +582,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_aggs_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_aggs_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -554,9 +598,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullsafe_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullsafe_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -618,9 +662,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullable_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullable_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -907,6 +951,38 @@ select
 
 query III
 select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from kr_x_gsets_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from kr_x_gsets_kept_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n) x),
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n) y),
   (select count(*) from kr_x_same_on) - (select count(*) from kr_x_same_off);
@@ -995,9 +1071,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_aggs_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_aggs_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1011,9 +1087,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullsafe_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullsafe_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1075,9 +1151,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullable_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullable_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1409,6 +1485,38 @@ select
 
 query III
 select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from kr_x_gsets_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from kr_x_gsets_kept_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n) x),
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n) y),
   (select count(*) from kr_x_same_on) - (select count(*) from kr_x_same_off);
@@ -1497,9 +1605,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_aggs_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_aggs_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1513,9 +1621,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullsafe_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullsafe_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1577,9 +1685,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullable_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullable_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1866,6 +1974,38 @@ select
 
 query III
 select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from kr_x_gsets_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from kr_x_gsets_kept_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n) x),
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n) y),
   (select count(*) from kr_x_same_on) - (select count(*) from kr_x_same_off);
@@ -1954,9 +2094,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_aggs_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_aggs_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -1970,9 +2110,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullsafe_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullsafe_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -2034,9 +2174,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullable_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullable_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -2323,6 +2463,38 @@ select
 
 query III
 select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from kr_x_gsets_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((id), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_off group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from kr_x_gsets_kept_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n) x),
+  (select count(*) from (select id, tag, amount, n, count(*) as kr_rows from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q group by id, tag, amount, n except select id, tag, amount, n, count(*) as kr_rows from kr_x_gsets_kept_on group by id, tag, amount, n) y),
+  (select count(*) from kr_x_gsets_kept_on) - (select count(*) from (select id, tag, sum(amount) as amount, count(*) as n from kr_a group by grouping sets ((tag), (id, tag))) q);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n) x),
   (select count(*) from (select bid, amount, n, count(*) as kr_rows from kr_x_same_off group by bid, amount, n except select bid, amount, n, count(*) as kr_rows from kr_x_same_on group by bid, amount, n) y),
   (select count(*) from kr_x_same_on) - (select count(*) from kr_x_same_off);
@@ -2411,9 +2583,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_aggs_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_aggs_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_aggs_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_aggs_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln where k is not null group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -2427,9 +2599,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullsafe_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullsafe_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullsafe_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullsafe_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k is not distinct from b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -2491,9 +2663,9 @@ select
 
 query III
 select
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n) x),
-  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from kr_f_nullable_on group by k, ls, rs, n) y),
-  (select count(*) from kr_f_nullable_on) - (select count(*) from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q);
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n) x),
+  (select count(*) from (select k, ls, rs, n, count(*) as kr_rows from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q group by k, ls, rs, n except select k, ls, rs, n, count(*) as kr_rows from (select * from kr_f_nullable_on where k is not null) m group by k, ls, rs, n) y),
+  (select count(*) from (select * from kr_f_nullable_on where k is not null) m) - (select count(*) from (select * from (select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs, count(*) as n from (select k, sum(v) as s, count(*) as n from kr_ln group by k) a full join (select k, sum(v) as s, count(*) as n from kr_rn group by k) b on a.k = b.k group by coalesce(a.k, b.k)) q0 where k is not null) q);
 ----
 0 0 0
 
@@ -2666,6 +2838,12 @@ statement ok
 drop materialized view kr_x_same_on;
 
 statement ok
+drop materialized view kr_x_gsets_kept_on;
+
+statement ok
+drop materialized view kr_x_gsets_on;
+
+statement ok
 drop materialized view kr_x_dedup_on;
 
 statement ok
@@ -2754,6 +2932,12 @@ drop materialized view kr_x_notkey_off;
 
 statement ok
 drop materialized view kr_x_same_off;
+
+statement ok
+drop materialized view kr_x_gsets_kept_off;
+
+statement ok
+drop materialized view kr_x_gsets_off;
 
 statement ok
 drop materialized view kr_x_dedup_off;

@@ -288,10 +288,16 @@
   expected_outputs:
   - stream_plan
 # An `Expand` that is not a merged union: the copies of a grouping set hold `NULL` in the columns
-# that the set leaves out. Results unchanged.
-- name: grouping sets
+# that the set leaves out. When every set holds the key of the table, each group holds one row.
+- name: grouping sets that all hold the key
   before: [setup]
   sql: |
     select id, tag, sum(amount) as amount from a group by grouping sets ((id), (id, tag));
+  expected_outputs:
+  - stream_plan
+- name: kept - a grouping set without the key
+  before: [setup]
+  sql: |
+    select id, tag, sum(amount) as amount from a group by grouping sets ((tag), (id, tag));
   expected_outputs:
   - stream_plan
