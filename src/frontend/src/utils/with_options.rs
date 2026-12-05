@@ -352,6 +352,14 @@ pub(crate) fn resolve_connection_ref_and_secret_ref(
         // Extract connection type and merge properties
         connection_type = connection_params.connection_type();
         for (k, v) in connection_params.properties {
+            // A few properties of a Postgres connection are defaults that a sink may override.
+            if connection_type == PbConnectionType::Postgres
+                && risingwave_connector::connector_common::PostgresConnection::SINK_OVERRIDABLE_PROPERTIES
+                    .contains(k.as_str())
+                && options.contains_key(&k)
+            {
+                continue;
+            }
             if options.insert(k.clone(), v).is_some() {
                 return Err(RwError::from(ErrorCode::InvalidParameterValue(format!(
                     "Duplicated key in both WITH clause and Connection catalog: {}",

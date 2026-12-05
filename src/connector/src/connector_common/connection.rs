@@ -400,6 +400,12 @@ impl PostgresConnection {
         "tcp.keepalive.count",
         "pool.max_size",
         "log_function",
+        "write_mode",
+    };
+    /// The properties of the connection that a sink may also set in its `WITH` clause, its own
+    /// value winning: the others are refused in both places.
+    pub const SINK_OVERRIDABLE_PROPERTIES: Set<&'static str> = phf_set! {
+        "write_mode",
     };
 
     fn required(&self, key: &str) -> ConnectorResult<&String> {
@@ -424,6 +430,9 @@ impl PostgresConnection {
             }
         }
         self.log_function()?;
+        if let Some(mode) = self.0.get(crate::sink::postgres::WRITE_MODE_OPTION) {
+            crate::sink::postgres::PostgresWriteMode::parse(mode)?;
+        }
         Ok(PgConnectionConfig {
             host: self.required("host")?.clone(),
             port: self
