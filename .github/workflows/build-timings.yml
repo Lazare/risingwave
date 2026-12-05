@@ -1,0 +1,102 @@
+# Measures, for every compilation unit of the debug build used by the fork CI, how long it takes
+# to compile and how much space its outputs would take in a compilation cache (sccache stores
+# them compressed with zstd). The report ranks the units by seconds saved per megabyte of cache,
+# to choose which crates to cache within the 10 GB cache of a repository.
+name: Build Timings
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'proto/ci-build-timings'
+
+concurrency:
+  group: build-timings-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  timings:
+    name: Build timings (${{ matrix.what }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        # `bin`: the binary built by the validation jobs; `tests`: the unit test binaries.
+        what: [bin, tests]
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space and add swap
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+          sudo fallocate -l 16G /swapfile-build
+          sudo chmod 600 /swapfile-build
+          sudo mkswap /swapfile-build
+          sudo swapon /swapfile-build
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+            build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+            curl git unzip libssl-dev libsasl2-dev python3.12 python3.12-dev \
+            libblas-dev liblapack-dev libomp-dev zstd
+
+      - name: Install Rust toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- --no-modify-path --default-toolchain none -y
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install --profile minimal
+          rustup show
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-amd64-
+
+      - name: Build with timings
+        run: |
+          mkdir -p timings-out
+          if [ "${{ matrix.what }}" = bin ]; then
+            args=(build -p risingwave_cmd_all)
+          else
+            args=(test --workspace --no-run)
+          fi
+          start=$(date +%s)
+          cargo "${args[@]}" --timings --message-format=json-render-diagnostics \
+            > timings-out/artifacts.jsonl
+          echo "wall seconds: $(( $(date +%s) - start ))" | tee timings-out/wall.txt
+          cp target/cargo-timings/cargo-timing.html timings-out/
+
+      - name: Report
+        run: |
+          python3 -I scripts/fork/build_timings_report.py \
+            target/cargo-timings/cargo-timing.html timings-out/artifacts.jsonl \
+            timings-out/report.csv timings-out/summary.md
+          cat timings-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat timings-out/summary.md
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-timings-${{ matrix.what }}
+          path: timings-out/
