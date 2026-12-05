@@ -16,6 +16,8 @@ name: Build Multi-Arch Image
 
 permissions:
   contents: read
+  # Lists and downloads the compiler cache saved by earlier runs (scripts/fork/sccache-artifact.sh).
+  actions: read
 
 on:
   workflow_dispatch:
@@ -77,6 +79,8 @@ jobs:
       NODE_OPTIONS: '--max-old-space-size=6144'
       OPENSSL_STATIC: '1'
       GIT_SHA: ${{ github.sha }}
+      # Size limit of the compiler cache; the least recently used entries go first.
+      SCCACHE_CACHE_SIZE: 8G
     steps:
       - uses: actions/checkout@v5
 
@@ -129,6 +133,25 @@ jobs:
           rustup component add rustfmt
           rustup show
 
+      # sccache with its local disk cache, carried from one run to the next as an artifact
+      # (scripts/fork/sccache-artifact.sh tells why not the cache of GitHub Actions). The
+      # compile arguments and paths are the same on every run, so the crates whose sources and
+      # dependencies did not change are taken from the cache. Not cached: the final link with
+      # thin LTO, build scripts, and the crates that depend on `risingwave_common`, whose
+      # `GIT_SHA` constant changes with each commit.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.19.0
+          disable_annotations: 'true'
+
+      - name: Restore the compiler cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/fork/sccache-artifact.sh setup
+          SCCACHE_DIR="$RUNNER_TEMP/sccache" \
+            scripts/fork/sccache-artifact.sh restore "sccache-production-${{ matrix.arch }}"
+
       # Node.js and pnpm are needed to embed the dashboard into the meta node.
       - uses: actions/setup-node@v4
         with:
@@ -170,6 +193,30 @@ jobs:
           "$out/risingwave" --version
           du -sh "$out"/*
 
+      - name: Pack the compiler cache
+        id: sccache_pack
+        run: |
+          sccache --show-stats | tee "$RUNNER_TEMP/sccache-stats.txt"
+          {
+            echo "### Compiler cache (${{ matrix.arch }})"
+            echo '```'
+            cat "$RUNNER_TEMP/sccache-stats.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # The binary is collected: free the disk for the archive of the cache.
+          rm -rf target
+          scripts/fork/sccache-artifact.sh pack "$RUNNER_TEMP/sccache.tar"
+
+      - name: Save the compiler cache
+        uses: actions/upload-artifact@v4
+        with:
+          name: sccache-production-${{ matrix.arch }}
+          path: ${{ runner.temp }}/sccache.tar
+          # The entries are compressed by sccache already.
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
       - uses: actions/upload-artifact@v4
         with:
           name: risingwave-${{ matrix.arch }}
@@ -188,6 +235,23 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      # Maven Central often refuses the shared addresses of hosted runners (HTTP 429). Its
+      # mirror on Google Cloud Storage has no such limit.
+      - name: Use a mirror of Maven Central
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'XML'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>google-maven-central</id>
+                <name>Mirror of Maven Central on Google Cloud Storage</name>
+                <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+                <mirrorOf>central</mirrorOf>
+              </mirror>
+            </mirrors>
+          </settings>
+          XML
       - name: Build connector node
         working-directory: java
         run: mvn -B package -Dmaven.test.skip=true -Dno-build-rust
