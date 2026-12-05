@@ -55,6 +55,9 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   # Size limit of the compiler cache; the least recently used entries go first.
   SCCACHE_CACHE_SIZE: 6G
+  # The server keeps its statistics until the end of the job (a link can last more than
+  # the default idle timeout of 10 minutes).
+  SCCACHE_IDLE_TIMEOUT: '0'
   OUT: ${{ github.workspace }}/selbar-out
   ROUNDS: ${{ inputs.rounds || '8' }}
   PGHOST: localhost
@@ -68,8 +71,8 @@ env:
   MYSQL_PASSWORD: sbroot
   # Number of shards of each SLT suite: the same as the number of entries of the matrix of its
   # job below.
-  STREAMING_SHARDS: '4'
-  BATCH_SHARDS: '4'
+  STREAMING_SHARDS: '5'
+  BATCH_SHARDS: '5'
 
 jobs:
   build:
@@ -129,6 +132,8 @@ jobs:
           retention-days: 3
 
       - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           sccache --show-stats | tee "$RUNNER_TEMP/sccache-stats.txt"
@@ -141,6 +146,8 @@ jobs:
           scripts/fork/sccache-artifact.sh pack "$RUNNER_TEMP/sccache.tar"
 
       - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
@@ -303,7 +310,7 @@ jobs:
       fail-fast: false
       matrix:
         # As many entries as STREAMING_SHARDS.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
 
@@ -347,7 +354,7 @@ jobs:
       fail-fast: false
       matrix:
         # As many entries as BATCH_SHARDS.
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@v5
 
@@ -520,9 +527,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          scripts/fork/sccache-artifact.sh setup
+          # A copy outside the tree: the base commit checked out below does not have the script.
+          cp scripts/fork/sccache-artifact.sh "$RUNNER_TEMP/sccache-artifact.sh"
+          bash "$RUNNER_TEMP/sccache-artifact.sh" setup
           SCCACHE_DIR="$RUNNER_TEMP/sccache" \
-            scripts/fork/sccache-artifact.sh restore sccache-upgrade-base-dev-amd64 sccache-validation-dev-amd64
+            bash "$RUNNER_TEMP/sccache-artifact.sh" restore sccache-upgrade-base-dev-amd64 sccache-validation-dev-amd64
 
       - uses: actions/download-artifact@v4
         with:
@@ -564,6 +573,8 @@ jobs:
           exit 1
 
       - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
         id: sccache_pack
         if: ${{ !cancelled() && steps.build_base.outcome == 'success' }}
         run: |
@@ -574,9 +585,11 @@ jobs:
             cat "$RUNNER_TEMP/sccache-stats.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          scripts/fork/sccache-artifact.sh pack "$RUNNER_TEMP/sccache.tar"
+          bash "$RUNNER_TEMP/sccache-artifact.sh" pack "$RUNNER_TEMP/sccache.tar"
 
       - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
         if: ${{ !cancelled() && steps.sccache_pack.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
@@ -745,6 +758,8 @@ jobs:
         run: cargo nextest run --no-fail-fast -p risingwave_hummock_test --features test
 
       - name: Pack the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
         id: sccache_pack
         if: ${{ !cancelled() }}
         run: |
@@ -759,6 +774,8 @@ jobs:
           scripts/fork/sccache-artifact.sh pack "$RUNNER_TEMP/sccache.tar"
 
       - name: Save the compiler cache
+        # The cache only saves time: failing to save it does not fail the job.
+        continue-on-error: true
         if: ${{ !cancelled() && steps.sccache_pack.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
