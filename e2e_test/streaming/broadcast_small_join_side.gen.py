@@ -189,6 +189,42 @@ CROSS = [
      f"(select name, 1 as one from {C}) c on n.one = c.one"),
 ]
 
+# Joins without equality in the branches of a union whose scans are shared
+# (`streaming_share_union_scans`): (name, columns, the query, the same query written on a constant
+# key by hand). A comparison with a one-column side of at most one row looks like a dynamic filter
+# before the stream rewrite of its inputs, but not after it when another branch of the union reads
+# the same table (its shared scan keeps the key of the table): such a join was refused as a
+# nested-loop join. Materialized with the shared scans (`_sh`), with the shared scans and the small
+# sides copied (`_shb`), and compared with the hand-written view (`_ref`) and the batch query.
+SHARED = [
+    ('sh_dyn_on', 'k int, x int',
+     f"select f.k, f.x from {F} f join (select lo - 1 as v from {C} where name = 'main') c on f.x > c.v "
+     f"union all select f.k, f.g from {F} f join (select rate from {C} where name = 'other') o "
+     f"on true where o.rate > 4",
+     f"select f.k, f.x from {FK} f join (select lo - 1 as v, 1 as one from {C} where name = 'main') c "
+     f"on f.one = c.one and f.x > c.v "
+     f"union all select f.k, f.g from {FK} f join (select rate, 1 as one from {C} where name = 'other') o "
+     f"on f.one = o.one where o.rate > 4"),
+    ('sh_dyn_where', 'k int, x int',
+     f"select f.k, f.x from {F} f join (select lo - 1 as v from {C} where name = 'main') c on true "
+     f"where f.x > c.v "
+     f"union all select f.k, f.g from {F} f join (select rate from {C} where name = 'other') o "
+     f"on true where o.rate > 4",
+     f"select f.k, f.x from {FK} f join (select lo - 1 as v, 1 as one from {C} where name = 'main') c "
+     f"on f.one = c.one where f.x > c.v "
+     f"union all select f.k, f.g from {FK} f join (select rate, 1 as one from {C} where name = 'other') o "
+     f"on f.one = o.one where o.rate > 4"),
+    ('sh_union_left', 'k int, x int',
+     f"select u.k, u.x from (select k, x from {F} where g = 1 union all select k, x from {F} where g = 2) u "
+     f"join (select lo - 1 as v from {C} where name = 'main') c on u.x > c.v "
+     f"union all select n.g, n.x from {N} n join (select rate from {C} where name = 'other') o on true",
+     f"select u.k, u.x from (select k, x, 1 as one from {F} where g = 1 union all "
+     f"select k, x, 1 as one from {F} where g = 2) u "
+     f"join (select lo - 1 as v, 1 as one from {C} where name = 'main') c on u.one = c.one and u.x > c.v "
+     f"union all select n.g, n.x from (select g, x, 1 as one from {N}) n "
+     f"join (select rate, 1 as one from {C} where name = 'other') o on n.one = o.one"),
+]
+
 out = []
 
 
@@ -230,6 +266,11 @@ def compare_all(title):
         same_rows(f"sbsj_{name}_on", f"sbsj_{name}_ref", c)
         same_rows(f"sbsj_{name}_off", f"sbsj_{name}_ref", c)
         same_rows(f"sbsj_{name}_on", f"({sql}) q", c)
+    for name, cols, sql, _ in SHARED:
+        c = columns(cols)
+        same_rows(f"sbsj_{name}_sh", f"sbsj_{name}_ref", c)
+        same_rows(f"sbsj_{name}_shb", f"sbsj_{name}_ref", c)
+        same_rows(f"sbsj_{name}_sh", f"({sql}) q", c)
 
 
 out.append("""# Differential test of `streaming_broadcast_small_join_side`: every query is materialized twice,
@@ -262,6 +303,16 @@ for variable in VARS_OFF:
     stmt(f"set {variable}")
 for name, _, _, reference in CROSS:
     stmt(f"create materialized view sbsj_{name}_ref as {reference}")
+for name, _, _, reference in SHARED:
+    stmt(f"create materialized view sbsj_{name}_ref as {reference}")
+stmt("set streaming_share_union_scans = true")
+for name, _, sql, _ in SHARED:
+    stmt(f"create materialized view sbsj_{name}_sh as {sql}")
+stmt("set streaming_broadcast_small_join_side = true")
+for name, _, sql, _ in SHARED:
+    stmt(f"create materialized view sbsj_{name}_shb as {sql}")
+stmt("set streaming_broadcast_small_join_side = false")
+stmt("set streaming_share_union_scans = false")
 stmt("set streaming_allow_cross_join = false")
 
 compare_all("After the backfill")
@@ -341,6 +392,9 @@ stmt(f"update {F} set x = 5 where k = 50")
 compare_all("After the table is emptied again")
 
 out.append("# Cleanup.\n")
+for sfx in ('sh', 'shb', 'ref'):
+    for name, _, _, _ in SHARED:
+        stmt(f"drop materialized view sbsj_{name}_{sfx}")
 for sfx in ('on', 'off', 'ref'):
     for name, _, _, _ in CROSS:
         stmt(f"drop materialized view sbsj_{name}_{sfx}")

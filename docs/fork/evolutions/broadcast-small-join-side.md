@@ -4,7 +4,7 @@
 |---|---|
 | Kind | optimizer rule and distribution (streaming and batch); performance defect of upstream plans, not a wrong result |
 | Branch | `work/streaming-constant-join-broadcast` |
-| Status | prototype in rc17 |
+| Status | prototype in rc17, extended in rc18 (constant correlations, column facts through `ProjectSet`, batch choice of the copied side) |
 | Variables | streaming: `streaming_allow_cross_join` (false), `streaming_broadcast_small_join_side` (false), `streaming_broadcast_small_join_side_max_proven_rows` (10), `streaming_broadcast_small_join_side_max_estimated_rows` (0); batch: `batch_broadcast_cross_join` (false, extended), `batch_broadcast_cross_join_max_proven_rows` (10), `batch_broadcast_cross_join_max_bytes` (8 MiB) |
 
 ## Summary
@@ -194,6 +194,17 @@ qualifies).
   `JOIN (SELECT DISTINCT 1 AS one FROM t) g ON 1 = 1` (whose `1 = 1` is folded to `TRUE`) is an
   inner join without equality: it gets the constant key, and its small side (a distinct
   constant, an empty unique key) is copied.
+- **Any join without equality that reaches the stream conversion (fix in rc18).** A join whose
+  condition is one comparison with a one-column side of at most one row, and which outputs only
+  its other side, is left as it is because it looks like a dynamic filter. Whether it is one is
+  only known once its inputs are rewritten for streaming: when the one-row side reads a table
+  that another branch of a `UNION` also reads and `streaming_share_union_scans` shares that scan,
+  the rewritten side keeps the key of the table (and the number of the branch) next to its value,
+  and the join is not a dynamic filter any more; rc17 then refused it as a nested-loop join, while
+  each branch alone planned. Since rc18, `LogicalJoin::logical_rewrite_for_stream` checks the join
+  once its inputs are rewritten, and plans it on a constant key, as every other join without
+  equality, when it is neither a dynamic filter nor a temporal join. Same rows (the equality
+  `1 = 1` is `TRUE` for every pair).
 - **Exact for every join type.** The equality `1 = 1` is `TRUE` for every pair of rows, so the
   hash join on it pairs the same rows as the join without it: inner, left, right and full outer,
   semi and anti joins alike (an anti or outer join sees all the rows of the other side, which all
@@ -208,6 +219,75 @@ qualifies).
   join`), and because an accidental cross join of two large relations would then create a job whose
   state and output grow with the product of their sizes, in one actor, with only a notice. Turning
   it on by default needs those upstream tests adjusted (a session variable in each).
+
+## Constant correlations (rc18)
+
+A semi or anti join whose equalities all compare a column of the outer side with a column of the
+inner side that hold the **same non-`NULL` constant in every row of their sides** is planned
+upstream as a hash join on that constant:
+
+```sql
+-- `1 AS one` on the outer side, the inner column fixed to the same constant below the join.
+SELECT o.k FROM (SELECT k, x, 1 AS one FROM o) o
+WHERE EXISTS (SELECT 1 FROM t WHERE t.v = 1 AND t.v = o.one);
+-- also: WHERE o.one IN (SELECT v FROM t WHERE v = 1), and NOT EXISTS
+```
+
+```text
+StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = t.v }
+├─StreamExchange { dist: HashShard(1:Int32) }        every outer row to one actor
+└─StreamExchange { dist: HashShard(t.v) }
+  └─StreamFilter { predicate: (t.v = 1:Int32) }      every row of t with v = 1 in the state
+```
+
+Since rc18 such a join is recognized as uncorrelated: the equalities on the constant are removed
+(as for the cross joins above: `remove_constant_equalities`, column facts of both sides) and,
+when the rest of the condition reads the outer side only, the inner side is replaced by the
+existence gate of the uncorrelated `EXISTS` (`SELECT 1 FROM (SELECT count(*) AS c FROM t WHERE
+t.v = 1) WHERE c > 0`), which is then copied to every actor and keys the join by the outer side
+alone.
+
+- **Streaming**, with `streaming_broadcast_small_join_side`, in
+  `LogicalJoin::logical_rewrite_for_stream`, only when the gate is then copied (its limits allow a
+  one-row side). Not with `streaming_allow_cross_join` alone: that variable only changes the plans
+  that were refused, and this join was accepted.
+- **Batch**, with `batch_broadcast_cross_join`, in `ConstantKeyJoinRule` (step 4): the gate is
+  copied to every task of the outer side instead of gathering both sides into one task.
+- **Exact.** A column fact "constant" is a non-`NULL` value held by the column in every row its
+  side can produce: a constant projected, a column compared with a constant by a filter or a scan
+  predicate below the join (`t.v = 1` drops the rows where `v` is `NULL`), a key fixed by its
+  filter, and what flows from them through projections, joins, aggregations and set-returning
+  functions. An equality between two columns that hold the same non-`NULL` constant is `TRUE` for
+  every pair of rows of the two sides, so the condition of the join is equivalent to the rest of
+  it, whatever the join type; a semi join keeps an outer row when that rest holds and the inner
+  side has rows, an anti join when it does not hold or the inner side is empty: exactly what the
+  gate tests (see the existence gate above). The facts come from the inputs of the join only: a
+  filter above the join constrains its output, not the rows it reads, and is not used unless the
+  predicate pushdown moved it below the join, where it is a fact of an input.
+- **Kept as they are:** a column fixed to another constant (`t.v = 2` against `1`), a column that
+  nothing fixes (it may be `NULL` or anything else), another equality, or a condition that reads
+  the inner side (`t.w > o.x`); right and full joins whose fixed side is the preserved one.
+  Inner and left outer joins with such equalities were already cross joins in rc17 (the column
+  facts of both sides): their fixed side is copied when it is small.
+
+**Column facts through `ProjectSet` (rc18).** A constant written next to a set-returning function
+(`SELECT k, generate_series(1, x) AS e, 1 AS one FROM t`) is now a column fact (see
+[column facts](column-facts-and-empty-relations.md)): the joins on that constant are cross joins,
+and their small side is copied (streaming) or put on the left (batch). A grouped aggregation of a
+constant (`max(1)`, or the `internal_last_seen_value(1)` that the planner writes for a column
+determined by the group key) was already that constant; an aggregation of a constant **without**
+group key is not (it is `NULL` on an empty input, where `1 = max(1)` matches nothing): such a join
+keeps its equality.
+
+**Batch: which side of an inner nested loop join is copied (rc18).** When both sides may be
+copied, the rule now copies the side proven to have fewer rows (`row_count_upper_bound`, at most
+`batch_broadcast_cross_join_max_proven_rows`) rather than a side that is only estimated small, and
+compares the estimated memory only when neither or both are proven with the same bound. An
+aggregation without group key (one row, in one task, often without an estimate or with a wide one,
+such as a `string_agg` or `array_agg`) was kept on the right of a table estimated small: the
+nested loop join, whose right side is in one task, then gathered the table into that task. Copied
+on the left, the one row reaches every task of the table. Swapping the sides of an inner join is
+an identity.
 
 ## What it does (batch)
 
@@ -256,6 +336,11 @@ the state of operators, and does not reserve the copies either: the threshold bo
 - A join with a full outer type, or whose preserved side is the small one, keeps its plan.
 - The copies keep the columns of the small side that only served the removed equality (the
   constant `1`): a few bytes per copy.
+- A side whose row count is a constant of the plan only through a set-returning function (a
+  `ProjectSet` of `unnest` of a constant array over constant rows) has no proven bound: it is not
+  copied without the threshold of the estimates.
+- An aggregation of a constant without group key is not a constant (`NULL` on an empty input):
+  `1 = max(1)` stays an equality.
 
 ## Tests
 
@@ -277,4 +362,23 @@ the state of operators, and does not reserve the copies either: the threshold bo
   opened and closed, views read by other views; cross joins of every type compared with the same
   joins written `ON 1 = 1` by hand; uncorrelated `EXISTS` and `NOT EXISTS` while the table of the
   subquery goes from no row to one, to many, and back to none, the outer side changing
-  meanwhile).
+  meanwhile); since rc18, semi and anti joins whose correlation is fixed to the same constant
+  on both sides while the rows of the inner table that pass its filter go from none to one, to
+  many, and back to none (`c1_*`), the kept cases (another correlated condition, another constant,
+  a column that nothing fixes), joins on a constant next to a set-returning function, a grouped
+  aggregation of a constant, and an aggregation of a constant without group key; the same in
+  `e2e_test/batch/broadcast_cross_join.slt`, with a scalar subquery of an aggregation without
+  group key).
+- Planner (rc18): `streaming_cross_join_shared_scans.yaml` (joins without equality in the
+  branches of unions whose scans are shared, a comparison with a one-row side whose table another
+  branch reads, with and without the small sides copied, under the defaults and under many plan
+  reductions); the differential test compares the same unions created with the shared scans,
+  with the shared scans and the small sides copied, and written on a constant key by hand
+  (`sh_*`).
+- Planner (rc18): the constant correlations in both files (exists, in, not exists, a condition
+  on the outer side, the outer constant fixed by a filter, the inner column fixed only through
+  the outer filter, next to a set-returning function, and the kept cases: another correlated
+  condition, another equality, another constant, a nullable column, without the variable, with
+  `streaming_allow_cross_join` alone, a large left side, right and full joins), the facts through
+  a `ProjectSet`, a grouped and a simple aggregation of a constant, and the copied side of an inner
+  join between an aggregation without group key and a table estimated small.

@@ -258,7 +258,7 @@
     select t.id, t.v from (select id, v, 10 as ten from t) t where not exists (select 1 from c where c.rate = 10 and c.rate = t.ten);
   expected_outputs:
   - batch_plan
-- name: constant correlation - kept, another correlated condition
+- name: constant correlation - a condition on the fixed inner column reads the outer side only (gated)
   before: [setup]
   sql: |
     select t.id from (select id, v, 10 as ten from t) t where exists (select 1 from c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);

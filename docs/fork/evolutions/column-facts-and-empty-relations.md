@@ -36,8 +36,21 @@ Rules (in this order, one bottom-up stage after the final predicate pushdown):
    constant row);
 5. `ConstantRowJoinRule` (an inner join with one row of constants becomes a filter and a
    projection);
-6. aggregate of a constant: `min`, `max`, `first_value`, `last_value` of a constant are that
-   constant.
+6. aggregate of a constant: `min`, `max`, `first_value`, `last_value` (and
+   `internal_last_seen_value`, which the planner writes for a column determined by the group key)
+   of a constant are that constant in an aggregation with a group key: a group always holds a row.
+   Not in an aggregation without group key, which returns one row on an empty input too, where
+   these aggregates are `NULL`.
+
+Since rc18 the facts also cross a `ProjectSet` (the operator of the set-returning functions of a
+select list, `generate_series`, `unnest`): its scalar items (a column, a constant, an expression)
+have the facts they have in a projection, since their value on an input row is repeated on every
+row that the set-returning items produce from it; its `projected_row_id` is never `NULL`; the
+set-returning items, padded with `NULL` when they produce fewer rows than another one, have none.
+So `SELECT k, unnest(a) AS e, 1 AS one FROM t` keeps the constant `one`, which the joins on a
+constant ([small sides](broadcast-small-join-side.md)) and every rule that reads the facts now
+see. These facts are used by the rules of the variables above (on by default): plans with a
+`ProjectSet` below a filter, a projection or a join may fold more, with the same results.
 
 ```sql
 CREATE TABLE f (id int PRIMARY KEY, kind varchar, amt int);

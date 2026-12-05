@@ -438,3 +438,109 @@
       └─BatchProject { exprs: [t.id] }
         └─BatchFilter { predicate: (t.v > 3:Int32) }
           └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+- name: constant correlation - an exists tests a one-row gate copied to every task
+  before:
+  - setup
+  sql: |
+    select t.id from (select id, 10 as ten from t) t where exists (select 1 from c where c.rate = 10 and c.rate = t.ten);
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightSemi, predicate: true, output: all }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32] }
+      │   └─BatchFilter { predicate: (sum0(count) > 0:Int64) }
+      │     └─BatchSimpleAgg { aggs: [sum0(count)] }
+      │       └─BatchExchange { order: [], dist: Single }
+      │         └─BatchSimpleAgg { aggs: [count] }
+      │           └─BatchFilter { predicate: (c.rate = 10:Int32) }
+      │             └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+- name: constant correlation - a not exists
+  before:
+  - setup
+  sql: |
+    select t.id, t.v from (select id, v, 10 as ten from t) t where not exists (select 1 from c where c.rate = 10 and c.rate = t.ten);
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightAnti, predicate: true, output: all }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32] }
+      │   └─BatchFilter { predicate: (sum0(count) > 0:Int64) }
+      │     └─BatchSimpleAgg { aggs: [sum0(count)] }
+      │       └─BatchExchange { order: [], dist: Single }
+      │         └─BatchSimpleAgg { aggs: [count] }
+      │           └─BatchFilter { predicate: (c.rate = 10:Int32) }
+      │             └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+- name: constant correlation - a condition on the fixed inner column reads the outer side only (gated)
+  before:
+  - setup
+  sql: |
+    select t.id from (select id, v, 10 as ten from t) t where exists (select 1 from c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightSemi, predicate: true, output: all }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [1:Int32] }
+      │   └─BatchFilter { predicate: (sum0(count) > 0:Int64) }
+      │     └─BatchSimpleAgg { aggs: [sum0(count)] }
+      │       └─BatchExchange { order: [], dist: Single }
+      │         └─BatchSimpleAgg { aggs: [count] }
+      │           └─BatchFilter { predicate: (c.rate = 10:Int32) }
+      │             └─BatchScan { table: c, columns: [c.rate], distribution: SomeShard }
+      └─BatchProject { exprs: [t.id] }
+        └─BatchFilter { predicate: (10:Int32 > t.v) }
+          └─BatchScan { table: t, columns: [t.id, t.v], distribution: UpstreamHashShard(t.id) }
+- name: constant correlation - kept, the inner column fixed to another constant
+  before:
+  - setup
+  sql: |
+    select t.id from (select id, 10 as ten from t) t where exists (select 1 from c where c.rate = 20 and c.rate = t.ten);
+  batch_plan: 'BatchValues { rows: [] }'
+- name: column facts - a left join on a constant next to a set-returning function, its side read by primary key
+  before:
+  - setup
+  sql: |
+    select u.id, u.e, c.rate from (select id, generate_series(1, x) as e, 1 as one from t) u left join (select rate, 1 as one from c where id = 'main') c on u.one = c.one;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: true, output: [t.id, GenerateSeries(1:Int32, $1), c.rate] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchProject { exprs: [c.rate, 1:Int32] }
+      │   └─BatchScan { table: c, columns: [c.rate], scan_ranges: [c.id = Utf8("main")], distribution: SomeShard }
+      └─BatchProjectSet { select_list: [$0, GenerateSeries(1:Int32, $1), 1:Int32] }
+        └─BatchScan { table: t, columns: [t.id, t.x], distribution: UpstreamHashShard(t.id) }
+- name: inner - an aggregation without group key and a table estimated small
+  before:
+  - setup
+  sql: |
+    select t.id, m.r from t cross join (select string_agg(id, ',') as r from c) m;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: Inner, predicate: true, output: [t.id, string_agg(c.id, ',':Varchar)] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchSimpleAgg { aggs: [string_agg(c.id, ',':Varchar)] }
+      │   └─BatchExchange { order: [], dist: Single }
+      │     └─BatchProject { exprs: [c.id, ',':Varchar] }
+      │       └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+  table_row_counts:
+    c: 100
+    t: 100
+- name: inner - a scalar subquery of an aggregation without group key and a table estimated small
+  before:
+  - setup
+  sql: |
+    select t.id, (select string_agg(id, ',') from c) as r from t;
+  batch_plan: |-
+    BatchExchange { order: [], dist: Single }
+    └─BatchNestedLoopJoin { type: RightOuter, predicate: true, output: [t.id, string_agg(c.id, ',':Varchar)] }
+      ├─BatchExchange { order: [], dist: Broadcast }
+      │ └─BatchSimpleAgg { aggs: [string_agg(c.id, ',':Varchar)] }
+      │   └─BatchExchange { order: [], dist: Single }
+      │     └─BatchProject { exprs: [c.id, ',':Varchar] }
+      │       └─BatchScan { table: c, columns: [c.id], distribution: UpstreamHashShard(c.id) }
+      └─BatchScan { table: t, columns: [t.id], distribution: UpstreamHashShard(t.id) }
+  table_row_counts:
+    c: 100
+    t: 100

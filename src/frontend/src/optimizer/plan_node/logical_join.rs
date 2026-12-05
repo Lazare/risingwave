@@ -563,6 +563,13 @@ impl LogicalJoin {
     /// the state of the join keeps both inputs, and it runs in one actor unless its small side is
     /// copied to every actor (`streaming_broadcast_small_join_side`).
     fn with_constant_join_key_for_stream(&self) -> Option<Self> {
+        self.with_constant_join_key_for_stream_unless(true)
+    }
+
+    /// See [`Self::with_constant_join_key_for_stream`]; with `keep_dynamic_filter` false, also a
+    /// join that looks like a dynamic filter before the rewrite of its inputs (see the end of
+    /// `logical_rewrite_for_stream`).
+    fn with_constant_join_key_for_stream_unless(&self, keep_dynamic_filter: bool) -> Option<Self> {
         use crate::optimizer::plan_node::LogicalProject;
 
         let ctx = self.ctx();
@@ -578,7 +585,7 @@ impl LogicalJoin {
                 .conjunctions
                 .iter()
                 .any(|cond| cond.count_nows() > 0)
-            || self.dynamic_filter_candidate(self.on()).is_some()
+            || (keep_dynamic_filter && self.dynamic_filter_candidate(self.on()).is_some())
         {
             return None;
         }
@@ -2605,6 +2612,22 @@ impl ToStream for LogicalJoin {
         }
 
         let join_with_pk = join.clone_with_output_indices(new_output_indices);
+
+        // Fork (`streaming_allow_cross_join`): a join without equality that was kept as it is
+        // because it looked like a dynamic filter (a comparison with a one-column side of at most
+        // one row) may not be one any more once its inputs are rewritten: the stream key of its
+        // right side, now in its output or in the columns of that side (a side read through a
+        // shared scan, `streaming_share_union_scans`, keeps the key of the table), makes
+        // `to_stream` refuse it as a nested-loop join. It is planned on a constant key instead,
+        // as every other join without equality.
+        if join_with_pk.eq_indexes().is_empty()
+            && join_with_pk
+                .dynamic_filter_candidate(join_with_pk.on())
+                .is_none()
+            && let Some(keyed) = self.with_constant_join_key_for_stream_unless(false)
+        {
+            return keyed.logical_rewrite_for_stream(ctx);
+        }
 
         let plan = if join_with_pk.join_type() == JoinType::FullOuter {
             // ignore the all NULL to maintain the stream key's uniqueness, see https://github.com/risingwavelabs/risingwave/issues/8084 for more information

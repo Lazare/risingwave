@@ -289,9 +289,10 @@
     select t.id from t where exists (select unnest(array[u.v, u.ts]) from u where u.k = t.k limit 1);
   batch_plan: |-
     BatchExchange { order: [], dist: Single }
-    └─BatchHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: [t.id] }
+    └─BatchHashJoin { type: LeftSemi, predicate: t.k = u.k, output: [t.id] }
       ├─BatchExchange { order: [], dist: HashShard(t.k) }
-      │ └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
+      │ └─BatchFilter { predicate: IsNotNull(t.k) }
+      │   └─BatchScan { table: t, columns: [t.id, t.k], distribution: UpstreamHashShard(t.id) }
       └─BatchGroupTopN { order: [], limit: 1, offset: 0, group_key: [u.k] }
         └─BatchExchange { order: [], dist: HashShard(u.k) }
           └─BatchProject { exprs: [u.k] }
