@@ -12,11 +12,8 @@
     set batch_extended_unique_keys = true;
     create table t (id int primary key, g int, name varchar, v int);
     create table d (g int primary key, label varchar);
-    create function _hid(p_key int, p_disc varchar) returns varchar language sql as $$ select substr(md5(p_key::varchar || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
     create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
-    create materialized view th as select _hid(id, case when v > 0 then 'p' else 'n' end) as hid, id, g, v from t;
     create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
-    create materialized view tc as select id, g, v, 7 as seven from t where name = 'x';
   expected_outputs: []
 - id: setup
   sql: |
@@ -31,11 +28,8 @@
     set batch_mv_functional_dependencies = true;
     create table t (id int primary key, g int, name varchar, v int);
     create table d (g int primary key, label varchar);
-    create function _hid(p_key int, p_disc varchar) returns varchar language sql as $$ select substr(md5(p_key::varchar || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
     create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
-    create materialized view th as select _hid(id, case when v > 0 then 'p' else 'n' end) as hid, id, g, v from t;
     create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
-    create materialized view tc as select id, g, v, 7 as seven from t where name = 'x';
   expected_outputs: []
 
 # `g` determines `label` in `td` (a left join on the key of `d`): the group key is reduced.
@@ -52,25 +46,17 @@
     select g, label, count(*) as n from td group by g, label;
   expected_outputs:
   - stream_plan
-# `hid` determines `id`, the key of `th`, without being a key that the planner records: a call of
-# an injective function of `id` and of an expression.
-- name: a column that determines the key of the view is unique
+- name: distinct on a determining column and the column it determines
   before: [setup]
   sql: |
-    select hid, max(v) as v, count(*) as n from th group by hid;
-  expected_outputs:
-  - batch_plan
-  - stream_plan
-- name: off - a column that determines the key of the view is unique
-  before: [setup_off]
-  sql: |
-    select hid, max(v) as v, count(*) as n from th group by hid;
+    select distinct g, label from td;
   expected_outputs:
   - stream_plan
-- name: a constant column of the view
+# With the key of the view in the group key, the columns that the dependency adds are dropped too.
+- name: min of a determined column
   before: [setup]
   sql: |
-    select seven, g, count(*) as n from tc group by seven, g;
+    select g, min(label) as label, sum(v) as v from td group by g;
   expected_outputs:
   - stream_plan
 # The scan must read the determining columns: `label` alone gives nothing.

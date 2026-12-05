@@ -469,6 +469,15 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Join<PlanRef> {
                         &(0..left_len).collect_vec(),
                         &(left_len..left_len + right_len).collect_vec(),
                     );
+                    // Fork: when the condition holds nothing but the equalities, two left rows
+                    // with the same values in the compared columns match the same right row, or
+                    // none: these columns alone determine the right ones.
+                    if let Some(columns) = self.only_eq_columns(true) {
+                        fd_set.add_functional_dependency_by_column_indices(
+                            &columns,
+                            &(left_len..left_len + right_len).collect_vec(),
+                        );
+                    }
                 }
                 fd_set
             }
@@ -482,6 +491,13 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Join<PlanRef> {
                         &(left_len..left_len + right_len).collect_vec(),
                         &(0..left_len).collect_vec(),
                     );
+                    // Fork: as above, the other way round.
+                    if let Some(columns) = self.only_eq_columns(false) {
+                        fd_set.add_functional_dependency_by_column_indices(
+                            &columns.iter().map(|c| c + left_len).collect_vec(),
+                            &(0..left_len).collect_vec(),
+                        );
+                    }
                 }
                 fd_set
             }
@@ -496,6 +512,26 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Join<PlanRef> {
 }
 
 impl<PlanRef: GenericPlanRef> Join<PlanRef> {
+    /// Fork: the equi-join columns of one side (the left one when `left`), among the columns of
+    /// that side, when the condition holds nothing but equalities between a column of each side.
+    fn only_eq_columns(&self, left: bool) -> Option<Vec<usize>> {
+        let left_len = self.left.schema().len();
+        let right_len = self.right.schema().len();
+        let predicate = match &self.on {
+            JoinOn::Condition(on) => EqJoinPredicate::create(left_len, right_len, on.clone()),
+            JoinOn::EqPredicate(predicate) => predicate.clone(),
+        };
+        if predicate.has_non_eq() {
+            return None;
+        }
+        let columns = predicate
+            .eq_indexes()
+            .into_iter()
+            .map(|(l, r)| if left { l } else { r })
+            .collect_vec();
+        (!columns.is_empty()).then_some(columns)
+    }
+
     /// Fork: whether the equi-join columns of one side (the left one when `left`) determine all
     /// the columns of that side, given its functional dependencies.
     fn eq_side_is_key(&self, side_fd: &FunctionalDependencySet, left: bool) -> bool {

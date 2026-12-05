@@ -14,9 +14,14 @@ an `Expand` makes one copy of each row per branch, numbered by its `flag` column
 projection computes the columns of each branch under a `CASE` on the flag. The
 [extended unique keys](injective-functions-and-extended-unique-keys.md) tell the branches of a
 `UNION ALL` apart (a column that holds a different constant in each branch, a call of an
-injective function with a different constant argument), but saw nothing through the `Expand`: an
-aggregation grouped by a unique key of the union was removed when the branches were not merged,
-and kept when they were.
+injective function with a different constant argument), but saw nothing through the `Expand`.
+
+In a streaming plan the rules that remove an aggregation on a unique key run before the branches
+are merged, so the aggregation directly above the union was already removed. What was lost is
+everything derived from the merged plan: the unique keys recorded in the catalog of a
+materialized view built over merged branches (the jobs that read the view no longer knew that it
+is unique on the column that tells its branches apart and the key of a branch), and, in a batch
+plan, where the branches are merged first (`batch_merge_union_scans`), the removal itself.
 
 With the variable:
 
@@ -78,9 +83,9 @@ row), which is the object of the design note on physical stream keys.
 
 ## Tests
 
-- Planner: `expand_branch_keys.yaml` (the union kept, the variable off, on; the constant used by a
-  call above the union; three branches; `streaming_preserve_mv_key`; negative cases; grouping
-  sets).
+- Planner: `expand_branch_keys.yaml` (the union kept, the variable off, on; views over merged
+  branches read by another job; batch plans; the constant used by a call above the union; three
+  branches; `streaming_preserve_mv_key`; negative cases; grouping sets).
 - Differential: `e2e_test/streaming/key_reduction.slt` (cases `x_*`: rows moved between the
   branches, in both, in none).
 
