@@ -322,13 +322,18 @@ pub(super) fn scan_predicate_constant_columns(scan: &LogicalScan) -> BTreeSet<us
 ///   constraints are checked on the columns that accept DML only.
 /// - `Project`: see [`expr_facts`]. `ROW(...)` is never `NULL` and keeps the constants among its
 ///   fields.
+/// - `ProjectSet`: its scalar items as in a `Project` (their value is repeated on every row that
+///   the set-returning items produce from an input row), and its `projected_row_id`, never
+///   `NULL`; nothing about the set-returning items.
 /// - `Join`: the facts of a side hold for its columns in the output, unless the join pads the
 ///   side with `NULL` (the right side of a left outer join, the left side of a right outer join,
 ///   both sides of a full outer join). The facts of the condition of an inner join hold too.
 /// - `Union`: the facts that hold for every input.
 /// - `Agg` without grouping sets: the facts of the group key columns, and the counting
 ///   aggregates are never `NULL`. With a group key, an aggregate that returns one of its inputs
-///   (`min`, `max`, `first_value`, `last_value`) has the facts of its argument.
+///   (`min`, `max`, `first_value`, `last_value`, `internal_last_seen_value`) has the facts of
+///   its argument: a constant argument gives a constant column. Not without group key: such an
+///   aggregation returns one row on an empty input too, where these aggregates are `NULL`.
 /// - `Share`, `Dedup`, `TopN`, `Limit`: the facts of the input, whose rows they only select.
 pub(super) fn column_facts(plan: &PlanRef) -> ColumnFacts {
     column_facts_inner(plan, &mut HashMap::new())
@@ -405,6 +410,35 @@ fn derive_column_facts(plan: &PlanRef, memo: &mut HashMap<PlanNodeId, ColumnFact
                         facts.field_constants.insert((index, field), literal);
                     }
                 }
+            }
+        }
+        return facts;
+    }
+    if let Some(project_set) = plan.as_logical_project_set() {
+        // The first output column is the `projected_row_id`, never `NULL`. Each output row of an
+        // input row holds the value of a scalar item (a column, a constant, an expression) on
+        // that input row, on every output row of it; a set-returning item is padded with `NULL`
+        // when it has fewer rows than another one, so it has no known facts.
+        let input = column_facts_inner(&project_set.input(), memo);
+        let mut facts = ColumnFacts::default();
+        facts.non_null.insert(0);
+        for (position, expr) in project_set.select_list().iter().enumerate() {
+            let index = position + 1;
+            if matches!(expr, ExprImpl::TableFunction(_)) {
+                continue;
+            }
+            if let Some(input_ref) = expr.as_input_ref() {
+                facts.copy_column(index, &input, input_ref.index());
+                continue;
+            }
+            match expr_facts(expr, &input) {
+                (Some(literal), _) => {
+                    facts.constants.insert(index, literal);
+                }
+                (None, true) => {
+                    facts.non_null.insert(index);
+                }
+                (None, false) => {}
             }
         }
         return facts;

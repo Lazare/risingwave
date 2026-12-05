@@ -96,6 +96,47 @@ CASES = [
      f"select f.k, c.rate from {FK} f right join {MAIN} c on f.one = c.one"),
     ('kept_full', 'k int, rate int',
      f"select f.k, c.rate from {FK} f full join {MAIN} c on f.one = c.one"),
+    # rc18: semi and anti joins whose equalities compare a constant of the outer side with a column
+    # that the inner side fixes to the same constant (`lo = 1`): a one-row gate. The rows of the
+    # table with `lo = 1` go from none to one, to many, and back to none over the rounds.
+    ('c1_semi', 'k int',
+     f"select f.k from {FK} f where exists (select 1 from {C} c where c.lo = 1 and c.lo = f.one)"),
+    ('c1_in', 'k int',
+     f"select f.k from {FK} f where f.one in (select lo from {C} where lo = 1)"),
+    ('c1_anti', 'k int, x int',
+     f"select f.k, f.x from {FK} f where not exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one)"),
+    ('c1_semi_outer_cond', 'k int',
+     f"select f.k from {FK} f where exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one and f.x > 3)"),
+    ('c1_anti_outer_cond', 'k int',
+     f"select f.k from {FK} f where not exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one and f.x > 3)"),
+    ('c1_semi_filter', 'k int, g int',
+     f"select f.k, f.g from {F} f where f.g = 1 and exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.g)"),
+    ('c1_semi_srf', 'k int, e int',
+     f"select u.k, u.e from (select k, unnest(array[g, x]) as e, 1 as one from {F}) u "
+     f"where exists (select 1 from {C} c where c.lo = 1 and c.lo = u.one)"),
+    # Kept: another correlated condition, another constant, a column that nothing fixes.
+    ('c1_kept_corr', 'k int',
+     f"select f.k from {FK} f where exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one and c.rate > f.x)"),
+    ('c1_kept_other', 'k int',
+     f"select f.k from {FK} f where exists (select 1 from {C} c where c.lo = 2 and c.lo = f.one)"),
+    ('c1_kept_null', 'k int',
+     f"select f.k from {FK} f where not exists (select 1 from {C} c where c.lo = f.one)"),
+    # rc18: column facts through a set-returning function and a grouped aggregation of a constant;
+    # an aggregation of a constant without group key is NULL on an empty input (kept).
+    ('srf_left_pk', 'k int, e int, rate int',
+     f"select u.k, u.e, c.rate from (select k, generate_series(1, 2) as e, 1 as one from {F}) u "
+     f"left join {MAIN} c on u.one = c.one"),
+    ('agg_const', 'k int, rate int',
+     f"select f.k, d.rate from {FK} f join (select rate, max(1) as one from {C} "
+     f"where name in ('main', 'other') group by rate) d on f.one = d.one"),
+    ('simple_agg_const', 'k int, cnt bigint',
+     f"select f.k, m.cnt from {FK} f join (select max(1) as one, count(*) as cnt from {C}) m "
+     f"on f.one = m.one"),
 ]
 
 # Cross joins (`streaming_allow_cross_join`): (name, columns, the cross join, the same join written

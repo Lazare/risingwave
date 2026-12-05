@@ -71,6 +71,30 @@ CASES = [
      f"select id from {T} where exists (select 1 from {C})"),
     ('gate_not_exists_cond', 'id int, v int',
      f"select id, v from {T} where v > 30 and not exists (select 1 from {C} where rate > 60)"),
+    # rc18: semi and anti joins whose equalities compare a constant of the outer side with a
+    # column that the inner side fixes to the same constant: a one-row gate. The rows with
+    # `rate = 10` go from none to two, to one, and back to none over the rounds.
+    ('c1_semi', 'id int',
+     f"select t.id from (select id, 10 as ten from {T}) t where exists "
+     f"(select 1 from {C} c where c.rate = 10 and c.rate = t.ten)"),
+    ('c1_in', 'id int',
+     f"select t.id from (select id, 10 as ten from {T}) t where t.ten in "
+     f"(select rate from {C} where rate = 10)"),
+    ('c1_anti', 'id int, v int',
+     f"select t.id, t.v from (select id, v, 10 as ten from {T}) t where not exists "
+     f"(select 1 from {C} c where c.rate = 10 and c.rate = t.ten)"),
+    ('c1_kept_corr', 'id int',
+     f"select t.id from (select id, v, 10 as ten from {T}) t where exists "
+     f"(select 1 from {C} c where c.rate = 10 and c.rate = t.ten and c.rate > t.v)"),
+    ('c1_kept_null', 'id int',
+     f"select t.id from (select id, 10 as ten from {T}) t where not exists "
+     f"(select 1 from {C} c where c.rate = t.ten)"),
+    # rc18: a constant next to a set-returning function, the other side read by primary key.
+    ('srf_left_pk', 'id int, e int, rate int',
+     f"select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from {T}) u "
+     f"left join (select rate, 1 as one from {C} where id = 'b') c on u.one = c.one"),
+    ('agg_scalar_subquery', 'id int, r varchar',
+     f"select id, (select string_agg(id, ',' order by id) from {C}) as r from {T}"),
     # Left as they are.
     ('kept_left', 'id int, cid varchar',
      f"select {T}.id, {C}.id as cid from {T} left join {C} on {T}.v > {C}.rate + 90"),

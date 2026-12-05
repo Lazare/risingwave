@@ -64,6 +64,7 @@ First release candidate per evolution (rc4 is the earliest image considered here
 | rc8 | `ef92fca4cd` | narrow value aggregates, distributed union, spill on memory wait and accounting fixes, cardinality learning, width-aware join cost |
 | rc15 | head of `integration/v3.1.2-plan-reduction` at rc15 | locality backfill refinements (prefix, constant columns, shares, monotone expressions), no provider below an aggregation with materialized inputs (opt-in), injective functions and extended unique keys (opt-in), no state reads for new hash aggregation groups |
 | rc16 | head of `integration/v3.1.2-plan-reduction` at rc16 | the exact plan reductions on by default (see [Defaults since rc16](#defaults-since-rc16)); an upsert Postgres sink sends only the last operation of a batch on each key |
+| rc17 | head of `integration/v3.1.2-plan-reduction` at rc17 | cross joins with a small side copied to every actor or task, cross joins and uncorrelated `EXISTS` in streaming jobs (one-row gate), distribution of materialized views over joins (all opt-in) |
 
 ### Enabling a session variable
 
@@ -161,10 +162,10 @@ in any image), **in progress** (no published code).
 | [Shared sub-plan spool](evolutions/batch-spool.md) | optimizer rule | `proto/plan-reduction-batch-spool` | candidate | `batch_share_identical_subplans` (false) |
 | [Limit / top-n pushdown](evolutions/limit-pushdown.md) | optimizer rule | `proto/plan-reduction-batch-limit` | candidate | `batch_push_down_limit` (false) |
 | [Locality backfill through joins and computed columns](evolutions/locality-backfill-rules.md) | optimizer rule | `work/locality-backfill-precise-rule`, `work/locality-backfill-rule-refine`, `work/locality-provider-below-agg` | prototype in rc14 (refinements rc15) | `locality_backfill_through_joins` (true), `locality_backfill_through_expressions` (`order_preserving`), `locality_backfill_through_monotone_expressions` (true), `locality_backfill_skip_provider_below_materialized_agg` (false) |
-| [Distribution of materialized views over joins](evolutions/mv-distribution-guard.md) | optimizer rule | `work/mv-distribution-guard` | candidate | `streaming_mv_distribution_guard` (false) |
+| [Distribution of materialized views over joins](evolutions/mv-distribution-guard.md) | optimizer rule | `work/mv-distribution-guard` | prototype in rc17 | `streaming_mv_distribution_guard` (false) |
 | [Injective functions and extended unique keys](evolutions/injective-functions-and-extended-unique-keys.md) | optimizer rule | `work/injective-functions-agg-removal` | prototype in rc15 | `streaming_extended_unique_keys`, `batch_extended_unique_keys` (false), `CREATE FUNCTION ... WITH (unsafe_assume_injective = true)` |
 | [State reads of new hash aggregation groups](evolutions/hash-agg-new-group-state-reads.md) | engine | `work/agg-skip-empty-minput-loads` | prototype in rc15 | none |
-| [Cross joins with a small side copied to every actor or task](evolutions/broadcast-small-join-side.md) | optimizer rule | `work/streaming-constant-join-broadcast` | candidate | `streaming_allow_cross_join` (false), `streaming_broadcast_small_join_side` (false), `streaming_broadcast_small_join_side_max_proven_rows` (10), `streaming_broadcast_small_join_side_max_estimated_rows` (0), `batch_broadcast_cross_join_max_proven_rows` (10), `batch_broadcast_cross_join_max_bytes` (8 MiB) |
+| [Cross joins with a small side copied to every actor or task](evolutions/broadcast-small-join-side.md) | optimizer rule | `work/streaming-constant-join-broadcast` | prototype in rc17 | `streaming_allow_cross_join` (false), `streaming_broadcast_small_join_side` (false), `streaming_broadcast_small_join_side_max_proven_rows` (10), `streaming_broadcast_small_join_side_max_estimated_rows` (0), `batch_broadcast_cross_join_max_proven_rows` (10), `batch_broadcast_cross_join_max_bytes` (8 MiB) |
 | [Rules in progress](evolutions/in-progress-rules.md) (limit-distinct, null-safe equality, `EXISTS` simplification, outer join reduction) | optimizer rule | none published | in progress | not defined |
 
 ## Validation

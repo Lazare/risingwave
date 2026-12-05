@@ -4,7 +4,7 @@
 |---|---|
 | Kind | optimizer rule and distribution (streaming and batch); performance defect of upstream plans, not a wrong result |
 | Branch | `work/streaming-constant-join-broadcast` |
-| Status | candidate |
+| Status | prototype in rc17 |
 | Variables | streaming: `streaming_allow_cross_join` (false), `streaming_broadcast_small_join_side` (false), `streaming_broadcast_small_join_side_max_proven_rows` (10), `streaming_broadcast_small_join_side_max_estimated_rows` (0); batch: `batch_broadcast_cross_join` (false, extended), `batch_broadcast_cross_join_max_proven_rows` (10), `batch_broadcast_cross_join_max_bytes` (8 MiB) |
 
 ## Summary

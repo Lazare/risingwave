@@ -4,7 +4,7 @@
 |---|---|
 | Kind | optimizer rule (streaming distribution); performance defect of upstream plans, not a wrong result |
 | Branch | `work/mv-distribution-guard` |
-| Status | candidate |
+| Status | prototype in rc17 |
 | Variables | `streaming_mv_distribution_guard` (false) |
 
 ## Summary

@@ -622,6 +622,35 @@ impl LogicalJoin {
         Some(keyed)
     }
 
+    /// Fork (`streaming_broadcast_small_join_side`): this semi or anti join of a streaming job with
+    /// an existence gate (see [`Self::with_existence_gate_if_uncorrelated`]) when its equalities
+    /// all compare the same constant on both sides (`WHERE EXISTS (SELECT 1 FROM t WHERE t.v =
+    /// o.one)` with `1 AS one` on the outer side and `t.v = 1` below), the rest of its condition
+    /// reads the outer side only, and the gate is copied to every actor. Planned as it is, such a
+    /// join is a hash join on the constant: every outer row goes to one actor, and its state holds
+    /// every row of `t`. A semi or anti join without any equality is the case of
+    /// `streaming_allow_cross_join` (see [`Self::with_constant_join_key_for_stream`]).
+    fn with_existence_gate_for_broadcast(&self) -> Option<Self> {
+        let ctx = self.ctx();
+        if !ctx
+            .session_ctx()
+            .config()
+            .streaming_broadcast_small_join_side()
+            || ctx.is_stream_prune_baseline()
+            || self.eq_indexes().is_empty()
+            || self.should_be_temporal_join()
+            || self
+                .on()
+                .conjunctions
+                .iter()
+                .any(|cond| cond.count_nows() > 0)
+        {
+            return None;
+        }
+        let gated = self.with_existence_gate_if_uncorrelated()?;
+        gated.broadcast_small_side().is_some().then_some(gated)
+    }
+
     /// Fork (`streaming_allow_cross_join`): the notice sent when a join without equality is
     /// planned on a constant key (`self`, the keyed join): its state and the actors it runs in.
     fn warn_cross_join(&self, gated: bool) {
@@ -651,26 +680,40 @@ impl LogicalJoin {
         self.ctx().warn_to_user(message);
     }
 
-    /// Fork (`streaming_allow_cross_join`, `batch_broadcast_cross_join`): this join with an
-    /// existence gate (see [`Self::with_existence_gate`]) when it is a semi or anti join without
-    /// equality whose condition reads no column of the side it tests, else `None`.
+    /// Fork (`streaming_allow_cross_join`, `streaming_broadcast_small_join_side`,
+    /// `batch_broadcast_cross_join`): this join with an existence gate (see
+    /// [`Self::with_existence_gate`]) when it is a semi or anti join without equality whose
+    /// condition reads no column of the side it tests, else `None`.
+    ///
+    /// The equalities whose operands hold the same non-`NULL` constant in every row of their sides
+    /// (see `remove_constant_equalities`) are `TRUE` for every pair of rows and are removed first:
+    /// `l.one = t.v` with `1 AS one` on the outer side and `t` filtered by `t.v = 1` (an `EXISTS`
+    /// whose correlation is fixed to a constant on both sides) is uncorrelated too. Any other
+    /// equality keeps the join as it is.
     pub(crate) fn with_existence_gate_if_uncorrelated(&self) -> Option<Self> {
         let tested_right = match self.join_type() {
             JoinType::LeftSemi | JoinType::LeftAnti => true,
             JoinType::RightSemi | JoinType::RightAnti => false,
             _ => return None,
         };
-        if !self.eq_indexes().is_empty() {
-            return None;
-        }
-        let left_len = self.left().schema().len();
-        let right_len = self.right().schema().len();
+        let without_constants;
+        let join = if self.eq_indexes().is_empty() {
+            self
+        } else {
+            without_constants = crate::optimizer::rule::remove_constant_equalities(self)?;
+            if !without_constants.eq_indexes().is_empty() {
+                return None;
+            }
+            &without_constants
+        };
+        let left_len = join.left().schema().len();
+        let right_len = join.right().schema().len();
         let tested = if tested_right {
             left_len..left_len + right_len
         } else {
             0..left_len
         };
-        let uncorrelated = self
+        let uncorrelated = join
             .on()
             .collect_input_refs(left_len + right_len)
             .ones()
@@ -681,16 +724,16 @@ impl LogicalJoin {
         // A side of at most one row (a gate among others) is its own gate: none is added, which
         // also keeps the rewrite from applying to its own result.
         let tested_side = if tested_right {
-            self.right()
+            join.right()
         } else {
-            self.left()
+            join.left()
         };
         if crate::optimizer::rule::row_bound::row_count_upper_bound(&tested_side)
             .is_some_and(|rows| rows <= 1)
         {
             return None;
         }
-        let (left, right, on, join_type, output_indices) = self.clone().decompose();
+        let (left, right, on, join_type, output_indices) = join.clone().decompose();
         Some(Self::with_existence_gate(
             left,
             right,
@@ -2428,6 +2471,11 @@ impl ToStream for LogicalJoin {
         // constant key that users write by hand (`ON 1 = 1`).
         if let Some(keyed) = self.with_constant_join_key_for_stream() {
             return keyed.logical_rewrite_for_stream(ctx);
+        }
+        // Fork (`streaming_broadcast_small_join_side`): a semi or anti join whose equalities all
+        // compare the same constant on both sides tests a one-row gate, copied to every actor.
+        if let Some(gated) = self.with_existence_gate_for_broadcast() {
+            return gated.logical_rewrite_for_stream(ctx);
         }
         // Fork (`streaming_broadcast_small_join_side`): a cross join whose small side is copied
         // to every actor joins on a salt, not on its equalities: no locality on them.
