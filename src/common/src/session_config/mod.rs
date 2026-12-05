@@ -802,6 +802,52 @@ pub struct SessionConfig {
     #[parameter(default = false, flags = "SESSION_INIT")]
     batch_extended_unique_keys: bool,
 
+    // `property::expand_branches` (`*_expand_branch_keys`).
+    /// With `streaming_extended_unique_keys`, also derive unique keys and functional dependencies
+    /// through an `Expand` (the single read of the branches of a `UNION ALL` over one input that
+    /// `streaming_merge_union_scans` makes): its flag tells the copies of a row apart, and a
+    /// projection above it gets the keys and dependencies of the `UNION ALL` of its branches (a
+    /// column that holds a different constant per flag, or a call of an injective function with a
+    /// different constant argument per flag). Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_expand_branch_keys: bool,
+
+    /// The same as `streaming_expand_branch_keys`, for batch queries (with
+    /// `batch_extended_unique_keys`). Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    batch_expand_branch_keys: bool,
+
+    // `full_outer_join_columns` (`*_full_outer_join_keys`).
+    /// For the rules that rely on unique keys and functional dependencies
+    /// (`streaming_simplify_on_unique_key`, `streaming_reduce_group_keys`...): a full outer join
+    /// whose two sides are unique on the columns that it compares is unique on these columns of
+    /// both sides (when one of them is never `NULL`), and on their `coalesce(l.k, r.k)` when the
+    /// condition holds nothing else and no compared pair can be `NULL` on both sides. Defaults to
+    /// false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_full_outer_join_keys: bool,
+
+    /// The same as `streaming_full_outer_join_keys`, for batch queries. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    batch_full_outer_join_keys: bool,
+
+    // `StreamMaterialize::with_proven_functional_dependencies`, `TableScan::functional_dependency`
+    // (`*_mv_functional_dependencies`).
+    /// Record in the catalog of a new materialized view the functional dependencies that the
+    /// planner proved for its rows (planning metadata, like its cardinality: its primary key and
+    /// its storage do not change), and give them to the scans of such a view in the plan of a new
+    /// streaming job, for the rules that rely on functional dependencies
+    /// (`streaming_reduce_group_keys`, and with `streaming_extended_unique_keys` the rules that
+    /// rely on unique keys). Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_mv_functional_dependencies: bool,
+
+    /// Give the functional dependencies recorded in the catalog of a materialized view (see
+    /// `streaming_mv_functional_dependencies`) to the scans of the view in batch queries. Defaults
+    /// to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    batch_mv_functional_dependencies: bool,
+
     // Rule `AggUnionNullBranchRule` (`*_prune_null_union_branches`).
     /// In the plan of a new streaming job, remove the branches of a `UNION ALL` that only feed
     /// `NULL` to the aggregation above (`sum`, `min`, `max`, `count(x)`... ignore them, no

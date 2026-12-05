@@ -1,0 +1,88 @@
+# Tests for `streaming_mv_functional_dependencies` and `batch_mv_functional_dependencies`: the
+# functional dependencies proven for the rows of a materialized view are recorded in its catalog
+# (its primary key does not change) and given to the scans of the view.
+- id: setup_off
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_reduce_group_keys = true;
+    set batch_reduce_group_keys = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_extended_unique_keys = true;
+    set batch_extended_unique_keys = true;
+    create table t (id int primary key, g int, name varchar, v int);
+    create table d (g int primary key, label varchar);
+    create function _hid(p_key int, p_disc varchar) returns varchar language sql as $$ select substr(md5(p_key::varchar || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
+    create materialized view th as select _hid(id, case when v > 0 then 'p' else 'n' end) as hid, id, g, v from t;
+    create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
+    create materialized view tc as select id, g, v, 7 as seven from t where name = 'x';
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_reduce_group_keys = true;
+    set batch_reduce_group_keys = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_extended_unique_keys = true;
+    set batch_extended_unique_keys = true;
+    set streaming_mv_functional_dependencies = true;
+    set batch_mv_functional_dependencies = true;
+    create table t (id int primary key, g int, name varchar, v int);
+    create table d (g int primary key, label varchar);
+    create function _hid(p_key int, p_disc varchar) returns varchar language sql as $$ select substr(md5(p_key::varchar || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
+    create materialized view th as select _hid(id, case when v > 0 then 'p' else 'n' end) as hid, id, g, v from t;
+    create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
+    create materialized view tc as select id, g, v, 7 as seven from t where name = 'x';
+  expected_outputs: []
+
+# `g` determines `label` in `td` (a left join on the key of `d`): the group key is reduced.
+- name: a dependency of the view reduces a group key
+  before: [setup]
+  sql: |
+    select g, label, count(*) as n from td group by g, label;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: off - a dependency of the view reduces a group key
+  before: [setup_off]
+  sql: |
+    select g, label, count(*) as n from td group by g, label;
+  expected_outputs:
+  - stream_plan
+# `hid` determines `id`, the key of `th`, without being a key that the planner records: a call of
+# an injective function of `id` and of an expression.
+- name: a column that determines the key of the view is unique
+  before: [setup]
+  sql: |
+    select hid, max(v) as v, count(*) as n from th group by hid;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: off - a column that determines the key of the view is unique
+  before: [setup_off]
+  sql: |
+    select hid, max(v) as v, count(*) as n from th group by hid;
+  expected_outputs:
+  - stream_plan
+- name: a constant column of the view
+  before: [setup]
+  sql: |
+    select seven, g, count(*) as n from tc group by seven, g;
+  expected_outputs:
+  - stream_plan
+# The scan must read the determining columns: `label` alone gives nothing.
+- name: kept - the determining column is not read
+  before: [setup]
+  sql: |
+    select label, count(*) as n from td group by label;
+  expected_outputs:
+  - stream_plan
+- name: kept - no dependency between the group columns
+  before: [setup]
+  sql: |
+    select g, v, count(*) as n from td group by g, v;
+  expected_outputs:
+  - stream_plan

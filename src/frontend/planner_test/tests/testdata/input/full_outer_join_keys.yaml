@@ -1,0 +1,151 @@
+# Tests for `streaming_full_outer_join_keys` and `batch_full_outer_join_keys`: a full outer join
+# whose two sides are unique on the compared columns is unique on these columns of both sides,
+# and on their `coalesce(l.k, r.k)` when the condition holds nothing else and no compared pair can
+# be `NULL` on both sides. An aggregation grouped by such a key becomes a projection
+# (`*_simplify_on_unique_key`).
+- id: setup_off
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    create table l (k int not null primary key, v int);
+    create table r (k int primary key, v int);
+    create table ln (k int, v int);
+    create table rn (k int, v int);
+    create table l2 (k1 int not null, k2 int not null, v int, primary key (k1, k2));
+    create table r2 (k1 int not null, k2 int, v int, primary key (k1, k2));
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_full_outer_join_keys = true;
+    set batch_full_outer_join_keys = true;
+    create table l (k int not null primary key, v int);
+    create table r (k int primary key, v int);
+    create table ln (k int, v int);
+    create table rn (k int, v int);
+    create table l2 (k1 int not null, k2 int not null, v int, primary key (k1, k2));
+    create table r2 (k1 int not null, k2 int, v int, primary key (k1, k2));
+  expected_outputs: []
+
+- name: group by coalesce of the keys of both sides
+  before: [setup]
+  sql: |
+    select coalesce(l.k, r.k) as k, max(l.v) as lv, max(r.v) as rv, count(*) as n
+    from l full join r on l.k = r.k group by coalesce(l.k, r.k);
+  expected_outputs:
+  - logical_plan
+  - batch_plan
+  - stream_plan
+- name: off - group by coalesce of the keys of both sides
+  before: [setup_off]
+  sql: |
+    select coalesce(l.k, r.k) as k, max(l.v) as lv, max(r.v) as rv, count(*) as n
+    from l full join r on l.k = r.k group by coalesce(l.k, r.k);
+  expected_outputs:
+  - stream_plan
+- name: join using - the merged column
+  before: [setup]
+  sql: |
+    select k, max(l.v) as lv, max(r.v) as rv from l full join r using (k) group by k;
+  expected_outputs:
+  - stream_plan
+- name: group by the keys of both sides
+  before: [setup]
+  sql: |
+    select l.k as lk, r.k as rk, max(l.v) as lv, max(r.v) as rv
+    from l full join r on l.k = r.k group by l.k, r.k;
+  expected_outputs:
+  - stream_plan
+- name: both sides are aggregations filtered on a key that is not null
+  before: [setup]
+  sql: |
+    select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs from
+      (select k, sum(v) as s from ln where k is not null group by k) a
+      full join (select k, sum(v) as s from rn group by k) b on a.k = b.k
+    group by coalesce(a.k, b.k);
+  expected_outputs:
+  - stream_plan
+- name: two compared columns, all of them in the group key
+  before: [setup]
+  sql: |
+    select coalesce(l2.k1, r2.k1) as k1, coalesce(r2.k2, l2.k2) as k2, max(l2.v) as lv, max(r2.v) as rv
+    from l2 full join r2 on l2.k1 = r2.k1 and l2.k2 = r2.k2
+    group by coalesce(l2.k1, r2.k1), coalesce(r2.k2, l2.k2);
+  expected_outputs:
+  - stream_plan
+- name: null-safe comparison of columns that may be null
+  before: [setup]
+  sql: |
+    select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs from
+      (select k, sum(v) as s from ln group by k) a
+      full join (select k, sum(v) as s from rn group by k) b on a.k is not distinct from b.k
+    group by coalesce(a.k, b.k);
+  expected_outputs:
+  - stream_plan
+# The key of the join is used below another aggregation: `l.k, r.k` determine every column.
+- name: a second full outer join on the merged column
+  before: [setup]
+  sql: |
+    select coalesce(j.k, r2.k1) as k, max(j.lv) as lv, max(r2.v) as v from
+      (select coalesce(l.k, r.k) as k, l.v as lv, r.v as rv from l full join r on l.k = r.k) j
+      full join (select k1, max(v) as v from r2 group by k1) r2 on j.k = r2.k1
+    group by coalesce(j.k, r2.k1);
+  expected_outputs:
+  - stream_plan
+
+# Negative cases: the aggregation is kept.
+- name: kept - primary key columns that may be null on both sides
+  before: [setup]
+  sql: |
+    select coalesce(a.k, b.k) as k, max(a.v) as lv, max(b.v) as rv
+    from r a full join r b on a.k = b.k group by coalesce(a.k, b.k);
+  expected_outputs:
+  - stream_plan
+- name: kept - both compared columns may be null (two rows without match)
+  before: [setup]
+  sql: |
+    select coalesce(a.k, b.k) as k, sum(a.s) as ls, sum(b.s) as rs from
+      (select k, sum(v) as s from ln group by k) a
+      full join (select k, sum(v) as s from rn group by k) b on a.k = b.k
+    group by coalesce(a.k, b.k);
+  expected_outputs:
+  - stream_plan
+- name: kept - another conjunct in the condition
+  before: [setup]
+  sql: |
+    select coalesce(l.k, r.k) as k, max(l.v) as lv, max(r.v) as rv
+    from l full join r on l.k = r.k and l.v > r.v group by coalesce(l.k, r.k);
+  expected_outputs:
+  - stream_plan
+- name: the keys of both sides are still a key with another conjunct
+  before: [setup]
+  sql: |
+    select l.k as lk, r.k as rk, max(l.v) as lv, max(r.v) as rv
+    from l full join r on l.k = r.k and l.v > r.v group by l.k, r.k;
+  expected_outputs:
+  - stream_plan
+- name: kept - a side is not unique on the compared column
+  before: [setup]
+  sql: |
+    select coalesce(l.k, r.v) as k, max(l.v) as lv, count(*) as n
+    from l full join r on l.k = r.v group by coalesce(l.k, r.v);
+  expected_outputs:
+  - stream_plan
+- name: kept - only one of the two compared pairs is in the group key
+  before: [setup]
+  sql: |
+    select coalesce(l2.k1, r2.k1) as k1, max(l2.v) as lv, max(r2.v) as rv
+    from l2 full join r2 on l2.k1 = r2.k1 and l2.k2 = r2.k2
+    group by coalesce(l2.k1, r2.k1);
+  expected_outputs:
+  - stream_plan
+- name: kept - coalesce with a column that is not compared
+  before: [setup]
+  sql: |
+    select coalesce(l.k, r.v) as k, max(l.v) as lv
+    from l full join r on l.k = r.k group by coalesce(l.k, r.v);
+  expected_outputs:
+  - stream_plan

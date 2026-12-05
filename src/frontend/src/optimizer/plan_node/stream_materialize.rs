@@ -64,6 +64,9 @@ pub struct StreamMaterialize {
 }
 
 impl StreamMaterialize {
+    /// See [`Self::with_proven_functional_dependencies`].
+    const MAX_PROVEN_FUNCTIONAL_DEPENDENCIES: usize = 256;
+
     pub fn new(input: PlanRef, table: TableCatalog) -> Result<Self> {
         Self::new_with_staging_and_progress(input, table, None, None)
     }
@@ -511,6 +514,7 @@ impl StreamMaterialize {
             dist_key_in_pk: vec![],
             cardinality,
             proven_unique_keys: vec![],
+            proven_functional_dependencies: vec![],
             created_at_epoch: None,
             initialized_at_epoch: None,
             create_type,
@@ -557,6 +561,7 @@ impl StreamMaterialize {
             append_only,
             cardinality,
             proven_unique_keys: _,
+            proven_functional_dependencies: _,
             owner,
             retention_seconds,
             fragment_id,
@@ -629,6 +634,7 @@ impl StreamMaterialize {
             append_only,
             cardinality,
             proven_unique_keys: vec![],
+            proven_functional_dependencies: vec![],
             owner,
             retention_seconds: None,
             fragment_id,
@@ -759,6 +765,54 @@ impl StreamMaterialize {
                     .collect()
             })
             .collect();
+        self
+    }
+
+    /// Fork: records the functional dependencies proven for the rows of the view, given as
+    /// columns of the input (the columns of the table, in the same order): by column id, without
+    /// those that the primary key gives (its columns are among the determining ones), and at
+    /// most [`Self::MAX_PROVEN_FUNCTIONAL_DEPENDENCIES`] of them (any subset is true).
+    pub fn with_proven_functional_dependencies(
+        mut self,
+        dependencies: &[(Vec<usize>, Vec<usize>)],
+    ) -> Self {
+        let pk: HashSet<usize> = self.table.pk.iter().map(|o| o.column_index).collect();
+        let len = self.table.columns.len();
+        let mut kept: Vec<(Vec<usize>, Vec<usize>)> = vec![];
+        for (from, to) in dependencies {
+            let mut from = from.clone();
+            from.sort_unstable();
+            from.dedup();
+            let mut to: Vec<usize> = to
+                .iter()
+                .copied()
+                .filter(|c| *c < len && !from.contains(c))
+                .collect();
+            to.sort_unstable();
+            to.dedup();
+            if to.is_empty()
+                || from.iter().any(|&c| c >= len)
+                || pk.iter().all(|c| from.contains(c))
+                || kept.contains(&(from.clone(), to.clone()))
+            {
+                continue;
+            }
+            kept.push((from, to));
+            if kept.len() == Self::MAX_PROVEN_FUNCTIONAL_DEPENDENCIES {
+                break;
+            }
+        }
+        let ids = |columns: Vec<usize>| -> Vec<risingwave_common::catalog::ColumnId> {
+            columns
+                .into_iter()
+                .map(|c| self.table.columns[c].column_id())
+                .collect()
+        };
+        let recorded = kept
+            .into_iter()
+            .map(|(from, to)| (ids(from), ids(to)))
+            .collect();
+        self.table.proven_functional_dependencies = recorded;
         self
     }
 

@@ -24,10 +24,16 @@
 use itertools::Itertools;
 use risingwave_common::types::Datum;
 
-use crate::expr::{ArgShape, injective_arg_shapes};
-use crate::optimizer::plan_node::LogicalPlanRef as PlanRef;
+use crate::expr::{
+    ArgShape, Expr, ExprImpl, ExprRewriter, ExprType, FunctionCall, InputRef, Literal,
+    injective_arg_shapes,
+};
 use crate::optimizer::plan_node::generic::GenericPlanRef;
+use crate::optimizer::plan_node::{
+    LogicalFilter, LogicalPlanRef as PlanRef, LogicalProject, PlanTreeNodeUnary,
+};
 use crate::optimizer::property::FunctionalDependencySet;
+use crate::utils::Condition;
 
 /// Whether the extended derivations of unique keys and functional dependencies (unions whose
 /// branches a column tells apart, outer joins on a unique side, calls of injective functions,
@@ -42,6 +48,19 @@ pub fn extended_keys_enabled(
     }
     let config = plan_ctx.session_ctx().config();
     config.streaming_extended_unique_keys() || config.batch_extended_unique_keys()
+}
+
+/// Whether the functional dependencies recorded in the catalog of a materialized view are used by
+/// the scans of the view: when either `streaming_mv_functional_dependencies` or
+/// `batch_mv_functional_dependencies` is.
+pub fn mv_functional_dependencies_enabled(
+    plan_ctx: &crate::optimizer::optimizer_context::OptimizerContextRef,
+) -> bool {
+    if plan_ctx.is_stream_prune_baseline() {
+        return false;
+    }
+    let config = plan_ctx.session_ctx().config();
+    config.streaming_mv_functional_dependencies() || config.batch_mv_functional_dependencies()
 }
 
 /// The id of an injective function and the shapes of the arguments of a call of it, by position.
@@ -162,4 +181,173 @@ pub fn union_functional_dependency(
         }
     }
     fd
+}
+
+/// Whether the branches of an `Expand` are told apart like those of a `UNION ALL`
+/// (`streaming_expand_branch_keys`, `batch_expand_branch_keys`): on top of the extended
+/// derivations, which do the analysis of the branches.
+pub fn expand_branch_keys_enabled(
+    plan_ctx: &crate::optimizer::optimizer_context::OptimizerContextRef,
+) -> bool {
+    if !extended_keys_enabled(plan_ctx) {
+        return false;
+    }
+    let config = plan_ctx.session_ctx().config();
+    config.streaming_expand_branch_keys() || config.batch_expand_branch_keys()
+}
+
+/// Replaces the input references of an expression.
+struct SubstituteInputRef<F>(F);
+
+impl<F: FnMut(&InputRef) -> ExprImpl> ExprRewriter for SubstituteInputRef<F> {
+    fn rewrite_input_ref(&mut self, input_ref: InputRef) -> ExprImpl {
+        (self.0)(&input_ref)
+    }
+}
+
+/// Resolves the `CASE` expressions whose conditions are constants: an arm whose condition is
+/// `FALSE` or `NULL` is dropped, an arm whose condition is `TRUE` is the result when every arm
+/// before it is dropped (it becomes the `ELSE` otherwise). The value is the same for every row.
+/// A condition whose evaluation fails is kept as it is, with the arms that follow.
+struct ResolveConstantCase;
+
+impl ExprRewriter for ResolveConstantCase {
+    fn rewrite_function_call(&mut self, call: FunctionCall) -> ExprImpl {
+        let (func_type, inputs, return_type) = call.decompose();
+        let inputs: Vec<ExprImpl> = inputs
+            .into_iter()
+            .map(|input| self.rewrite_expr(input))
+            .collect();
+        if func_type != ExprType::Case {
+            return FunctionCall::new_unchecked(func_type, inputs, return_type).into();
+        }
+        let mut kept: Vec<ExprImpl> = vec![];
+        let mut otherwise: Option<ExprImpl> = None;
+        let mut resolved = false;
+        let mut arms = inputs.chunks_exact(2);
+        for arm in arms.by_ref() {
+            let (condition, result) = (&arm[0], &arm[1]);
+            if resolved {
+                continue;
+            }
+            match condition.try_fold_const() {
+                Some(Ok(Some(value))) if *value.as_bool() => {
+                    otherwise = Some(result.clone());
+                    resolved = true;
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => {
+                    kept.push(condition.clone());
+                    kept.push(result.clone());
+                }
+            }
+        }
+        if !resolved {
+            otherwise = arms.remainder().first().cloned();
+        }
+        if kept.is_empty() {
+            return otherwise.unwrap_or_else(|| Literal::new(None, return_type).into());
+        }
+        kept.extend(otherwise);
+        FunctionCall::new_unchecked(ExprType::Case, kept, return_type).into()
+    }
+}
+
+/// Fork: the branches that a projection over an `Expand` is the `UNION ALL` of, when
+/// `plan` is `Project (Project | Filter)* Expand`.
+///
+/// An `Expand` outputs one copy of each input row per column subset: the copy of the subset `i`
+/// holds the input columns of the subset (`NULL` for the other ones), then all the input columns,
+/// then `flag = i`. The rows of `plan` computed from the copies of the subset `i` are therefore
+/// the rows of its expressions and filters over the input of the `Expand`, with `flag` replaced
+/// by the constant `i` and the columns of the `Expand` by what they hold in that copy; and the
+/// rows of `plan` are the `UNION ALL` of these branches. A `CASE` on the flag then picks the same
+/// arm for every row of a branch (`UnionScanMergeRule` writes the branches of the union it merged
+/// that way): it is replaced by that arm, so that the branch shows the constants, the input
+/// columns and the calls of injective functions it outputs.
+///
+/// The branches are only looked at to derive unique keys and functional dependencies, with the
+/// rules of a `UNION ALL` (see [`union_discriminators`]). They are not part of the plan.
+pub fn expand_branches(plan: &PlanRef) -> Option<Vec<PlanRef>> {
+    let project = plan.as_logical_project()?;
+    expand_branches_of(project.exprs(), &project.input())
+}
+
+/// [`expand_branches`] of the projection of `exprs` over `input`.
+pub fn expand_branches_of(exprs: &[ExprImpl], input: &PlanRef) -> Option<Vec<PlanRef>> {
+    if !expand_branch_keys_enabled(&input.ctx()) {
+        return None;
+    }
+    // The expressions and the conjuncts above the node reached, over its output.
+    let mut exprs: Vec<ExprImpl> = exprs.to_vec();
+    let mut conjuncts: Vec<ExprImpl> = vec![];
+    let mut node = input.clone();
+    let expand = loop {
+        if let Some(below) = node.as_logical_project() {
+            let through = |expr: ExprImpl| {
+                SubstituteInputRef(|r: &InputRef| below.exprs()[r.index()].clone())
+                    .rewrite_expr(expr)
+            };
+            exprs = exprs.into_iter().map(&through).collect();
+            conjuncts = conjuncts.into_iter().map(&through).collect();
+            let next = below.input();
+            node = next;
+        } else if let Some(filter) = node.as_logical_filter() {
+            conjuncts.extend(filter.predicate().conjunctions.iter().cloned());
+            let next = filter.input();
+            node = next;
+        } else {
+            break node.as_logical_expand()?.clone();
+        }
+    };
+    let input = expand.input();
+    let input_len = input.schema().len();
+    let subsets = expand.column_subsets();
+    if subsets.len() < 2 {
+        return None;
+    }
+    let branches = subsets
+        .iter()
+        .enumerate()
+        .map(|(flag, subset)| {
+            let specialize = |expr: &ExprImpl| -> ExprImpl {
+                let substituted = SubstituteInputRef(|r: &InputRef| -> ExprImpl {
+                    let index = r.index();
+                    if index == 2 * input_len {
+                        ExprImpl::literal_bigint(flag as i64)
+                    } else if index >= input_len {
+                        InputRef::new(index - input_len, r.return_type()).into()
+                    } else if subset.contains(&index) {
+                        InputRef::new(index, r.return_type()).into()
+                    } else {
+                        Literal::new(None, r.return_type()).into()
+                    }
+                })
+                .rewrite_expr(expr.clone());
+                ResolveConstantCase.rewrite_expr(substituted)
+            };
+            let conjunctions: Vec<ExprImpl> = conjuncts.iter().map(specialize).collect();
+            let filtered = if conjunctions.is_empty() {
+                input.clone()
+            } else {
+                LogicalFilter::create(input.clone(), Condition { conjunctions })
+            };
+            LogicalProject::create(filtered, exprs.iter().map(specialize).collect())
+        })
+        .collect();
+    Some(branches)
+}
+
+/// Fork: the functional dependencies that a projection over an `Expand` gets from its branches
+/// (see [`expand_branches`]), as a `UNION ALL` of them would.
+pub fn expand_branch_functional_dependency(
+    exprs: &[ExprImpl],
+    input: &PlanRef,
+) -> Option<FunctionalDependencySet> {
+    let branches = expand_branches_of(exprs, input)?;
+    let discriminators = union_discriminators(&branches);
+    if discriminators.is_empty() {
+        return None;
+    }
+    Some(union_functional_dependency(&branches, &discriminators))
 }

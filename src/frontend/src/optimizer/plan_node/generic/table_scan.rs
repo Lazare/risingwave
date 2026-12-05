@@ -32,6 +32,7 @@ use crate::expr::{Expr, ExprImpl, ExprRewriter, ExprVisitor, FunctionCall, Input
 use crate::optimizer::optimizer_context::OptimizerContextRef;
 use crate::optimizer::property::{
     FunctionalDependencySet, Order, WatermarkColumns, extended_keys_enabled,
+    mv_functional_dependencies_enabled,
 };
 use crate::utils::{ColIndexMappingRewriteExt, Condition};
 
@@ -430,6 +431,30 @@ impl GenericPlanNode for TableScan {
         if !self.table_catalog.proven_unique_keys.is_empty() && extended_keys_enabled(&self.ctx) {
             for key in self.proven_unique_keys() {
                 fd.add_key(&key);
+            }
+        }
+        // Fork: the proven functional dependencies of a materialized view, when the scan outputs
+        // all their determining columns, on the determined columns that it outputs.
+        if !self.table_catalog.proven_functional_dependencies.is_empty()
+            && mv_functional_dependencies_enabled(&self.ctx)
+        {
+            let id_to_op_idx =
+                Self::get_id_to_op_idx_mapping(&self.output_col_idx, &self.table_catalog);
+            for (from, to) in &self.table_catalog.proven_functional_dependencies {
+                let Some(from) = from
+                    .iter()
+                    .map(|id| id_to_op_idx.get(id).copied())
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                let to = to
+                    .iter()
+                    .filter_map(|id| id_to_op_idx.get(id).copied())
+                    .collect::<Vec<_>>();
+                if !to.is_empty() {
+                    fd.add_functional_dependency_by_column_indices(&from, &to);
+                }
             }
         }
         fd

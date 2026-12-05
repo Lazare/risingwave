@@ -38,11 +38,13 @@ user batch_enable_distributed_dml
 user batch_enable_lookup_join
 user batch_enable_sort_agg
 user batch_exchange_buffer_max_mb
+user batch_expand_branch_keys
 user batch_expr_strict_mode
 user batch_extended_unique_keys
 user batch_factor_union_join
 user batch_fold_key_self_join
 user batch_fold_null_contradictions
+user batch_full_outer_join_keys
 user batch_group_key_star_joins
 user batch_hnsw_ef_search
 user batch_inline_values_join
@@ -52,6 +54,7 @@ user batch_limit_distinct
 user batch_merge_repeated_lookups
 user batch_merge_set_operation_filters
 user batch_merge_union_scans
+user batch_mv_functional_dependencies
 user batch_narrow_value_aggregates
 user batch_narrow_values_through_filters
 user batch_null_safe_eq_to_eq
@@ -151,11 +154,13 @@ user streaming_enable_bushy_join
 user streaming_enable_delta_join
 user streaming_enable_unaligned_join
 user streaming_exact_not_in_without_equality
+user streaming_expand_branch_keys
 user streaming_extended_unique_keys
 user streaming_factor_union_join
 user streaming_fold_key_self_join
 user streaming_fold_null_contradictions
 user streaming_force_filter_inside_join
+user streaming_full_outer_join_keys
 user streaming_group_key_star_joins
 user streaming_inline_values_join
 user streaming_join_encoding
@@ -166,6 +171,7 @@ user streaming_merge_set_operation_filters
 user streaming_merge_stacked_aggregations
 user streaming_merge_union_scans
 user streaming_mv_distribution_guard
+user streaming_mv_functional_dependencies
 user streaming_narrow_value_aggregates
 user streaming_narrow_values_through_filters
 user streaming_null_safe_eq_to_eq

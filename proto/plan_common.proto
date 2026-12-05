@@ -254,6 +254,17 @@ message Cardinality {
   // is stored as a blob by the meta node (no schema migration). A high number, apart from the
   // numbers of upstream.
   repeated ProvenUniqueKey fork_proven_unique_keys = 1001;
+  // Fork, in the cardinality of a materialized view only: functional dependencies that the planner
+  // proved for its rows when it was created. Planning metadata, like the proven unique keys.
+  repeated ProvenFunctionalDependency fork_proven_functional_dependencies = 1002;
+}
+
+// Fork: in the rows of a materialized view at every barrier, two rows that hold the same values
+// in the columns `from_column_ids` (`NULL` compared as a value; every row when empty) hold the
+// same values in the columns `to_column_ids`. By column id.
+message ProvenFunctionalDependency {
+  repeated int32 from_column_ids = 1;
+  repeated int32 to_column_ids = 2;
 }
 
 // Fork: a set of columns of a materialized view, by column id, that holds a different value in

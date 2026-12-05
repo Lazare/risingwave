@@ -1,0 +1,245 @@
+# Tests for `streaming_expand_branch_keys` and `batch_expand_branch_keys` (with the extended unique
+# keys): the branches of a `UNION ALL` over one input, which `streaming_merge_union_scans` reads
+# once through an `Expand`, are told apart as the branches of the union were, so that an
+# aggregation grouped by a unique key of the union still becomes a projection.
+# `setup_union` keeps the union (no `Expand`): the reference. `setup_off` merges the branches
+# without the variable: the aggregation is kept. `setup` merges them with the variable.
+- id: setup_union
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = false;
+    set batch_merge_union_scans = false;
+    set streaming_extended_unique_keys = true;
+    set batch_extended_unique_keys = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table s (sid int primary key, a_id varchar, x int);
+    create materialized view s1 as select a_id, max(x) as x from s group by a_id;
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+  expected_outputs: []
+- id: setup_off
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = true;
+    set batch_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set batch_extended_unique_keys = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table s (sid int primary key, a_id varchar, x int);
+    create materialized view s1 as select a_id, max(x) as x from s group by a_id;
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set batch_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = true;
+    set batch_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set batch_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    set batch_expand_branch_keys = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table s (sid int primary key, a_id varchar, x int);
+    create materialized view s1 as select a_id, max(x) as x from s group by a_id;
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+  expected_outputs: []
+- id: setup_preserve
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+  expected_outputs: []
+
+# The motivating shape: two branches of one shared input, told apart by a constant argument of an
+# injective function. Each group holds one row of one branch.
+- name: union kept - group by an injective call with a different constant argument per branch
+  before: [setup_union]
+  sql: |
+    with base as (select a.id, a.amount, a.c1, a.c2, s1.x from a join s1 on a.id = s1.a_id)
+    select bid, max(amount) as amount, max(x) as x, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount, x from base where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount, x from base where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: off - group by an injective call with a different constant argument per branch
+  before: [setup_off]
+  sql: |
+    with base as (select a.id, a.amount, a.c1, a.c2, s1.x from a join s1 on a.id = s1.a_id)
+    select bid, max(amount) as amount, max(x) as x, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount, x from base where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount, x from base where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: group by an injective call with a different constant argument per branch
+  before: [setup]
+  sql: |
+    with base as (select a.id, a.amount, a.c1, a.c2, s1.x from a join s1 on a.id = s1.a_id)
+    select bid, max(amount) as amount, max(x) as x, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount, x from base where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount, x from base where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - logical_plan
+  - optimized_logical_plan_for_stream
+  - batch_plan
+  - stream_plan
+- name: branches of a table told apart by a constant column
+  before: [setup]
+  sql: |
+    select kind, id, max(amount) as amount, count(amount) as n, sum(amount) as s from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by kind, id;
+  expected_outputs:
+  - batch_plan
+  - stream_plan
+- name: off - branches of a table told apart by a constant column
+  before: [setup_off]
+  sql: |
+    select kind, id, max(amount) as amount, count(amount) as n, sum(amount) as s from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by kind, id;
+  expected_outputs:
+  - stream_plan
+# The constant of the branch is an argument of an injective call made above the union: the call is
+# then made on a `CASE` of the flag.
+- name: injective call of the constant column of the branches, above the union
+  before: [setup]
+  sql: |
+    select hid('ns', id, array[kind]) as bid, max(amount) as amount, count(*) as n from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by hid('ns', id, array[kind]);
+  expected_outputs:
+  - stream_plan
+- name: three branches, one of them without filter
+  before: [setup]
+  sql: |
+    select kind, id, max(v) as v, count(*) as n from (
+      select 1 as kind, id, c1 as v from a where c1 > 0
+      union all
+      select 2 as kind, id, c2 as v from a where c2 > 0
+      union all
+      select 3 as kind, id, amount as v from a
+    ) u group by kind, id;
+  expected_outputs:
+  - stream_plan
+# An aggregation above another one: the lower one becomes a projection, and the upper one uses
+# the dependencies of the branches to keep `kind, id` as the only group columns.
+- name: dependencies of the branches used above
+  before: [setup]
+  sql: |
+    select kind, id, tag, count(*) as n from (
+      select 'k1' as kind, id, tag, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, tag, amount from a where c2 > 0
+    ) u group by kind, id, tag;
+  expected_outputs:
+  - stream_plan
+
+# `streaming_preserve_mv_key` keeps the aggregation that gives the view its key (the key of the
+# input, the key of the table and the flag, is not within the group key), and only that one.
+- name: preserve mv key - the top aggregation is kept
+  before: [setup_preserve]
+  sql: |
+    select bid, max(amount) as amount, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: preserve mv key - the aggregation below the top one becomes a projection
+  before: [setup_preserve]
+  sql: |
+    select amount, count(*) as n from (
+      select bid, max(amount) as amount from (
+        select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+        union all
+        select hid('ns', id, array['k2']) as bid, amount from a where c2 is not null
+      ) u group by bid
+    ) g group by amount;
+  expected_outputs:
+  - stream_plan
+- name: preserve mv key - the group key holds the key of the input
+  before: [setup_preserve]
+  sql: |
+    select kind, id, max(amount) as amount from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by kind, id;
+  expected_outputs:
+  - stream_plan
+
+# Negative cases: the aggregation is kept.
+- name: not told apart - the same constant in both branches
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k1']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: not told apart - arrays that may be equal
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount from (
+      select hid('ns', id, array['k1', c1::varchar]) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k1', c2::varchar]) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: told apart but a branch is not unique on the group columns
+  before: [setup]
+  sql: |
+    select kind, id, max(amount) as amount from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, tag as id, amount from a where c2 > 0
+    ) u group by kind, id;
+  expected_outputs:
+  - stream_plan
+- name: the group key lacks the column that tells the branches apart
+  before: [setup]
+  sql: |
+    select id, max(amount) as amount from (
+      select 'k1' as kind, id, amount from a where c1 > 0
+      union all
+      select 'k2' as kind, id, amount from a where c2 > 0
+    ) u group by id;
+  expected_outputs:
+  - stream_plan
+# An `Expand` that is not a merged union: the copies of a grouping set hold `NULL` in the columns
+# that the set leaves out. Results unchanged.
+- name: grouping sets
+  before: [setup]
+  sql: |
+    select id, tag, sum(amount) as amount from a group by grouping sets ((id), (id, tag));
+  expected_outputs:
+  - stream_plan

@@ -38,7 +38,10 @@ use crate::optimizer::plan_node::{
     LogicalAgg, LogicalFilter, LogicalJoin, LogicalProject, LogicalScan, PlanNodeId,
     PlanTreeNodeBinary, PlanTreeNodeUnary,
 };
-use crate::optimizer::property::{extended_keys_enabled, union_discriminators};
+use crate::optimizer::property::{
+    expand_branch_keys_enabled, expand_branches, extended_keys_enabled, union_discriminators,
+};
+use crate::utils::Condition;
 
 /// A set of columns on which no two rows agree. The empty set means at most one row.
 type Key = BTreeSet<usize>;
@@ -179,11 +182,42 @@ fn derive_unique_keys(plan: &PlanRef, memo: &mut HashMap<PlanNodeId, Vec<Key>>) 
         if extended_keys_enabled(&plan.ctx()) {
             keys.extend(injective_keys(project, &input_keys));
         }
+        // Fork: the columns `coalesce(l.k, r.k)` of a full outer join on `l.k = r.k`.
+        if let Some(key) = full_outer_join_coalesce_key(project.exprs(), &project.input(), memo)
+            && !keys.contains(&key)
+        {
+            keys.push(key);
+        }
+        // Fork: the keys of the `UNION ALL` of the branches of an `Expand` below.
+        if let Some(branches) = expand_branches(plan) {
+            for key in union_keys(&branches, memo) {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
         return keys;
+    }
+    if let Some(expand) = plan.as_logical_expand() {
+        // Fork: one copy of each input row per column subset, numbered by the flag (the last
+        // column): a key of the input, on the input columns that every copy holds (the second
+        // half of the output), with the flag.
+        if !expand_branch_keys_enabled(&plan.ctx()) {
+            return vec![];
+        }
+        let input_len = expand.input().schema().len();
+        return unique_keys(&expand.input(), memo)
+            .into_iter()
+            .map(|key| {
+                let mut key = shift_key(&key, input_len);
+                key.insert(2 * input_len);
+                key
+            })
+            .collect();
     }
     if let Some(union) = plan.as_logical_union() {
         return if extended_keys_enabled(&plan.ctx()) && union.all() {
-            union_keys(plan, memo)
+            union_keys(&plan.inputs(), memo)
         } else {
             vec![]
         };
@@ -416,9 +450,8 @@ fn injective_keys(project: &LogicalProject, input_keys: &[Key]) -> Vec<Key> {
 /// Fork: the keys of a `UNION ALL` whose branches a column tells apart (see
 /// `property::union_discriminators`): a key of every branch, with such a column, is a key of the
 /// union (two rows that agree on it come from the same branch).
-fn union_keys(plan: &PlanRef, memo: &mut HashMap<PlanNodeId, Vec<Key>>) -> Vec<Key> {
-    let inputs = plan.inputs().to_vec();
-    let discriminators = union_discriminators(&inputs);
+fn union_keys(inputs: &[PlanRef], memo: &mut HashMap<PlanNodeId, Vec<Key>>) -> Vec<Key> {
+    let discriminators = union_discriminators(inputs);
     if discriminators.is_empty() {
         return vec![];
     }
@@ -542,6 +575,14 @@ fn join_keys(join: &LogicalJoin, memo: &mut HashMap<PlanNodeId, Vec<Key>>) -> Ve
         // The internal columns of a semi or anti join are those of the side it keeps.
         JoinType::LeftSemi | JoinType::LeftAnti => keys.extend(left_keys.iter().cloned()),
         JoinType::RightSemi | JoinType::RightAnti => keys.extend(right_keys.iter().cloned()),
+        // Fork: the compared columns of both sides, when each side is unique on them.
+        JoinType::FullOuter => {
+            if let Some(columns) =
+                full_outer_join_columns(&left, &right, join.on(), memo).filter(|c| c.pair_is_key)
+            {
+                keys.push(columns.pair_key(left_len));
+            }
+        }
         _ => {}
     }
     let mut output_of = HashMap::new();
@@ -549,6 +590,196 @@ fn join_keys(join: &LogicalJoin, memo: &mut HashMap<PlanNodeId, Vec<Key>>) -> Ve
         output_of.entry(*internal).or_insert(output);
     }
     map_keys(keys, &output_of)
+}
+
+/// Fork: the columns that a full outer join compares, when both sides are unique on them
+/// (`streaming_full_outer_join_keys`, `batch_full_outer_join_keys`).
+struct FullOuterJoinColumns {
+    /// A compared column of the left side, and the column of the right side (among the columns
+    /// of the right side) that the condition compares it with.
+    pairs: Vec<(usize, usize)>,
+    /// Whether the compared columns of both sides are together a key of the join.
+    pair_is_key: bool,
+    /// Whether the columns `coalesce(l, r)` of all the pairs are together a key of the join.
+    coalesce_is_key: bool,
+}
+
+impl FullOuterJoinColumns {
+    /// The compared columns of both sides, as internal columns of the join.
+    fn pair_key(&self, left_len: usize) -> Key {
+        self.pairs
+            .iter()
+            .flat_map(|&(l, r)| [l, r + left_len])
+            .collect()
+    }
+}
+
+/// Whether the keys of full outer joins are derived.
+fn full_outer_join_keys_enabled(plan: &PlanRef) -> bool {
+    let ctx = plan.ctx();
+    if ctx.is_stream_prune_baseline() {
+        return false;
+    }
+    let config = ctx.session_ctx().config();
+    config.streaming_full_outer_join_keys() || config.batch_full_outer_join_keys()
+}
+
+/// Fork: what is known of the columns compared by a full outer join of `left` and `right` on
+/// `on`, when each side is unique on the columns that the condition compares with `=` or
+/// `IS NOT DISTINCT FROM` to a column of the other side (of the simple types of
+/// [`is_simple_type`]): a row of a side then matches at most one row of the other side, and is in
+/// exactly one row of the output (with its match, or with `NULL`s).
+///
+/// The output holds three kinds of rows: `(l, r)` for a match, `(l, NULL..)` and `(NULL.., r)`.
+/// Write `l.K` and `r.K` for the compared columns of a row of each side.
+///
+/// - The rows that hold a row of the left side differ on `l.K`, the other ones (`l.K` all `NULL`)
+///   differ on `r.K`. `(l.K, r.K)` is therefore a key unless a row `(l, NULL..)` whose `l.K` is
+///   all `NULL` meets a row `(NULL.., r)` whose `r.K` is all `NULL`: excluded when one compared
+///   column of one side is never `NULL` (it is then `NULL` exactly in the rows that hold no row
+///   of that side). `pair_is_key`.
+/// - `coalesce(l.K, r.K)`, column by column, is `r.K` for a match and for `(NULL.., r)`, and
+///   `l.K` for `(l, NULL..)` (for a match, the compared values are equal, and equal values of a
+///   simple type are indistinguishable). Two rows that hold a row of the right side differ on it,
+///   two rows `(l, NULL..)` too. A row `(l, NULL..)` and a row that holds `r` agree on it only if
+///   `l.K` and `r.K` are the same, `NULL` compared as a value: when the condition holds nothing
+///   but these comparisons, `l` and `r` would then match (and `l` would not be without match)
+///   unless a pair compared with `=` is `NULL` on both sides, which is excluded when one of its
+///   two columns is never `NULL`. With another conjunct in the condition, two rows with the same
+///   compared values may both be without match: not a key. `coalesce_is_key`.
+///
+/// `None` when the sides are not both unique on the compared columns, or the variable is off.
+fn full_outer_join_columns(
+    left: &PlanRef,
+    right: &PlanRef,
+    on: &Condition,
+    memo: &mut HashMap<PlanNodeId, Vec<Key>>,
+) -> Option<FullOuterJoinColumns> {
+    if !full_outer_join_keys_enabled(left) {
+        return None;
+    }
+    let left_len = left.schema().len();
+    let left_facts = column_facts(left);
+    let right_facts = column_facts(right);
+    let mut pairs = vec![];
+    let mut only_comparisons = true;
+    let mut one_side_non_null = false;
+    let mut every_pair_meets = true;
+    for conjunct in &on.conjunctions {
+        let (pair, null_safe) = match (
+            conjunct.as_eq_cond(),
+            conjunct.as_is_not_distinct_from_cond(),
+        ) {
+            (Some(pair), _) => (pair, false),
+            (None, Some(pair)) => (pair, true),
+            (None, None) => {
+                only_comparisons = false;
+                continue;
+            }
+        };
+        // Ordered by index: the first one is on the left side if the two sides differ.
+        let (first, second) = pair;
+        if !(first.index() < left_len
+            && second.index() >= left_len
+            && is_simple_type(&first.return_type())
+            && first.return_type() == second.return_type())
+        {
+            only_comparisons = false;
+            continue;
+        }
+        let (l, r) = (first.index(), second.index() - left_len);
+        let non_null = left_facts.is_non_null(l) || right_facts.is_non_null(r);
+        one_side_non_null |= non_null;
+        every_pair_meets &= null_safe || non_null;
+        if !pairs.contains(&(l, r)) {
+            pairs.push((l, r));
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    let bound_left: BTreeSet<usize> = pairs.iter().map(|&(l, _)| l).collect();
+    let bound_right: BTreeSet<usize> = pairs.iter().map(|&(_, r)| r).collect();
+    if !has_key_within(left, &bound_left, memo) || !has_key_within(right, &bound_right, memo) {
+        return None;
+    }
+    Some(FullOuterJoinColumns {
+        pairs,
+        pair_is_key: one_side_non_null,
+        coalesce_is_key: only_comparisons && every_pair_meets,
+    })
+}
+
+/// Fork: the key of a full outer join made of its compared columns of both sides, as output
+/// columns of the join, if it is one (see [`full_outer_join_columns`]) and the join outputs them
+/// all. For the functional dependencies of the join.
+pub(crate) fn full_outer_join_pair_key(
+    left: &PlanRef,
+    right: &PlanRef,
+    on: &Condition,
+    output_indices: &[usize],
+) -> Option<Vec<usize>> {
+    let columns = full_outer_join_columns(left, right, on, &mut HashMap::new())
+        .filter(|columns| columns.pair_is_key)?;
+    columns
+        .pair_key(left.schema().len())
+        .into_iter()
+        .map(|internal| output_indices.iter().position(|&o| o == internal))
+        .collect()
+}
+
+/// Fork: the output columns of a projection of `exprs` over `input` that are together a key
+/// because `input` is, below filters, a full outer join and they are the `coalesce(l.k, r.k)`
+/// (or `coalesce(r.k, l.k)`: the values are the same when both are set) of every pair of columns
+/// that it compares (see [`full_outer_join_columns`]).
+fn full_outer_join_coalesce_key(
+    exprs: &[ExprImpl],
+    input: &PlanRef,
+    memo: &mut HashMap<PlanNodeId, Vec<Key>>,
+) -> Option<Key> {
+    let mut node = input.clone();
+    while let Some(filter) = node.as_logical_filter() {
+        let next = filter.input();
+        node = next;
+    }
+    let join = node.as_logical_join()?;
+    if join.join_type() != JoinType::FullOuter {
+        return None;
+    }
+    let (left, right) = (join.left(), join.right());
+    let columns = full_outer_join_columns(&left, &right, join.on(), memo)
+        .filter(|columns| columns.coalesce_is_key)?;
+    let left_len = left.schema().len();
+    let output_of = |internal: usize| join.output_indices().iter().position(|&o| o == internal);
+    columns
+        .pairs
+        .iter()
+        .map(|&(l, r)| {
+            let pair = BTreeSet::from([output_of(l)?, output_of(r + left_len)?]);
+            exprs.iter().position(|expr| {
+                let ExprImpl::FunctionCall(call) = expr else {
+                    return false;
+                };
+                call.func_type() == ExprType::Coalesce
+                    && call.inputs().len() == 2
+                    && call
+                        .inputs()
+                        .iter()
+                        .map(|input| input.as_input_ref().map(|r| r.index()))
+                        .collect::<Option<BTreeSet<usize>>>()
+                        .is_some_and(|refs| refs == pair)
+            })
+        })
+        .collect()
+}
+
+/// [`full_outer_join_coalesce_key`], for the functional dependencies of the projection.
+pub(crate) fn full_outer_join_coalesce_key_of(
+    exprs: &[ExprImpl],
+    input: &PlanRef,
+) -> Option<Vec<usize>> {
+    full_outer_join_coalesce_key(exprs, input, &mut HashMap::new())
+        .map(|key| key.into_iter().collect())
 }
 
 /// Removes an outer join whose optional side is not used and can not multiply the rows of the

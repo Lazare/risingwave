@@ -47,6 +47,7 @@ use crate::optimizer::plan_node::{
 };
 use crate::optimizer::plan_visitor::LogicalCardinalityExt;
 use crate::optimizer::property::{Distribution, RequiredDist};
+use crate::optimizer::rule::full_outer_join_pair_key;
 use crate::utils::{ColIndexMapping, ColIndexMappingRewriteExt, Condition, ConditionDisplay};
 
 /// `LogicalJoin` combines two relations according to some condition.
@@ -101,7 +102,26 @@ impl LogicalJoin {
     }
 
     pub fn with_core(core: generic::Join<PlanRef>) -> Self {
-        let base = PlanBase::new_logical_with_core(&core);
+        // Fork: the compared columns of both sides of a full outer join whose sides are unique
+        // on them determine every column (see `full_outer_join_pair_key`).
+        let key = (core.join_type == JoinType::FullOuter)
+            .then(|| {
+                full_outer_join_pair_key(
+                    &core.left,
+                    &core.right,
+                    &core.on.as_condition(),
+                    &core.output_indices,
+                )
+            })
+            .flatten();
+        let base = match key {
+            Some(key) => {
+                let mut fd = core.functional_dependency();
+                fd.add_key(&key);
+                PlanBase::new_logical(core.ctx(), core.schema(), core.stream_key(), fd)
+            }
+            None => PlanBase::new_logical_with_core(&core),
+        };
         LogicalJoin { base, core }
     }
 
