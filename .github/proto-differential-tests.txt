@@ -1,5 +1,4 @@
 # Differential tests run by `proto-streaming-prune-check.yml`: <name> <path under e2e_test, e.g. streaming/x or batch/x> <minutes> [<node config file>].
-# Branch `proto/plan-reduction-constjoin`: only the differential tests of its rules.
-sbsj streaming/broadcast_small_join_side 90
-smdg streaming/mv_distribution_guard 45
-bcjbatch batch/broadcast_cross_join 45
+# Branch `proto/plan-reduction-constfacts`: only the differential tests of its rules.
+sbsj streaming/broadcast_small_join_side 150
+bcjbatch batch/broadcast_cross_join 60
