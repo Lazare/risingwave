@@ -96,6 +96,47 @@ CASES = [
      f"select f.k, c.rate from {FK} f right join {MAIN} c on f.one = c.one"),
     ('kept_full', 'k int, rate int',
      f"select f.k, c.rate from {FK} f full join {MAIN} c on f.one = c.one"),
+    # rc18: semi and anti joins whose equalities compare a constant of the outer side with a column
+    # that the inner side fixes to the same constant (`lo = 1`): a one-row gate. The rows of the
+    # table with `lo = 1` go from none to one, to many, and back to none over the rounds.
+    ('c1_semi', 'k int',
+     f"select f.k from {FK} f where exists (select 1 from {C} c where c.lo = 1 and c.lo = f.one)"),
+    ('c1_in', 'k int',
+     f"select f.k from {FK} f where f.one in (select lo from {C} where lo = 1)"),
+    ('c1_anti', 'k int, x int',
+     f"select f.k, f.x from {FK} f where not exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one)"),
+    ('c1_semi_outer_cond', 'k int',
+     f"select f.k from {FK} f where exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one and f.x > 3)"),
+    ('c1_anti_outer_cond', 'k int',
+     f"select f.k from {FK} f where not exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one and f.x > 3)"),
+    ('c1_semi_filter', 'k int, g int',
+     f"select f.k, f.g from {F} f where f.g = 1 and exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.g)"),
+    ('c1_semi_srf', 'k int, e int',
+     f"select u.k, u.e from (select k, unnest(array[g, x]) as e, 1 as one from {F}) u "
+     f"where exists (select 1 from {C} c where c.lo = 1 and c.lo = u.one)"),
+    # Kept: another correlated condition, another constant, a column that nothing fixes.
+    ('c1_kept_corr', 'k int',
+     f"select f.k from {FK} f where exists "
+     f"(select 1 from {C} c where c.lo = 1 and c.lo = f.one and c.rate > f.x)"),
+    ('c1_kept_other', 'k int',
+     f"select f.k from {FK} f where exists (select 1 from {C} c where c.lo = 2 and c.lo = f.one)"),
+    ('c1_kept_null', 'k int',
+     f"select f.k from {FK} f where not exists (select 1 from {C} c where c.lo = f.one)"),
+    # rc18: column facts through a set-returning function and a grouped aggregation of a constant;
+    # an aggregation of a constant without group key is NULL on an empty input (kept).
+    ('srf_left_pk', 'k int, e int, rate int',
+     f"select u.k, u.e, c.rate from (select k, generate_series(1, 2) as e, 1 as one from {F}) u "
+     f"left join {MAIN} c on u.one = c.one"),
+    ('agg_const', 'k int, rate int',
+     f"select f.k, d.rate from {FK} f join (select rate, max(1) as one from {C} "
+     f"where name in ('main', 'other') group by rate) d on f.one = d.one"),
+    ('simple_agg_const', 'k int, cnt bigint',
+     f"select f.k, m.cnt from {FK} f join (select max(1) as one, count(*) as cnt from {C}) m "
+     f"on f.one = m.one"),
 ]
 
 # Cross joins (`streaming_allow_cross_join`): (name, columns, the cross join, the same join written
@@ -148,6 +189,42 @@ CROSS = [
      f"(select name, 1 as one from {C}) c on n.one = c.one"),
 ]
 
+# Joins without equality in the branches of a union whose scans are shared
+# (`streaming_share_union_scans`): (name, columns, the query, the same query written on a constant
+# key by hand). A comparison with a one-column side of at most one row looks like a dynamic filter
+# before the stream rewrite of its inputs, but not after it when another branch of the union reads
+# the same table (its shared scan keeps the key of the table): such a join was refused as a
+# nested-loop join. Materialized with the shared scans (`_sh`), with the shared scans and the small
+# sides copied (`_shb`), and compared with the hand-written view (`_ref`) and the batch query.
+SHARED = [
+    ('sh_dyn_on', 'k int, x int',
+     f"select f.k, f.x from {F} f join (select lo - 1 as v from {C} where name = 'main') c on f.x > c.v "
+     f"union all select f.k, f.g from {F} f join (select rate from {C} where name = 'other') o "
+     f"on true where o.rate > 4",
+     f"select f.k, f.x from {FK} f join (select lo - 1 as v, 1 as one from {C} where name = 'main') c "
+     f"on f.one = c.one and f.x > c.v "
+     f"union all select f.k, f.g from {FK} f join (select rate, 1 as one from {C} where name = 'other') o "
+     f"on f.one = o.one where o.rate > 4"),
+    ('sh_dyn_where', 'k int, x int',
+     f"select f.k, f.x from {F} f join (select lo - 1 as v from {C} where name = 'main') c on true "
+     f"where f.x > c.v "
+     f"union all select f.k, f.g from {F} f join (select rate from {C} where name = 'other') o "
+     f"on true where o.rate > 4",
+     f"select f.k, f.x from {FK} f join (select lo - 1 as v, 1 as one from {C} where name = 'main') c "
+     f"on f.one = c.one where f.x > c.v "
+     f"union all select f.k, f.g from {FK} f join (select rate, 1 as one from {C} where name = 'other') o "
+     f"on f.one = o.one where o.rate > 4"),
+    ('sh_union_left', 'k int, x int',
+     f"select u.k, u.x from (select k, x from {F} where g = 1 union all select k, x from {F} where g = 2) u "
+     f"join (select lo - 1 as v from {C} where name = 'main') c on u.x > c.v "
+     f"union all select n.g, n.x from {N} n join (select rate from {C} where name = 'other') o on true",
+     f"select u.k, u.x from (select k, x, 1 as one from {F} where g = 1 union all "
+     f"select k, x, 1 as one from {F} where g = 2) u "
+     f"join (select lo - 1 as v, 1 as one from {C} where name = 'main') c on u.one = c.one and u.x > c.v "
+     f"union all select n.g, n.x from (select g, x, 1 as one from {N}) n "
+     f"join (select rate, 1 as one from {C} where name = 'other') o on n.one = o.one"),
+]
+
 out = []
 
 
@@ -189,6 +266,11 @@ def compare_all(title):
         same_rows(f"sbsj_{name}_on", f"sbsj_{name}_ref", c)
         same_rows(f"sbsj_{name}_off", f"sbsj_{name}_ref", c)
         same_rows(f"sbsj_{name}_on", f"({sql}) q", c)
+    for name, cols, sql, _ in SHARED:
+        c = columns(cols)
+        same_rows(f"sbsj_{name}_sh", f"sbsj_{name}_ref", c)
+        same_rows(f"sbsj_{name}_shb", f"sbsj_{name}_ref", c)
+        same_rows(f"sbsj_{name}_sh", f"({sql}) q", c)
 
 
 out.append("""# Differential test of `streaming_broadcast_small_join_side`: every query is materialized twice,
@@ -221,6 +303,16 @@ for variable in VARS_OFF:
     stmt(f"set {variable}")
 for name, _, _, reference in CROSS:
     stmt(f"create materialized view sbsj_{name}_ref as {reference}")
+for name, _, _, reference in SHARED:
+    stmt(f"create materialized view sbsj_{name}_ref as {reference}")
+stmt("set streaming_share_union_scans = true")
+for name, _, sql, _ in SHARED:
+    stmt(f"create materialized view sbsj_{name}_sh as {sql}")
+stmt("set streaming_broadcast_small_join_side = true")
+for name, _, sql, _ in SHARED:
+    stmt(f"create materialized view sbsj_{name}_shb as {sql}")
+stmt("set streaming_broadcast_small_join_side = false")
+stmt("set streaming_share_union_scans = false")
 stmt("set streaming_allow_cross_join = false")
 
 compare_all("After the backfill")
@@ -300,6 +392,9 @@ stmt(f"update {F} set x = 5 where k = 50")
 compare_all("After the table is emptied again")
 
 out.append("# Cleanup.\n")
+for sfx in ('sh', 'shb', 'ref'):
+    for name, _, _, _ in SHARED:
+        stmt(f"drop materialized view sbsj_{name}_{sfx}")
 for sfx in ('on', 'off', 'ref'):
     for name, _, _, _ in CROSS:
         stmt(f"drop materialized view sbsj_{name}_{sfx}")

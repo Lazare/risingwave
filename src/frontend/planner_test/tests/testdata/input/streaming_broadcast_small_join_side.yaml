@@ -331,3 +331,142 @@
     select f.k from f where f.x > (select max(rate) from c);
   expected_outputs:
   - stream_plan
+
+# rc18: a semi or anti join whose equalities all compare a constant of the outer side with a column
+# that the inner side fixes to the same constant (`s.val = 1` below the join) is uncorrelated: it
+# tests a one-row gate on the emptiness of the inner side, copied to every actor.
+- id: setup_gate
+  sql: |
+    set streaming_broadcast_small_join_side = true;
+    create table f (k int primary key, g int, x int);
+    create table s (id int primary key, val int, w int);
+  expected_outputs: []
+- id: setup_gate_off
+  sql: |
+    create table f (k int primary key, g int, x int);
+    create table s (id int primary key, val int, w int);
+  expected_outputs: []
+- name: constant correlation - an exists whose correlation is fixed to the same constant on both sides
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one);
+  expected_outputs:
+  - stream_plan
+  - stream_dist_plan
+- name: constant correlation - an in subquery on a column fixed to the constant
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where f.one in (select val from s where val = 1);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - a not exists
+  before: [setup_gate]
+  sql: |
+    select f.k, f.x from (select k, x, 1 as one from f) f where not exists (select 1 from s where s.val = 1 and s.val = f.one);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - a condition on the outer side only
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one and f.x > 3);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - the outer constant fixed by a filter of the outer side
+  before: [setup_gate]
+  sql: |
+    select f.k from f where f.g = 1 and exists (select 1 from s where s.val = 1 and s.val = f.g);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - the inner column fixed only through the outer filter
+  before: [setup_gate]
+  sql: |
+    select f.k from f where f.g = 1 and exists (select 1 from s where s.val = f.g);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - the outer constant next to a set-returning function
+  before: [setup_gate]
+  sql: |
+    select u.k, u.e from (select k, unnest(array[g, x]) as e, 1 as one from f) u where exists (select 1 from s where s.val = 1 and s.val = u.one);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, another correlated condition
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one and s.w > f.x);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, another equality
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one and s.w = f.x);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, the inner column fixed to another constant
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 2 and s.val = f.one);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, a nullable inner column that nothing fixes
+  before: [setup_gate]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = f.one);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept without the variable
+  before: [setup_gate_off]
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept with streaming_allow_cross_join alone
+  before: [setup_gate_off]
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one);
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, a left join with a large inner side
+  before: [setup_gate]
+  sql: |
+    select f.k, s.id from (select k, 1 as one from f) f left join (select id, val from s where val = 1) s on f.one = s.val;
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, a right join (the fixed side is the preserved one)
+  before: [setup_gate]
+  sql: |
+    select f.k, s.id from (select k, 1 as one from f) f right join (select id, val from s where id = 7 and val = 1) s on f.one = s.val;
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - kept, a full join
+  before: [setup_gate]
+  sql: |
+    select f.k, s.id from (select k, 1 as one from f) f full join (select id, val from s where id = 7 and val = 1) s on f.one = s.val;
+  expected_outputs:
+  - stream_plan
+- name: constant correlation - a left join with a one-row side whose column is fixed by its filter
+  before: [setup_gate]
+  sql: |
+    select f.k, s.w from (select k, 1 as one from f) f left join (select w, val from s where id = 7 and val = 1) s on f.one = s.val;
+  expected_outputs:
+  - stream_plan
+
+# rc18: column facts through a set-returning function and an aggregation of a constant.
+- name: column facts - the constant next to a set-returning function, a one-row side copied
+  before: [setup_gate]
+  sql: |
+    select u.k, u.e, s.w from (select k, generate_series(1, x) as e, 1 as one from f) u left join (select w, 1 as one from s where id = 7) s on u.one = s.one;
+  expected_outputs:
+  - stream_plan
+- name: column facts - max of a constant in a grouped aggregation of a few rows
+  before: [setup_gate]
+  sql: |
+    select f.k, d.w from (select k, 1 as one from f) f join (select w, max(1) as one from s where id in (1, 2) group by w) d on f.one = d.one;
+  expected_outputs:
+  - stream_plan
+- name: column facts - kept, max of a constant without group key (NULL on an empty input)
+  before: [setup_gate]
+  sql: |
+    select f.k, m.n from (select k, 1 as one from f) f join (select max(1) as one, count(*) as n from s) m on f.one = m.one;
+  expected_outputs:
+  - stream_plan

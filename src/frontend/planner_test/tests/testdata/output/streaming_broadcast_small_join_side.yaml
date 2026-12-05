@@ -894,3 +894,473 @@
                 └─StreamHashAgg { group_key: [_vnode], aggs: [max(c.rate), count] }
                   └─StreamProject { exprs: [c.rate, c.name, Vnode(c.name) as _vnode] }
                     └─StreamTableScan { table: c, columns: [c.rate, c.name], stream_scan_type: SnapshotBackfill, stream_key: [c.name], pk: [name], dist: UpstreamHashShard(c.name) }
+- id: setup_gate
+  sql: |
+    set streaming_broadcast_small_join_side = true;
+    create table f (k int primary key, g int, x int);
+    create table s (id int primary key, val int, w int);
+- id: setup_gate_off
+  sql: |
+    create table f (k int primary key, g int, x int);
+    create table s (id int primary key, val int, w int);
+- name: constant correlation - an exists whose correlation is fixed to the same constant on both sides
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+  stream_dist_plan: |+
+    Fragment 0
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └── StreamExchange Hash([0]) from 1
+
+    Fragment 1
+    StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+    ├── tables: [ HashJoinLeft: 0, HashJoinDegreeLeft: 1, HashJoinRight: 2, HashJoinDegreeRight: 3 ]
+    ├── StreamExchange Hash([3]) from 2
+    └── StreamExchange Hash([1]) from 3
+
+    Fragment 2
+    StreamProject { exprs: [f.k, 1:Int32, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+    └── StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        ├── tables: [ StreamScan: 4 ]
+        ├── Upstream
+        └── BatchPlanNode
+
+    Fragment 3
+    StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+    └── StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+        └── StreamProject { exprs: [1:Int32], noop_update_hint: true }
+            └── StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                └── StreamProject { exprs: [sum0(count)] }
+                    └── StreamSimpleAgg [append_only] { aggs: [sum0(count), count] } { tables: [ SimpleAggState: 5 ] }
+                        └── StreamExchange Single from 4
+
+    Fragment 4
+    StreamStatelessSimpleAgg { aggs: [count] }
+    └── StreamFilter { predicate: (s.val = 1:Int32) }
+        └── StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+            ├── tables: [ StreamScan: 6 ]
+            ├── Upstream
+            └── BatchPlanNode
+
+    Table 0
+    ├── columns: [ f_k, 1:Int32, 1:Int32_0, $expr1, _rw_timestamp ]
+    ├── primary key: [ $3 ASC, $0 ASC ]
+    ├── value indices: [ 0, 1, 2, 3 ]
+    ├── distribution key: [ 3 ]
+    └── read pk prefix len hint: 1
+
+    Table 1
+    ├── columns: [ $expr1, f_k, _degree, _rw_timestamp ]
+    ├── primary key: [ $0 ASC, $1 ASC ]
+    ├── value indices: [ 2 ]
+    ├── distribution key: [ 0 ]
+    └── read pk prefix len hint: 1
+
+    Table 2
+    ├── columns: [ 1:Int32, _rw_projected_row_id, _rw_timestamp ]
+    ├── primary key: [ $1 ASC ]
+    ├── value indices: [ 0, 1 ]
+    ├── distribution key: [ 1 ]
+    └── read pk prefix len hint: 1
+
+    Table 3
+    ├── columns: [ _rw_projected_row_id, _degree, _rw_timestamp ]
+    ├── primary key: [ $0 ASC ]
+    ├── value indices: [ 1 ]
+    ├── distribution key: [ 0 ]
+    └── read pk prefix len hint: 1
+
+    Table 4
+    ├── columns: [ vnode, epoch, row_count, is_epoch_finished, k, _rw_timestamp ]
+    ├── primary key: [ $0 ASC ]
+    ├── value indices: [ 1, 2, 3, 4 ]
+    ├── distribution key: [ 0 ]
+    ├── read pk prefix len hint: 1
+    └── vnode column idx: 0
+
+    Table 5 { columns: [ sum0(count), count, _rw_timestamp ], primary key: [], value indices: [ 0, 1 ], distribution key: [], read pk prefix len hint: 0 }
+
+    Table 6
+    ├── columns: [ vnode, epoch, row_count, is_epoch_finished, id, _rw_timestamp ]
+    ├── primary key: [ $0 ASC ]
+    ├── value indices: [ 1, 2, 3, 4 ]
+    ├── distribution key: [ 0 ]
+    ├── read pk prefix len hint: 1
+    └── vnode column idx: 0
+
+    Table 4294967294 { columns: [ k, _rw_timestamp ], primary key: [ $0 ASC ], value indices: [ 0 ], distribution key: [ 0 ], read pk prefix len hint: 1 }
+
+- name: constant correlation - an in subquery on a column fixed to the constant
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where f.one in (select val from s where val = 1);
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - a not exists
+  before:
+  - setup_gate
+  sql: |
+    select f.k, f.x from (select k, x, 1 as one from f) f where not exists (select 1 from s where s.val = 1 and s.val = f.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, x], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftAnti, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k, f.x] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, f.x, 1:Int32, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - a condition on the outer side only
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one and f.x > 3);
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamFilter { predicate: (f.x > 3:Int32) }
+        │     └─StreamTableScan { table: f, columns: [f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - the outer constant fixed by a filter of the outer side
+  before:
+  - setup_gate
+  sql: |
+    select f.k from f where f.g = 1 and exists (select 1 from s where s.val = 1 and s.val = f.g);
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, f.g, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamFilter { predicate: (f.g = 1:Int32) }
+        │     └─StreamTableScan { table: f, columns: [f.k, f.g], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - the inner column fixed only through the outer filter
+  before:
+  - setup_gate
+  sql: |
+    select f.k from f where f.g = 1 and exists (select 1 from s where s.val = f.g);
+  stream_plan: |-
+    StreamMaterialize { columns: [k], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, f.g, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamFilter { predicate: (f.g = 1:Int32) }
+        │     └─StreamTableScan { table: f, columns: [f.k, f.g], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - the outer constant next to a set-returning function
+  before:
+  - setup_gate
+  sql: |
+    select u.k, u.e from (select k, unnest(array[g, x]) as e, 1 as one from f) u where exists (select 1 from s where s.val = 1 and s.val = u.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, e, _rw_projected_row_id(hidden)], stream_key: [k, _rw_projected_row_id], pk_columns: [k, _rw_projected_row_id], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, _rw_projected_row_id) }
+      └─StreamHashJoin { type: LeftSemi, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k, Unnest(Array($1, $2)), _rw_projected_row_id] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [_rw_projected_row_id, f.k, Unnest(Array($1, $2)), 1:Int32, 1:Int32, VnodeUser(256:Int32, f.k, _rw_projected_row_id)::Int64 as $expr1] }
+        │   └─StreamProjectSet { select_list: [$0, Unnest(Array($1, $2)), 1:Int32] }
+        │     └─StreamTableScan { table: f, columns: [f.k, f.g, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [1:Int32, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [1:Int32], noop_update_hint: true }
+                └─StreamFilter { predicate: (sum0(count) > 0:Int64) }
+                  └─StreamProject { exprs: [sum0(count)] }
+                    └─StreamSimpleAgg [append_only] { aggs: [sum0(count), count] }
+                      └─StreamExchange { dist: Single }
+                        └─StreamStatelessSimpleAgg { aggs: [count] }
+                          └─StreamFilter { predicate: (s.val = 1:Int32) }
+                            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept, another correlated condition
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one and s.w > f.x);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, 1:Int32(hidden)], stream_key: [k, 1:Int32], pk_columns: [k, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
+      └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = s.val AND (s.w > f.x), output: [f.k, 1:Int32] }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, f.x, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(s.val) }
+          └─StreamFilter { predicate: (s.val = 1:Int32) }
+            └─StreamTableScan { table: s, columns: [s.val, s.w, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept, another equality
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one and s.w = f.x);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, 1:Int32(hidden), f.x(hidden)], stream_key: [k, 1:Int32, f.x], pk_columns: [k, 1:Int32, f.x], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32, f.x) }
+      └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = s.val AND f.x = s.w, output: [f.k, 1:Int32, f.x] }
+        ├─StreamExchange { dist: HashShard(1:Int32, f.x) }
+        │ └─StreamProject { exprs: [f.k, f.x, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(s.val, s.w) }
+          └─StreamFilter { predicate: (s.val = 1:Int32) }
+            └─StreamTableScan { table: s, columns: [s.val, s.w, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept, the inner column fixed to another constant
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 2 and s.val = f.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, _row_id(hidden)], stream_key: [_row_id], pk_columns: [_row_id], pk_conflict: NoCheck }
+    └─StreamValues { rows: [] }
+- name: constant correlation - kept, a nullable inner column that nothing fixes
+  before:
+  - setup_gate
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = f.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, 1:Int32(hidden)], stream_key: [k, 1:Int32], pk_columns: [k, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
+      └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = s.val, output: all }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(s.val) }
+          └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept without the variable
+  before:
+  - setup_gate_off
+  sql: |
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, 1:Int32(hidden)], stream_key: [k, 1:Int32], pk_columns: [k, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
+      └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = s.val, output: all }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(s.val) }
+          └─StreamFilter { predicate: (s.val = 1:Int32) }
+            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept with streaming_allow_cross_join alone
+  before:
+  - setup_gate_off
+  sql: |
+    set streaming_allow_cross_join = true;
+    select f.k from (select k, x, 1 as one from f) f where exists (select 1 from s where s.val = 1 and s.val = f.one);
+  stream_plan: |-
+    StreamMaterialize { columns: [k, 1:Int32(hidden)], stream_key: [k, 1:Int32], pk_columns: [k, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
+      └─StreamHashJoin { type: LeftSemi, predicate: 1:Int32 = s.val, output: all }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(s.val) }
+          └─StreamFilter { predicate: (s.val = 1:Int32) }
+            └─StreamTableScan { table: s, columns: [s.val, s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept, a left join with a large inner side
+  before:
+  - setup_gate
+  sql: |
+    select f.k, s.id from (select k, 1 as one from f) f left join (select id, val from s where val = 1) s on f.one = s.val;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, id, 1:Int32(hidden)], stream_key: [k, id, 1:Int32], pk_columns: [k, id, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, s.id, 1:Int32) }
+      └─StreamHashJoin { type: LeftOuter, predicate: 1:Int32 = s.val, output: [f.k, s.id, 1:Int32] }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(s.val) }
+          └─StreamFilter { predicate: (s.val = 1:Int32) }
+            └─StreamTableScan { table: s, columns: [s.id, s.val], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - kept, a right join (the fixed side is the preserved one)
+  before:
+  - setup_gate
+  sql: |
+    select f.k, s.id from (select k, 1 as one from f) f right join (select id, val from s where id = 7 and val = 1) s on f.one = s.val;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, id, s.val(hidden)], stream_key: [id, k, s.val], pk_columns: [id, k, s.val], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, s.id, s.val) }
+      └─StreamHashJoin { type: LeftOuter, predicate: s.val = 1:Int32, output: [f.k, s.id, s.val] }
+        ├─StreamExchange { dist: HashShard(s.val) }
+        │ └─StreamFilter { predicate: (s.id = 7:Int32) AND (s.val = 1:Int32) }
+        │   └─StreamTableScan { table: s, columns: [s.id, s.val], pk_scan_range: id = Some(Int32(7)), stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+        └─StreamExchange { dist: HashShard(1:Int32) }
+          └─StreamProject { exprs: [f.k, 1:Int32] }
+            └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+- name: constant correlation - kept, a full join
+  before:
+  - setup_gate
+  sql: |
+    select f.k, s.id from (select k, 1 as one from f) f full join (select id, val from s where id = 7 and val = 1) s on f.one = s.val;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, id, 1:Int32(hidden), s.val(hidden)], stream_key: [k, id, 1:Int32, s.val], pk_columns: [k, id, 1:Int32, s.val], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, s.id, 1:Int32, s.val) }
+      └─StreamFilter { predicate: ((IsNotNull(f.k) OR IsNotNull(s.id)) OR (IsNotNull(1:Int32) OR IsNotNull(s.val))) }
+        └─StreamHashJoin { type: FullOuter, predicate: 1:Int32 = s.val, output: [f.k, s.id, 1:Int32, s.val] }
+          ├─StreamExchange { dist: HashShard(1:Int32) }
+          │ └─StreamProject { exprs: [f.k, 1:Int32] }
+          │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+          └─StreamExchange { dist: HashShard(s.val) }
+            └─StreamFilter { predicate: (s.id = 7:Int32) AND (s.val = 1:Int32) }
+              └─StreamTableScan { table: s, columns: [s.id, s.val], pk_scan_range: id = Some(Int32(7)), stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: constant correlation - a left join with a one-row side whose column is fixed by its filter
+  before:
+  - setup_gate
+  sql: |
+    select f.k, s.w from (select k, 1 as one from f) f left join (select w, val from s where id = 7 and val = 1) s on f.one = s.val;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, w], stream_key: [k], pk_columns: [k], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k) }
+      └─StreamHashJoin { type: LeftOuter, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k, s.w] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [s.w, s.val, s.id, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, $1, $2, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [s.w, s.val, s.id] }
+                └─StreamFilter { predicate: (s.id = 7:Int32) AND (s.val = 1:Int32) }
+                  └─StreamTableScan { table: s, columns: [s.val, s.w, s.id], pk_scan_range: id = Some(Int32(7)), stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: column facts - the constant next to a set-returning function, a one-row side copied
+  before:
+  - setup_gate
+  sql: |
+    select u.k, u.e, s.w from (select k, generate_series(1, x) as e, 1 as one from f) u left join (select w, 1 as one from s where id = 7) s on u.one = s.one;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, e, w, _rw_projected_row_id(hidden)], stream_key: [k, _rw_projected_row_id], pk_columns: [k, _rw_projected_row_id], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, _rw_projected_row_id) }
+      └─StreamHashJoin { type: LeftOuter, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k, GenerateSeries(1:Int32, $1), s.w, _rw_projected_row_id] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [_rw_projected_row_id, f.k, GenerateSeries(1:Int32, $1), 1:Int32, VnodeUser(256:Int32, f.k, _rw_projected_row_id)::Int64 as $expr1] }
+        │   └─StreamProjectSet { select_list: [$0, GenerateSeries(1:Int32, $1), 1:Int32] }
+        │     └─StreamTableScan { table: f, columns: [f.k, f.x], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [s.w, 1:Int32, s.id, _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, $1, $2, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [s.w, 1:Int32, s.id] }
+                └─StreamFilter { predicate: (s.id = 7:Int32) }
+                  └─StreamTableScan { table: s, columns: [s.w, s.id], pk_scan_range: id = Some(Int32(7)), stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: column facts - max of a constant in a grouped aggregation of a few rows
+  before:
+  - setup_gate
+  sql: |
+    select f.k, d.w from (select k, 1 as one from f) f join (select w, max(1) as one from s where id in (1, 2) group by w) d on f.one = d.one;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, w], stream_key: [k, w], pk_columns: [k, w], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, s.w) }
+      └─StreamHashJoin { type: Inner, predicate: $expr1 = _rw_projected_row_id, broadcast: right, output: [f.k, s.w] }
+        ├─StreamExchange { dist: HashShard($expr1) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32, VnodeUser(256:Int32, f.k)::Int64 as $expr1] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(_rw_projected_row_id) }
+          └─StreamProject { exprs: [s.w, max(1:Int32), _rw_projected_row_id] }
+            └─StreamProjectSet { select_list: [$0, $1, GenerateSeries(0:Int64, 255:Int64)] }
+              └─StreamProject { exprs: [s.w, max(1:Int32)] }
+                └─StreamHashAgg { group_key: [s.w], aggs: [max(1:Int32), count] }
+                  └─StreamExchange { dist: HashShard(s.w) }
+                    └─StreamProject { exprs: [s.w, 1:Int32, s.id, $src] }
+                      └─StreamUnion { all: true }
+                        ├─StreamExchange { dist: HashShard(s.id, 0:Int32) }
+                        │ └─StreamProject { exprs: [s.w, s.id, 0:Int32] }
+                        │   └─StreamFilter { predicate: (s.id = 1:Int32) }
+                        │     └─StreamTableScan { table: s, columns: [s.w, s.id], pk_scan_range: id = Some(Int32(1)), stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+                        └─StreamExchange { dist: HashShard(s.id, 1:Int32) }
+                          └─StreamProject { exprs: [s.w, s.id, 1:Int32] }
+                            └─StreamFilter { predicate: (s.id = 2:Int32) }
+                              └─StreamTableScan { table: s, columns: [s.w, s.id], pk_scan_range: id = Some(Int32(2)), stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }
+- name: column facts - kept, max of a constant without group key (NULL on an empty input)
+  before:
+  - setup_gate
+  sql: |
+    select f.k, m.n from (select k, 1 as one from f) f join (select max(1) as one, count(*) as n from s) m on f.one = m.one;
+  stream_plan: |-
+    StreamMaterialize { columns: [k, n, 1:Int32(hidden)], stream_key: [k, 1:Int32], pk_columns: [k, 1:Int32], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(f.k, 1:Int32) }
+      └─StreamHashJoin { type: Inner, predicate: 1:Int32 = max(max(1:Int32)), output: [f.k, sum0(count), 1:Int32] }
+        ├─StreamExchange { dist: HashShard(1:Int32) }
+        │ └─StreamProject { exprs: [f.k, 1:Int32] }
+        │   └─StreamTableScan { table: f, columns: [f.k], stream_scan_type: SnapshotBackfill, stream_key: [f.k], pk: [k], dist: UpstreamHashShard(f.k) }
+        └─StreamExchange { dist: HashShard(max(max(1:Int32))) }
+          └─StreamProject { exprs: [max(max(1:Int32)), sum0(count)] }
+            └─StreamSimpleAgg { aggs: [max(max(1:Int32)), sum0(count), count] }
+              └─StreamExchange { dist: Single }
+                └─StreamHashAgg { group_key: [_vnode], aggs: [max(1:Int32), count] }
+                  └─StreamProject { exprs: [1:Int32, s.id, Vnode(s.id) as _vnode] }
+                    └─StreamTableScan { table: s, columns: [s.id], stream_scan_type: SnapshotBackfill, stream_key: [s.id], pk: [id], dist: UpstreamHashShard(s.id) }

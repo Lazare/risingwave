@@ -542,7 +542,7 @@
     LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.y, t.k, sum(Unnest($0))] }
     ├─LogicalScan { table: t, columns: [t.x, t.y, t.k] }
     └─LogicalAgg { group_key: [t.x, t.k], aggs: [sum(Unnest($0))] }
-      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.k, Unnest($0)] }
+      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND (t.k = t.k), output: [t.x, t.k, Unnest($0)] }
         ├─LogicalScan { table: t, columns: [t.x, t.k] }
         └─LogicalProject { exprs: [t.x, t.k, Unnest($0)] }
           └─LogicalProjectSet { select_list: [$0, $1, Unnest($0)] }
@@ -551,7 +551,7 @@
     LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.y, t.k, sum(Unnest($0))] }
     ├─LogicalScan { table: t, columns: [t.x, t.y, t.k] }
     └─LogicalAgg { group_key: [t.x, t.k], aggs: [sum(Unnest($0))] }
-      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND IsNotDistinctFrom(t.k, t.k), output: [t.x, t.k, Unnest($0)] }
+      └─LogicalJoin { type: LeftOuter, on: IsNotDistinctFrom(t.x, t.x) AND (t.k = t.k), output: [t.x, t.k, Unnest($0)] }
         ├─LogicalScan { table: t, columns: [t.x, t.k] }
         └─LogicalProject { exprs: [t.x, t.k, Unnest($0)] }
           └─LogicalProjectSet { select_list: [$0, $1, Unnest($0)] }
@@ -1221,7 +1221,7 @@
                         │         └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
                         └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey) }
                           └─BatchProject { exprs: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name, 1:Int32] }
-                            └─BatchHashJoin { type: LeftOuter, predicate: GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) IS NOT DISTINCT FROM GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) AND pg_constraint.conrelid IS NOT DISTINCT FROM pg_constraint.conrelid AND pg_constraint.confrelid = pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name] }
+                            └─BatchHashJoin { type: LeftOuter, predicate: GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) IS NOT DISTINCT FROM GenerateSeries(1:Int32, ArrayLength($3, 1:Int32)) AND pg_constraint.conrelid = pg_constraint.conrelid AND pg_constraint.confrelid = pg_constraint.confrelid AND pg_constraint.conkey IS NOT DISTINCT FROM pg_constraint.conkey AND pg_constraint.confkey IS NOT DISTINCT FROM pg_constraint.confkey, output: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, rw_columns.name] }
                               ├─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))) }
                               │ └─BatchProjectSet { select_list: [$0, $1, $2, $3, GenerateSeries(1:Int32, ArrayLength($3, 1:Int32))] }
                               │   └─BatchHashAgg { group_key: [pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], aggs: [] }
@@ -1258,7 +1258,7 @@
                                     │               │     └─BatchFilter { predicate: IsNotNull(rw_schemas.id) AND (rw_schemas.name = 'public':Varchar) }
                                     │               │       └─BatchSysScan { table: rw_schemas, columns: [rw_schemas.id, rw_schemas.name], distribution: Single }
                                     │               └─BatchExchange { order: [], dist: HashShard(pg_constraint.conrelid) }
-                                    │                 └─BatchFilter { predicate: IsNotNull(pg_constraint.conrelid) AND IsNotNull(pg_constraint.confrelid) AND (pg_constraint.contype = 'f':Varchar) }
+                                    │                 └─BatchFilter { predicate: IsNotNull(pg_constraint.confrelid) AND IsNotNull(pg_constraint.conrelid) AND (pg_constraint.contype = 'f':Varchar) }
                                     │                   └─BatchSysScan { table: pg_constraint, columns: [pg_constraint.contype, pg_constraint.conrelid, pg_constraint.confrelid, pg_constraint.conkey, pg_constraint.confkey], distribution: Single }
                                     └─BatchExchange { order: [], dist: HashShard(rw_columns.relation_id, $expr5) }
                                       └─BatchProject { exprs: [rw_columns.relation_id, rw_columns.name, rw_columns.position::Int16 as $expr5] }

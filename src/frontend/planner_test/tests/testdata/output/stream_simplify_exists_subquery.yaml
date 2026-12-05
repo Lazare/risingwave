@@ -274,7 +274,7 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, t.k(hidden)], stream_key: [id, t.k], pk_columns: [id, t.k], pk_conflict: NoCheck }
     └─StreamExchange { dist: HashShard(t.id, t.k) }
-      └─StreamHashJoin { type: LeftSemi, predicate: t.k IS NOT DISTINCT FROM u.k, output: all }
+      └─StreamHashJoin { type: LeftSemi, predicate: t.k = u.k, output: all }
         ├─StreamExchange { dist: HashShard(t.k) }
         │ └─StreamTableScan { table: t, columns: [t.id, t.k], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
         └─StreamProject { exprs: [u.k] }
