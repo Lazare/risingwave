@@ -934,6 +934,14 @@ pub struct SessionConfig {
     #[parameter(default = false, flags = "SESSION_INIT")]
     streaming_reduce_stream_key_with_exchange: bool,
 
+    // `rule::with_stream_key_without_constants` (`streaming_reduce_join_stream_key`).
+    /// In the plan of a new streaming job, a side of a join whose stream key holds, besides its
+    /// join columns, only columns fixed to a constant (a table read with `id = 'x'` on its key) is
+    /// keyed by its join columns: the join, and the jobs that read a view made of it, no longer
+    /// carry the key columns of that side in their stream key. Defaults to false.
+    #[parameter(default = false, flags = "SESSION_INIT")]
+    streaming_reduce_join_stream_key: bool,
+
     // `StreamMaterialize::rewrite_input` (`streaming_mv_distribution_guard`).
     /// In the plan of a new materialized view whose rows keep the hash distribution of a join
     /// through projections, filters and other row-wise operators, shuffle them by the stream key

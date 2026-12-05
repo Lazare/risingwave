@@ -42,13 +42,15 @@
 use std::collections::BTreeSet;
 
 use fixedbitset::FixedBitSet;
+use risingwave_pb::plan_common::JoinType;
 
 use super::column_facts_simplify_rule::column_facts;
+use super::never_true_predicate_rule::is_simple_type;
 use super::prelude::PlanRef;
 use crate::expr::{ExprImpl, ExprRewriter, InputRef, message_determined_columns};
 use crate::optimizer::optimizer_context::OptimizerContextRef;
 use crate::optimizer::plan_node::generic::GenericPlanRef;
-use crate::optimizer::plan_node::{LogicalProject, PlanTreeNodeUnary};
+use crate::optimizer::plan_node::{LogicalProject, PlanTreeNodeBinary, PlanTreeNodeUnary};
 use crate::optimizer::property::{expand_branches_unchecked, union_discriminators};
 use crate::utils::Substitute;
 
@@ -58,6 +60,18 @@ type Columns = BTreeSet<usize>;
 /// plan reductions to find the key that the view would have).
 pub(crate) fn reduce_stream_key_enabled(ctx: &OptimizerContextRef) -> bool {
     ctx.session_ctx().config().streaming_reduce_stream_key() && !ctx.is_stream_prune_baseline()
+}
+
+/// The columns of a logical plan that hold one constant in every row, of the simple types whose
+/// equal values are indistinguishable (see `is_simple_type`): such a column tells no two messages
+/// apart, in a stream key or in the key of a state table.
+pub(crate) fn message_constant_columns(plan: &PlanRef) -> BTreeSet<usize> {
+    let schema = plan.schema();
+    column_facts(plan)
+        .constant_columns()
+        .into_iter()
+        .filter(|&column| is_simple_type(&schema[column].data_type))
+        .collect()
 }
 
 /// The input columns that the given output columns of a projection determine, message by message.
@@ -102,12 +116,12 @@ fn collapsed_project(plan: &PlanRef) -> Option<(Vec<ExprImpl>, PlanRef)> {
 /// With `rewritten`, `plan` is a plan rewritten for streaming, whose nodes hold their actual
 /// stream keys. Without it, `plan` is a logical plan before that rewrite, in which the stream key
 /// of a union and of the nodes above it is not known yet: the answer is then a prediction, made
-/// through projections, filters, shared sub-plans and unions down to scans (the key of the
-/// table) and aggregations (the group key), and `false` for anything else. A prediction only
+/// through projections, filters, shared sub-plans, unions and inner or left outer joins down to
+/// scans (the key of the table) and aggregations (the group key), and `false` for anything else. A prediction only
 /// decides whether an operator is kept for the key that it gives (`key_operator_guard`); the
 /// stream key itself is only ever reduced from the answer on the rewritten plan.
 pub(crate) fn key_determined(plan: &PlanRef, columns: &Columns, rewritten: bool) -> bool {
-    let constants = column_facts(plan).constant_columns();
+    let constants = message_constant_columns(plan);
     let covered = |key: &[usize]| {
         key.iter()
             .all(|column| columns.contains(column) || constants.contains(column))
@@ -197,7 +211,7 @@ pub(crate) fn key_determined(plan: &PlanRef, columns: &Columns, rewritten: bool)
         return branches.iter().all(|(exprs, branch_input)| {
             let input_len = branch_input.schema().len();
             let determined = determined_inputs(exprs, columns, input_len);
-            let branch_constants = column_facts(branch_input).constant_columns();
+            let branch_constants = message_constant_columns(branch_input);
             key_determined(branch_input, &determined, true)
                 && key.iter().all(|&column| {
                     let expr = &exprs[column];
@@ -214,6 +228,46 @@ pub(crate) fn key_determined(plan: &PlanRef, columns: &Columns, rewritten: bool)
     }
     if rewritten {
         return false;
+    }
+    if let Some(join) = plan.as_logical_join() {
+        // The stream key of an inner or left outer join holds the stream key of its left side,
+        // its left join columns, and the stream key of its right side unless that one is within
+        // the right join columns.
+        if !matches!(join.join_type(), JoinType::Inner | JoinType::LeftOuter) {
+            return false;
+        }
+        let (left, right) = (join.left(), join.right());
+        let left_len = left.schema().len();
+        let mut left_columns = Columns::new();
+        let mut right_columns = Columns::new();
+        for (output, &internal) in join.output_indices().iter().enumerate() {
+            if columns.contains(&output) || constants.contains(&output) {
+                if internal < left_len {
+                    left_columns.insert(internal);
+                } else {
+                    right_columns.insert(internal - left_len);
+                }
+            }
+        }
+        let pairs = join.eq_indexes();
+        if pairs.is_empty() {
+            return false;
+        }
+        // In the rows of an inner join, two compared columns hold the same value.
+        if join.join_type() == JoinType::Inner {
+            for &(l, r) in &pairs {
+                if left_columns.contains(&l) {
+                    right_columns.insert(r);
+                } else if right_columns.contains(&r) {
+                    left_columns.insert(l);
+                }
+            }
+        }
+        let right_join_columns: Columns = pairs.iter().map(|&(_, r)| r).collect();
+        return pairs.iter().all(|(l, _)| left_columns.contains(l))
+            && key_determined(&left, &left_columns, false)
+            && (key_determined(&right, &right_columns, false)
+                || key_determined(&right, &right_join_columns, false));
     }
     if let Some(scan) = plan.as_logical_scan() {
         // The key of the table, on the columns that the scan outputs.
@@ -232,6 +286,54 @@ pub(crate) fn key_determined(plan: &PlanRef, columns: &Columns, rewritten: bool)
             && covered(&(0..group_key_len).collect::<Vec<_>>());
     }
     false
+}
+
+/// `streaming_reduce_join_stream_key`: `plan`, a side of a join rewritten for streaming, keyed by
+/// its stream key without the columns that hold one constant in every row, when that key is then
+/// within the columns `join_columns` that the join compares; `plan` itself otherwise.
+///
+/// A column that holds the same value in every message does not tell two messages apart: the
+/// key without it has the same classes of messages, hence the same order guarantees (and the
+/// messages of every value still come from one actor). The join then finds the stream key of
+/// this side within its join key, and replaces it with the join columns of the other side, as it
+/// does for any side keyed by its join columns: at every instant at most one row of this side is
+/// live for a value of the join columns, in the actor of that value, and the changes of that row
+/// arrive in order.
+///
+/// The new key is carried by a projection of all the columns (see
+/// `generic::Project::reduced_stream_key`).
+pub(crate) fn with_stream_key_without_constants(plan: PlanRef, join_columns: &[usize]) -> PlanRef {
+    let ctx = plan.ctx();
+    if !ctx
+        .session_ctx()
+        .config()
+        .streaming_reduce_join_stream_key()
+        || ctx.is_stream_prune_baseline()
+    {
+        return plan;
+    }
+    let Some(key) = plan.stream_key() else {
+        return plan;
+    };
+    let constants = message_constant_columns(&plan);
+    let reduced: Vec<usize> = key
+        .iter()
+        .copied()
+        .filter(|column| !constants.contains(column))
+        .collect();
+    if reduced.len() == key.len() || !reduced.iter().all(|column| join_columns.contains(column)) {
+        return plan;
+    }
+    let exprs = plan
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(column, field)| InputRef::new(column, field.data_type()).into())
+        .collect();
+    LogicalProject::new(plan, exprs)
+        .with_reduced_stream_key(reduced)
+        .into()
 }
 
 /// The plan of a materialized view with a reduced stream key, and for each column of `plan` the
@@ -269,6 +371,7 @@ pub(crate) fn reduce_top_stream_key(
 ) -> Option<ReducedPlan> {
     let key: Vec<usize> = plan.stream_key()?.to_vec();
     let visible: Vec<usize> = out_fields.ones().collect();
+    let constants = message_constant_columns(plan);
     // The columns of the new plan: the visible ones, then the ones to keep besides.
     let mut kept = visible.clone();
     for &column in keep {
@@ -276,7 +379,6 @@ pub(crate) fn reduce_top_stream_key(
             kept.push(column);
         }
     }
-    let constants = column_facts(plan).constant_columns();
     let old_key: Columns = key.iter().copied().collect();
 
     let mut candidates: Vec<Columns> = vec![];

@@ -4,3 +4,4 @@ keyred streaming/key_reduction 90
 rsk streaming/reduce_stream_key 90
 euk streaming/extended_unique_keys 60
 unionscans streaming/merge_union_scans 60
+rjk streaming/reduce_join_stream_key 90

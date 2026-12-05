@@ -192,6 +192,7 @@ user streaming_prune_null_union_branches
 user streaming_push_agg_below_join
 user streaming_push_filters_below_group_topn
 user streaming_reduce_group_keys
+user streaming_reduce_join_stream_key
 user streaming_reduce_outer_joins
 user streaming_reduce_stream_key
 user streaming_reduce_stream_key_with_exchange

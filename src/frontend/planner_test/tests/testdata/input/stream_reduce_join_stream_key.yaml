@@ -1,0 +1,132 @@
+# Tests for `streaming_reduce_join_stream_key`: a side of a join whose stream key holds, besides
+# its join columns, only columns fixed to a constant is keyed by its join columns, so that the
+# join keeps none of the key columns of that side in its stream key. With
+# `streaming_reduce_stream_key`, a view made of such a join is keyed by its natural key, and the
+# views that read it by theirs.
+- id: setup_off
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    create table t (id varchar primary key, d_id int, v int, c1 int, c2 int);
+    create table cfg (configuration_id varchar primary key, config varchar);
+    create table d (part varchar, id int, label varchar, primary key (part, id));
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create materialized view ts as select t.id, t.v, t.c1, t.c2, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where configuration_id = 'x') c on t.one = c.one;
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    set streaming_reduce_join_stream_key = true;
+    create table t (id varchar primary key, d_id int, v int, c1 int, c2 int);
+    create table cfg (configuration_id varchar primary key, config varchar);
+    create table d (part varchar, id int, label varchar, primary key (part, id));
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create materialized view ts as select t.id, t.v, t.c1, t.c2, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where configuration_id = 'x') c on t.one = c.one;
+  expected_outputs: []
+- id: setup_all
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    set streaming_reduce_join_stream_key = true;
+    set streaming_reduce_stream_key = true;
+    create table t (id varchar primary key, d_id int, v int, c1 int, c2 int);
+    create table cfg (configuration_id varchar primary key, config varchar);
+    create table d (part varchar, id int, label varchar, primary key (part, id));
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create materialized view ts as select t.id, t.v, t.c1, t.c2, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where configuration_id = 'x') c on t.one = c.one;
+  expected_outputs: []
+# The row of `cfg` read with `configuration_id = 'x'`: its key holds one constant.
+- name: one row of a table read by its key, joined on a constant
+  before: [setup]
+  sql: |
+    select t.id, t.v, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where configuration_id = 'x') c on t.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: off - one row of a table read by its key, joined on a constant
+  before: [setup_off]
+  sql: |
+    select t.id, t.v, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where configuration_id = 'x') c on t.one = c.one;
+  expected_outputs:
+  - stream_plan
+# The view is then keyed by `id` alone: the constant join column is dropped too, and the rows,
+# which the constant join key puts on one virtual node, are distributed by `id`.
+- name: with the reduced key of the view - one row of a table read by its key
+  before: [setup_all]
+  sql: |
+    select t.id, t.v, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where configuration_id = 'x') c on t.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: a part of a table read by a constant prefix of its key, joined on the rest
+  before: [setup]
+  sql: |
+    select t.id, t.v, d.label from t join (select id, label from d where part = 'p') d on t.d_id = d.id;
+  expected_outputs:
+  - stream_plan
+- name: off - a part of a table read by a constant prefix of its key
+  before: [setup_off]
+  sql: |
+    select t.id, t.v, d.label from t join (select id, label from d where part = 'p') d on t.d_id = d.id;
+  expected_outputs:
+  - stream_plan
+- name: left outer join on the rest of the key
+  before: [setup]
+  sql: |
+    select t.id, t.v, d.label from t left join (select id, label from d where part = 'p') d on t.d_id = d.id;
+  expected_outputs:
+  - stream_plan
+# `ts` is keyed by `id` when it is created with both variables: the branches of a view that
+# reads it are keyed by `id` and the flag, which an injective call of `id` with a constant per
+# branch determines.
+- name: a view over the view - the top aggregation is no longer kept for the key
+  before: [setup_all]
+  sql: |
+    select bid, max(v) as v, max(config) as config, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, v, config from ts where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, v, config from ts where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: off - a view over the view - the top aggregation is kept
+  before: [setup_off]
+  sql: |
+    select bid, max(v) as v, max(config) as config, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, v, config from ts where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, v, config from ts where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+
+# Negative cases: the stream key of the join is unchanged.
+- name: kept - the filter is not on the key of the table
+  before: [setup]
+  sql: |
+    select t.id, t.v, c.config from (select *, 1 as one from t) t left join (select config, 1 as one from cfg where config = 'x') c on t.one = c.one;
+  expected_outputs:
+  - stream_plan
+- name: kept - a key column of the side is neither constant nor compared
+  before: [setup]
+  sql: |
+    select t.id, t.v, d.label from t join (select id, label from d where label = 'p') d on t.d_id = d.id;
+  expected_outputs:
+  - stream_plan
+- name: kept - a range of the key, not one value
+  before: [setup]
+  sql: |
+    select t.id, t.v, d.label from t join (select id, label from d where part > 'p') d on t.d_id = d.id;
+  expected_outputs:
+  - stream_plan

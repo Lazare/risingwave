@@ -47,7 +47,7 @@ use crate::optimizer::plan_node::{
 };
 use crate::optimizer::plan_visitor::LogicalCardinalityExt;
 use crate::optimizer::property::{Distribution, RequiredDist};
-use crate::optimizer::rule::full_outer_join_pair_key;
+use crate::optimizer::rule::{full_outer_join_pair_key, with_stream_key_without_constants};
 use crate::utils::{ColIndexMapping, ColIndexMappingRewriteExt, Condition, ConditionDisplay};
 
 /// `LogicalJoin` combines two relations according to some condition.
@@ -2542,6 +2542,22 @@ impl ToStream for LogicalJoin {
         let (left, left_col_change) = logical_left.logical_rewrite_for_stream(ctx)?;
         let left_len = left.schema().len();
         let (right, right_col_change) = logical_right.logical_rewrite_for_stream(ctx)?;
+        // Fork (`streaming_reduce_join_stream_key`): a side whose stream key, without the columns
+        // that hold a constant, is within its join columns is keyed without them: the join then
+        // keeps none of the key columns of that side in its own stream key.
+        let (left, right) = if !eq_indexes.is_empty()
+            && broadcast_small_side_is_right.is_none()
+            && !self.should_be_temporal_join()
+        {
+            let lhs: Vec<usize> = eq_indexes.iter().map(|(l, _)| *l).collect();
+            let rhs: Vec<usize> = eq_indexes.iter().map(|(_, r)| *r).collect();
+            (
+                with_stream_key_without_constants(left, &lhs),
+                with_stream_key_without_constants(right, &rhs),
+            )
+        } else {
+            (left, right)
+        };
         let (join, out_col_change) = self.rewrite_with_left_right(
             left.clone(),
             left_col_change,

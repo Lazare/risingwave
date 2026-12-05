@@ -191,3 +191,75 @@ Differences between the first version and section 8: no plan property was added.
 computed where they are needed, on the logical plan rewritten for streaming, by one function
 (`key_determined`), and a single projection at the top of the plan carries the reduced key; the
 stream keys inside the plan are unchanged. The equalities of R1 are not used yet.
+
+## 10. Joins whose side is keyed by its join columns up to constants (`streaming_reduce_join_stream_key`)
+
+Approved on 2026-12-05, implemented in `rule::with_stream_key_without_constants`. (This is not R4
+of section 3, the merged column of a full outer join, which is still not done.)
+
+### What is not sound
+
+"The other side is unique on the join columns" is a state fact when it comes from a key proven at
+barriers, and it stays insufficient when all its messages come from one upstream actor in order.
+A stream keyed by `(k, x)` may carry `+(k, x2)` before `-(k, x1)` inside an epoch: two different
+values of its stream key, which nothing orders (the row of `k` was computed by two actors of the
+job that made it, or by one actor that emitted them in that order). A join on `k` then holds two
+live rows for `k` for a moment and emits `+(l, x2)` before `-(l, x1)`: with `l` as the key of its
+output, a consumer keyed by it (`StreamMaterialize`, conflict behaviour `NoCheck`) writes the row
+and then deletes it. The side must have a **valid stream key within its join columns**: rules (A)
+and (B) of section 1 for that key, in the stream of that side.
+
+### What is done
+
+`generic::Join::stream_key` (upstream) already drops the stream key of a side from the key of the
+join when it is made of join columns: for each compared pair it removes the column of one side
+from the key and adds the column of the other one (`add_which_join_key_to_pk`). The only new
+thing is to see that a side is keyed by its join columns when its stream key holds, besides them,
+columns that hold **one constant in every message**: a table read with `id = 'x'` on its key, a
+literal. `LogicalJoin::logical_rewrite_for_stream` then wraps that side in a projection of all its
+columns whose stream key is the old one without the constant columns
+(`generic::Project::reduced_stream_key`), and the upstream rule does the rest.
+
+### Proof
+
+Write `K` for the stream key of the side `r`, `C` for its constant columns, `J` for its join
+columns, with `K \ C` within `J`.
+
+1. **`K \ C` is a valid stream key of `r`.** Two messages agree on `K \ C` exactly when they agree
+   on `K` (every message holds the same values in `C`: a conjunct `c = <constant>` of a filter or
+   of the predicate of a scan that every row passed, a literal of a projection;
+   `column_facts`, restricted to the simple types whose equal values are indistinguishable). The
+   classes of messages are the same, so (A) and (B) hold for `K \ C` as they do for `K`. This is
+   R1 of section 3, at a side of a join.
+2. **(B) for the join.** Both inputs of a `StreamHashJoin` are hash-distributed by their join
+   columns (`LogicalJoin::to_stream`, the exchanges enforced on `HashShard(join key)`): all the
+   messages of both sides with one value `j` of the join columns reach the actor of `j`. The
+   output key holds the join columns of the other side, as before.
+3. **(A) in the actor of `j`.** The messages of `r` with `K \ C = v` reach the join in order (step
+   1 and the exchange, which keeps the order of one upstream actor and, by (B) for `r`, receives
+   one key value from one actor per epoch), so at every instant at most one row of `r` is live per
+   value of `K \ C`, hence per value of `J` up to the join columns outside the key, which are in
+   the output key through the other side. The state table of that side is keyed by its join
+   columns then its stream key (`StreamHashJoin::infer_internal_and_degree_table_catalog`): one
+   row per key, which the instant uniqueness guarantees.
+4. **Deletes before inserts.** The executor handles one input chunk at a time, of one side, row by
+   row in order (`HashJoinExecutor::eq_join_oneside`). For an update of the row of `r` (a delete
+   then an insert of the same key): the delete emits `-(l, r_old)` for every matching `l`, and for
+   an outer join `-(l, r_old)` then `+(l, NULL)` (`JoinChunkBuilder::with_match_on_delete`); the
+   insert emits `+(l, r_new)`, and for an outer join `-(l, NULL)` then `+(l, r_new)`
+   (`with_match_on_insert`). For one output key the sequence alternates, starting with the delete
+   of the live row. A change of `l` is one delete or one insert of its own key. The two sides
+   never interleave inside a chunk.
+5. **Scaling and recovery.** Vnodes move between the actors of the join at a barrier
+   (`barrier.as_update_vnode_bitmap` in `HashJoinExecutor`), so inside an epoch one actor owns a
+   join value, which is all that (B) needs. After a recovery the job restarts from the state of a
+   checkpoint barrier, at which every key holds at most one row; nothing in flight is kept.
+
+### Consumers
+
+A materialized view over such a join no longer has the key columns of that side as hidden columns
+of its primary key. With `streaming_reduce_stream_key`, the constant join column that remains (a
+join `ON 1 = 1`) is dropped too, and since rows distributed by constant columns are all on one
+virtual node, the view is then distributed by its key (one exchange). The views that read it are
+keyed accordingly; the prediction used by `streaming_preserve_mv_key`
+(`key_determined(.., rewritten = false)`) goes through inner and left outer joins for that.

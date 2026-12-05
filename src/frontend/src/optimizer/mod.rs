@@ -1037,7 +1037,16 @@ impl LogicalPlanRoot {
                     && needs_exchange(&stream_plan)
                 {
                     let unreduced = to_stream(&plan)?;
-                    if !needs_exchange(&unreduced) {
+                    // Rows distributed by columns that all hold a constant are on one virtual
+                    // node: the exchange by the reduced key is then worth its cost.
+                    let constant_dist = unreduced
+                        .distribution()
+                        .dist_column_indices_opt()
+                        .is_some_and(|dist| {
+                            let constants = message_constant_columns(&plan);
+                            !dist.is_empty() && dist.iter().all(|c| constants.contains(c))
+                        });
+                    if !needs_exchange(&unreduced) && !constant_dist {
                         let dist: Vec<usize> = unreduced
                             .distribution()
                             .dist_column_indices_opt()
