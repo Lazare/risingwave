@@ -4,10 +4,20 @@
 # `.github/workflows/fork-validation.yml` and usable locally.
 #
 # Usage: scripts/selective_barriers/ci_validate.sh <step>
-#   build                 build the binaries and start a cluster once
+#   build                 build the binaries and start a cluster once (with ENABLE_BUILD_RUST=false
+#                         after `compile`: build the connector node and start once)
+#   compile [rust] [wasm] build with cargo itself what `./risedev b` builds (risedev and
+#                         risingwave_cmd_all), then make risedev use these binaries
+#                         (ENABLE_BUILD_RUST=false); `wasm` builds the WASM module of the UDF tests
+#   pack <file>           pack the binaries, the connector node and the WASM module into <file>
+#   unpack <file>         unpack them in this tree and make risedev use them instead of building
 #   matrix <profile>      source connectors and sinks (connector_matrix.py)
-#   streaming             streaming SLT with selective barriers on
-#   batch                 batch SLT with selective barriers on
+#   streaming [<shard> <shards>]   streaming SLT with selective barriers on: all of it, or the
+#                         files of one shard (slt_shards.py)
+#   batch [<shard> <shards>]       batch SLT with selective barriers on, likewise
+#   merge-slt <streaming|batch> <shards>   join the logs of the shards into the log of a whole
+#                         run and apply the checks of a whole run (streaming: the known failures
+#                         and the minimum number of passed files)
 #   after-upgrade <profile>   restart the cluster of a previous `matrix <profile>` on the same
 #                         data with the binary of the current tree, and check every object
 #   udf                   SLT of embedded user-defined functions and of their purity options
@@ -164,6 +174,63 @@ no_panic() {
   fi
 }
 
+# What `./risedev b` builds, with cargo itself: cargo-make exports CARGO_MAKE_* variables that
+# change with each commit (CARGO_MAKE_GIT_HEAD_LAST_COMMIT_HASH, ...), and sccache puts every
+# CARGO_* variable in its cache keys, so a build under cargo-make would never hit the cache of an
+# earlier commit. Same profile and features as the `build-risingwave` task of Makefile.toml.
+step_compile() {
+  local what features=(--features rw-static-link)
+  [[ $# -gt 0 ]] || set -- rust wasm
+  grep -qx 'ENABLE_UDF=true' risedev-components.user.env 2>/dev/null && features+=(--features udf)
+  for what in "$@"; do
+    case "$what" in
+      rust)
+        cargo build -p risedev || return 1
+        cargo build -p risingwave_cmd_all --profile dev "${features[@]}" || return 1
+        use_prebuilt
+        ;;
+      wasm)
+        (
+          cd e2e_test/udf/embedded_wasm || exit 1
+          rustup target add wasm32-wasip1 && cargo build --release
+        ) || return 1
+        ls -l "$WASM_MODULE"
+        ;;
+      *) echo "unknown part: $what"; return 2 ;;
+    esac
+  done
+}
+
+CONNECTOR_TARBALL=java/connector-node/assembly/target/risingwave-connector-1.0.0.tar.gz
+WASM_MODULE=e2e_test/udf/embedded_wasm/target/wasm32-wasip1/release/udf.wasm
+
+# risedev links target/debug/risingwave and runs target/debug/risedev-dev without building them.
+use_prebuilt() {
+  touch risedev-components.user.env
+  sed -i '/^ENABLE_BUILD_RUST=/d' risedev-components.user.env
+  echo 'ENABLE_BUILD_RUST=false' >>risedev-components.user.env
+}
+
+step_pack() {
+  local file=${1:?file}
+  tar -I 'zstd -T0 -3' -cf "$file" target/debug/risingwave target/debug/risedev-dev \
+    "$CONNECTOR_TARBALL" "$WASM_MODULE" || return 1
+  ls -l "$file"
+}
+
+# The connector node goes where the `build-connector-node` task of risedev puts it, and its
+# archive is made newer than its sources so that the task does not build it again.
+step_unpack() {
+  local file=${1:?file}
+  tar -I zstd -xf "$file" || return 1
+  rm -rf .risingwave/bin/connector-node
+  mkdir -p .risingwave/bin/connector-node
+  tar -xf "$CONNECTOR_TARBALL" -C .risingwave/bin/connector-node || return 1
+  touch "$CONNECTOR_TARBALL" target/debug/risingwave target/debug/risedev-dev
+  use_prebuilt
+  target/debug/risingwave --version
+}
+
 step_build() {
   fresh selbar-on || return 1
   psql -h localhost -p $PORT -d dev -U root -X -Atc "select version()" || return 1
@@ -225,18 +292,26 @@ step_after_upgrade() {
   return $rc
 }
 
-step_streaming() {
-  local rc=0 log="$OUT/slt-streaming.log"
-  fresh selbar-on || return 1
-  run_slt streaming "$log" -p $PORT -d dev './e2e_test/streaming/**/*.slt'
-  local slt_rc=$?
-  echo "slt exit=$slt_rc ok=$(grep -a -c '\[OK\]' "$log") failed=$(grep -a -c '\[FAILED\]' "$log")"
-  [[ $slt_rc -eq 124 ]] && rc=1
-  echo "slowest files:"
-  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -E '^(\[END\] )?e2e_test.* in [0-9]+ ms' \
-    | sed -E 's/^\[END\] //; s/^([^ ]+) .* in ([0-9]+) ms.*/\2 \1/' | sort -rn | head -10 \
-    | awk '{printf "  %5d s  %s\n", $1 / 1000, $2}'
-  local failed unexpected=""
+# Files of one shard of an SLT suite (slt_shards.py), or the glob of the whole suite.
+slt_targets() {
+  local root=$1 shard=${2:-} shards=${3:-}
+  if [[ -n "$shard" ]]; then
+    python3 -I scripts/selective_barriers/slt_shards.py list "$root" "$shards" "$shard"
+  else
+    echo "./$root/**/*.slt"
+  fi
+}
+
+# Every file of the shard reached its end ([OK] or a failure), i.e. the run was not cut short.
+shard_complete() {
+  local log=$1 root=$2 shard=$3 shards=$4
+  python3 -I scripts/selective_barriers/slt_shards.py check "$log" "$root" "$shards" "$shard"
+}
+
+# The failures of a streaming SLT log that are not in KNOWN_STREAMING_FAILURES, with their
+# output. Returns 1 if there is any.
+streaming_failures() {
+  local log=$1 failed file unexpected=""
   failed=$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a '^failed to run' | sed "s/^failed to run \`\(.*\)\`.*/\1/" | sort -u)
   for file in $failed; do
     if grep -qxF "$file" <<<"$KNOWN_STREAMING_FAILURES"; then
@@ -246,30 +321,94 @@ step_streaming() {
       unexpected+=" $file"
     fi
   done
-  if [[ -n "$unexpected" ]]; then
-    rc=1
-    for file in $unexpected; do
-      sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -A25 "^failed to run \`$file\`" | cut -c1-300 | head -40
-    done
+  [[ -z "$unexpected" ]] && return 0
+  for file in $unexpected; do
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -A25 "^failed to run \`$file\`" | cut -c1-300 | head -40
+  done
+  return 1
+}
+
+slowest_files() {
+  echo "slowest files:"
+  sed 's/\x1b\[[0-9;]*m//g' "$@" | grep -a -E '^(\[END\] )?e2e_test.* in [0-9]+ ms' \
+    | sed -E 's/^\[END\] //; s/^([^ ]+) .* in ([0-9]+) ms.*/\2 \1/' | sort -rn | head -10 \
+    | awk '{printf "  %5d s  %s\n", $1 / 1000, $2}'
+}
+
+# The whole suite, or one shard of it: the same files in the same order, on a cluster of its own.
+step_streaming() {
+  local rc=0 shard=${1:-} shards=${2:-} name=streaming targets
+  [[ -n "$shard" ]] && name="streaming-$shard"
+  local log="$OUT/slt-$name.log"
+  mapfile -t targets < <(slt_targets e2e_test/streaming "$shard" "$shards")
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    echo "no file in shard $shard of $shards"
+    return 0
   fi
+  [[ -n "$shard" ]] && echo "shard $shard of $shards: ${#targets[@]} files, ${targets[0]} to ${targets[-1]}"
+  fresh selbar-on || return 1
+  run_slt "$name" "$log" -p $PORT -d dev "${targets[@]}"
+  local slt_rc=$?
+  echo "slt exit=$slt_rc ok=$(grep -a -c '\[OK\]' "$log") failed=$(grep -a -c '\[FAILED\]' "$log")"
+  [[ $slt_rc -eq 124 ]] && rc=1
+  slowest_files "$log"
+  streaming_failures "$log" || rc=1
+  if [[ -n "$shard" ]]; then
+    # The minimum number of passed files of a whole run is checked by `merge-slt`.
+    shard_complete "$log" e2e_test/streaming "$shard" "$shards" || rc=1
   # The suite must reach its end: a stuck cluster makes sqllogictest fail everything after.
-  if [[ $(grep -a -c '\[OK\]' "$log") -lt 400 ]]; then
+  elif [[ $(grep -a -c '\[OK\]' "$log") -lt 400 ]]; then
     echo "FAILED: fewer than 400 files passed"
     rc=1
   fi
-  save_logs streaming
+  save_logs "$name"
   no_panic || rc=1
   return $rc
 }
 
 step_batch() {
-  local rc=0 log="$OUT/slt-batch.log"
+  local rc=0 shard=${1:-} shards=${2:-} name=batch targets
+  [[ -n "$shard" ]] && name="batch-$shard"
+  local log="$OUT/slt-$name.log"
+  mapfile -t targets < <(slt_targets e2e_test/batch "$shard" "$shards")
+  if [[ ${#targets[@]} -eq 0 ]]; then
+    echo "no file in shard $shard of $shards"
+    return 0
+  fi
+  [[ -n "$shard" ]] && echo "shard $shard of $shards: ${#targets[@]} files, ${targets[0]} to ${targets[-1]}"
   fresh selbar-on || return 1
-  run_slt batch "$log" -p $PORT -d dev './e2e_test/batch/**/*.slt' || rc=1
+  run_slt "$name" "$log" -p $PORT -d dev "${targets[@]}" || rc=1
   echo "ok=$(grep -a -c '\[OK\]' "$log") failed=$(grep -a -c '\[FAILED\]' "$log")"
   [[ $rc -eq 0 ]] || sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -a -A25 '^failed to run' | cut -c1-300 | head -80
-  save_logs batch
+  if [[ -n "$shard" ]]; then
+    shard_complete "$log" e2e_test/batch "$shard" "$shards" || rc=1
+  fi
+  save_logs "$name"
   no_panic || rc=1
+  return $rc
+}
+
+# The logs of the shards, in the order of the files, form the log of a whole run.
+step_merge_slt() {
+  local suite=${1:?suite} shards=${2:?shards} rc=0 i log="$OUT/slt-$1.log"
+  : >"$log"
+  for i in $(seq 1 "$shards"); do
+    if [[ -f "$OUT/slt-$suite-$i.log" ]]; then
+      cat "$OUT/slt-$suite-$i.log" >>"$log"
+    else
+      echo "FAILED: no log for shard $i of $shards"
+      rc=1
+    fi
+  done
+  echo "$suite, $shards shards: ok=$(grep -a -c '\[OK\]' "$log") failed=$(grep -a -c '\[FAILED\]' "$log")"
+  if [[ "$suite" == streaming ]]; then
+    slowest_files "$log"
+    streaming_failures "$log" || rc=1
+    if [[ $(grep -a -c '\[OK\]' "$log") -lt 400 ]]; then
+      echo "FAILED: fewer than 400 files passed"
+      rc=1
+    fi
+  fi
   return $rc
 }
 
@@ -366,9 +505,13 @@ step=${1:-}
 shift || true
 case "$step" in
   build) step_build ;;
+  compile) step_compile "$@" ;;
+  pack) step_pack "$@"; exit $? ;;
+  unpack) step_unpack "$@"; exit $? ;;
+  merge-slt) step_merge_slt "$@"; exit $? ;;
   matrix) step_matrix "${1:?profile}" ;;
-  streaming) step_streaming ;;
-  batch) step_batch ;;
+  streaming) step_streaming "$@" ;;
+  batch) step_batch "$@" ;;
   udf) step_udf ;;
   after-upgrade) step_after_upgrade "${1:?profile}" ;;
   sink-into-table) step_sink_into_table ;;
@@ -376,7 +519,7 @@ case "$step" in
   sink-chaos) step_sink_chaos ;;
   sink-final-delete) step_sink_final_delete ;;
   suite) step_suite ;;
-  *) sed -n '2,23p' "$0"; exit 2 ;;
+  *) sed -n '2,41p' "$0"; exit 2 ;;
 esac
 rc=$?
 ./risedev k >/dev/null 2>&1 || true

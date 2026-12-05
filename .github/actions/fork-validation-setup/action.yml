@@ -1,0 +1,159 @@
+# Prepares a hosted runner for a job of `.github/workflows/fork-validation.yml`: system packages,
+# Java, Rust, the risedev tools, risedev configured for the checked-in profiles, and optionally
+# Postgres, a Kafka API (Redpanda) and MySQL in containers. Every job gets the same packages and
+# the same swap, whether it compiles or only runs tests, so that the tests run in the same
+# environment as when one job did everything.
+name: Fork validation setup
+description: Prepares a runner for a job of the fork validation workflow
+inputs:
+  compile:
+    description: "'true' for a job that compiles: frees disk space and saves the cargo registry cache"
+    default: 'false'
+  maven-cache:
+    description: "'true' to cache the Maven repository (jobs that build the connector node)"
+    default: 'false'
+  services:
+    description: "'true' to start Postgres, the Kafka API and MySQL"
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Free disk space and add swap
+      shell: bash
+      run: |
+        if [[ "${{ inputs.compile }}" == true ]]; then
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/local/.ghcup /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo docker image prune --all --force || true
+        fi
+        sudo fallocate -l 16G /swapfile-build
+        sudo chmod 600 /swapfile-build
+        sudo mkswap /swapfile-build
+        sudo swapon /swapfile-build
+        df -h /
+        free -h
+
+    - name: Install build and test dependencies
+      shell: bash
+      run: |
+        # A mirror of Ubuntu can be unreachable for an hour: each of the 5 rounds tries several
+        # mirrors in turn.
+        sudo --preserve-env=APT_MIRRORS bash scripts/fork/apt-install-with-mirrors.sh --rounds 5 \
+          build-essential pkg-config make cmake lld protobuf-compiler libprotobuf-dev \
+          curl git unzip zstd tmux psmisc postgresql-client maven python3-psycopg2 \
+          libssl-dev libsasl2-dev python3.12 python3.12-dev libblas-dev liblapack-dev libomp-dev
+
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+        cache: ${{ inputs.maven-cache == 'true' && 'maven' || '' }}
+
+    # Maven Central often refuses the shared addresses of hosted runners (HTTP 429), and a
+    # branch that never ran has no Maven cache. Its mirror on Google Cloud Storage has no such
+    # limit.
+    - name: Use a mirror of Maven Central
+      shell: bash
+      run: |
+        mkdir -p ~/.m2
+        cat > ~/.m2/settings.xml <<'XML'
+        <settings>
+          <mirrors>
+            <mirror>
+              <id>google-maven-central</id>
+              <name>Mirror of Maven Central on Google Cloud Storage</name>
+              <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+              <mirrorOf>central</mirrorOf>
+            </mirror>
+          </mirrors>
+        </settings>
+        XML
+
+    - name: Install Rust toolchain
+      shell: bash
+      run: |
+        if ! command -v rustup >/dev/null; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- --no-modify-path --default-toolchain none -y
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        # The toolchain version comes from the `rust-toolchain` file.
+        rustup toolchain install --profile minimal
+        rustup component add rustfmt
+        rustup show
+
+    - name: Cache cargo registry
+      if: ${{ inputs.compile == 'true' }}
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-registry-amd64-
+
+    # Jobs that do not compile only read it (cargo-make reads the workspace).
+    - name: Restore cargo registry
+      if: ${{ inputs.compile != 'true' }}
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: cargo-registry-amd64-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-registry-amd64-
+
+    - name: Install risedev tools
+      shell: bash
+      run: |
+        # The download of the installer fails now and then (HTTP errors from the CDN): retry it.
+        for i in 1 2 3 4 5; do
+          curl -L --proto '=https' --tlsv1.2 -sSf \
+            https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh \
+            | bash && break
+          [ "$i" = 5 ] && exit 1
+          sleep $((i * 15))
+        done
+        cargo binstall -y --locked cargo-make@0.37.24 sqllogictest-bin@0.29.1
+
+    - name: Start Postgres, Kafka API and MySQL
+      if: ${{ inputs.services == 'true' }}
+      shell: bash
+      run: |
+        docker run -d --name sb-postgres -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust \
+          postgres:15 -c wal_level=logical -c max_replication_slots=50 -c max_wal_senders=50
+        docker run -d --name sb-kafka -p 9092:9092 redpandadata/redpanda:v24.2.7 \
+          redpanda start --smp 1 --memory 700M --reserve-memory 0M --overprovisioned \
+          --node-id 0 --check=false --kafka-addr 0.0.0.0:9092 \
+          --advertise-kafka-addr localhost:9092
+        docker run -d --name sb-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=sbroot \
+          -e MYSQL_DATABASE=sbdb mysql:8.0 --server-id=1 --log-bin=mysql-bin \
+          --binlog-format=ROW --binlog-row-image=FULL --gtid-mode=ON \
+          --enforce-gtid-consistency=ON --innodb-buffer-pool-size=128M --performance-schema=OFF
+        # MySQL over TCP: during its first start the image runs a temporary server without
+        # networking, which answers on the socket and then stops; only the final server
+        # listens on TCP.
+        for i in $(seq 1 60); do
+          if psql -Atc "select 1" >/dev/null 2>&1 \
+            && docker exec sb-kafka rpk cluster info >/dev/null 2>&1 \
+            && docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select 1" >/dev/null 2>&1; then
+            echo "services ready after $i tries"
+            break
+          fi
+          sleep 3
+        done
+        psql -Atc "show wal_level"
+        docker exec sb-kafka rpk cluster info
+        docker exec sb-mysql mysql -h127.0.0.1 --protocol=TCP -uroot -psbroot sbdb -e "select version()"
+
+    - name: Configure risedev
+      shell: bash
+      run: |
+        # ENABLE_UDF builds the embedded UDF runtimes (JavaScript, Python, WASM). A job that
+        # runs prebuilt binaries sets ENABLE_BUILD_RUST=false (ci_validate.sh unpack).
+        printf 'RISEDEV_CONFIGURED=true\nENABLE_BUILD_RUST=true\nENABLE_BUILD_RW_CONNECTOR=true\nENABLE_UDF=true\n' \
+          > risedev-components.user.env
+        cp scripts/selective_barriers/risedev-profiles.yml risedev-profiles.user.yml
