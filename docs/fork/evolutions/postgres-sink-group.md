@@ -4,8 +4,8 @@
 |---|---|
 | Kind | feature (connector) |
 | Branch | `fork/postgres-sink-group` |
-| Status | integrated (`integration/v3.1.2`), present in rc4 to rc8 |
-| Configuration | `CREATE CONNECTION ... (type = 'postgres', pool.max_size = '4', log_function = '<schema>.<function>')`, sink options `connection`, `sink_order = 'last'` |
+| Status | integrated (`integration/v3.1.2`), present in rc4 to rc8; `write_mode` in rc18 |
+| Configuration | `CREATE CONNECTION ... (type = 'postgres', pool.max_size = '4', log_function = '<schema>.<function>', write_mode = 'batch')`, sink options `connection`, `sink_order = 'last'`, `write_mode` |
 | Design note | [`docs/dev/src/design/sink-group.md`](../../dev/src/design/sink-group.md) |
 
 ## Summary
@@ -62,13 +62,22 @@ CREATE SINK s_marker FROM marker WITH (
 - Upsert batches (since rc16): an upsert sink sends, for each key of the target table, only the
   last operation of a batch on it: no `DELETE` of a key written again in the batch; non-sink
   columns keep their value on such an update; the log counters count the statements sent.
+- Write mode (since rc18): `write_mode = 'batch'` (in the sink or its connection, the value of the
+  sink winning; default `row`) writes a chunk with one statement per kind of write instead of one
+  per row: `INSERT .. SELECT * FROM unnest($1::type1[], ..)` with the `ON CONFLICT` clause of the
+  row statement for upserts, `DELETE .. = ANY($1)` (one-column key) or a join with `unnest`
+  (composite key) for deletes, deletes first, in the transaction of the chunk. The arrays have the
+  types of the parameters of the row statement and the values are converted as in row mode; a
+  column that is not a scalar (an array column) is refused when the sink is created. Same rows,
+  same log counters, same retries.
 
 ## Configuration
 
 - Connection type `postgres` with `host`, `port`, `user`, `password`, `database`, `ssl_mode`,
   `ssl.root.cert`, `tcp.keepalive.*`, `pool.max_size` (default 4), `log_function` (optional:
   `function` or `schema.function`, written as in SQL, arguments `(text, text)`; called at
-  creation with an initialization message, which must succeed).
+  creation with an initialization message, which must succeed), `write_mode` (`row` or
+  `batch`, since rc18; a sink may set its own value).
 - Sink option `connection = <name>`; the frontend adds the reserved option `sink_group`.
 - Sink option `sink_order = 'last'`, which requires a connection and a decoupled sink
   (`sink_decouple`, the default).
@@ -103,6 +112,10 @@ Integrated in `integration/v3.1.2`; present in rc4 to rc8.
   `e2e_test/streaming/sink_group/log_function.slt` (name checks, counters of an upsert and of an
   append-only sink, severity, no zero counter, no log without `log_function`, the
   `initialization`, `created`, `creation_failed` and `dropped` events, refusals by the function).
+- Unit tests of the batch statements, an ignored live test comparing row and batch writes of the
+  same chunks (every supported type, `NULL`s, an enum, a domain, a composite key), and
+  `e2e_test/streaming/sink_group/batch_writes.slt` (the same comparison through `CREATE SINK`, the
+  mode of the connection overridden by a sink, a wrong value and an array column refused).
 
 ## Limits and risks
 

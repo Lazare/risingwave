@@ -12,6 +12,8 @@
     create table d (g int primary key, label varchar);
     create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
     create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
+    create materialized view tn as select g, count(*) as n from t where g is not null group by g;
+    set streaming_full_outer_join_keys = true;
 - id: setup
   sql: |
     set streaming_simplify_on_unique_key = true;
@@ -27,6 +29,8 @@
     create table d (g int primary key, label varchar);
     create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
     create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
+    create materialized view tn as select g, count(*) as n from t where g is not null group by g;
+    set streaming_full_outer_join_keys = true;
 - name: a dependency of the view reduces a group key
   before:
   - setup
@@ -94,3 +98,37 @@
     └─StreamHashAgg { group_key: [td.g, td.v], aggs: [count] }
       └─StreamExchange { dist: HashShard(td.g, td.v) }
         └─StreamTableScan { table: td, columns: [td.g, td.v, td.id], stream_scan_type: SnapshotBackfill, stream_key: [td.id, td.g], pk: [id, g], dist: UpstreamHashShard(td.id, td.g) }
+- name: full outer join of two views on a column that is never null in one of them
+  before:
+  - setup
+  sql: |
+    select coalesce(a.g, b.g) as g, max(a.n) as an, max(b.n) as bn
+    from tn a full join tg b on a.g = b.g group by coalesce(a.g, b.g);
+  stream_plan: |-
+    StreamMaterialize { columns: [g, an, bn, tn.g(hidden), tg.g(hidden)], stream_key: [tn.g, tg.g], pk_columns: [tn.g, tg.g], pk_conflict: NoCheck }
+    └─StreamExchange { dist: HashShard(tn.g, tg.g) }
+      └─StreamProject { exprs: [Coalesce(tn.g, tg.g) as $expr1, tn.n, tg.n, tn.g, tg.g] }
+        └─StreamFilter { predicate: (IsNotNull(tn.g) OR IsNotNull(tg.g)) }
+          └─StreamHashJoin { type: FullOuter, predicate: tn.g = tg.g, output: all }
+            ├─StreamExchange { dist: HashShard(tn.g) }
+            │ └─StreamTableScan { table: tn, columns: [tn.g, tn.n], stream_scan_type: SnapshotBackfill, stream_key: [tn.g], pk: [g], dist: UpstreamHashShard(tn.g) }
+            └─StreamExchange { dist: HashShard(tg.g) }
+              └─StreamTableScan { table: tg, columns: [tg.g, tg.n], stream_scan_type: SnapshotBackfill, stream_key: [tg.g], pk: [g], dist: UpstreamHashShard(tg.g) }
+- name: off - full outer join of two views on a column that is never null in one of them
+  before:
+  - setup_off
+  sql: |
+    select coalesce(a.g, b.g) as g, max(a.n) as an, max(b.n) as bn
+    from tn a full join tg b on a.g = b.g group by coalesce(a.g, b.g);
+  stream_plan: |-
+    StreamMaterialize { columns: [g, an, bn], stream_key: [g], pk_columns: [g], pk_conflict: NoCheck }
+    └─StreamProject { exprs: [$expr1, max(tn.n), max(tg.n)] }
+      └─StreamHashAgg { group_key: [$expr1], aggs: [max(tn.n), max(tg.n), count] }
+        └─StreamExchange { dist: HashShard($expr1) }
+          └─StreamProject { exprs: [Coalesce(tn.g, tg.g) as $expr1, tn.n, tg.n, tn.g, tg.g] }
+            └─StreamFilter { predicate: (IsNotNull(tn.g) OR IsNotNull(tg.g)) }
+              └─StreamHashJoin { type: FullOuter, predicate: tn.g = tg.g, output: all }
+                ├─StreamExchange { dist: HashShard(tn.g) }
+                │ └─StreamTableScan { table: tn, columns: [tn.g, tn.n], stream_scan_type: SnapshotBackfill, stream_key: [tn.g], pk: [g], dist: UpstreamHashShard(tn.g) }
+                └─StreamExchange { dist: HashShard(tg.g) }
+                  └─StreamTableScan { table: tg, columns: [tg.g, tg.n], stream_scan_type: SnapshotBackfill, stream_key: [tg.g], pk: [g], dist: UpstreamHashShard(tg.g) }

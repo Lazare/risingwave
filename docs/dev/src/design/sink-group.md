@@ -37,7 +37,8 @@ CREATE SINK marker_sink FROM marker WITH (
   rejected when given by the user) to a sink that references a Postgres connection.
 - Connection properties: `host`, `port`, `user`, `password`, `database`, `ssl_mode`,
   `ssl.root.cert`, `tcp.keepalive.*`, `pool.max_size` (default 4), `log_function` (see
-  [Log function](#log-function)). They cannot be repeated in the sink.
+  [Log function](#log-function)), `write_mode` (see [Write mode](#write-mode)). They cannot be
+  repeated in the sink, except `write_mode`, whose value in the sink wins.
 - `sink_order = 'last'` requires a connection. Several sinks of a group can be last; they are not
   ordered between themselves.
 - A sink without connection behaves as before, with a private pool of one connection (it gains
@@ -58,6 +59,41 @@ sink writers that use it.
   sink fails as before. The failed transaction is rolled back by Postgres, unless the failure
   happened during the commit: the chunk may then be written twice, which the sink already allowed
   (at-least-once).
+
+## Write mode
+
+`write_mode` (rc18), in the sink or in its connection (the value of the sink wins): `row` (the
+default) or `batch`; any other value is refused when the connection or the sink is created.
+
+- `row`: one prepared statement per row (`INSERT`, `INSERT .. ON CONFLICT`, `DELETE .. WHERE
+  (pk) IN ((..))`), all pipelined in the transaction of the chunk. Postgres executes them one by
+  one: about 0.75 ms per row was measured on a production workload, about 1300 rows/s per sink
+  actor.
+- `batch`: one statement per chunk and per kind of write, prepared once per connection, with one
+  array parameter per column, in the same transaction:
+  - append-only: `INSERT INTO t (cols) SELECT * FROM unnest($1::type1[], $2::type2[], ..)`;
+  - upsert: the same `INSERT .. SELECT`, followed by the `ON CONFLICT` clause of the row statement
+    (`DO UPDATE SET c = EXCLUDED.c, ..`, or `DO NOTHING` when every column is in the primary key);
+  - delete: `DELETE FROM t WHERE k = ANY($1::type[])` for a primary key of one column,
+    `DELETE FROM t AS "__rw_target" USING unnest($1::t1[], $2::t2[]) AS "__rw_keys"(k1, k2)
+    WHERE "__rw_target".k1 = "__rw_keys".k1 AND ..` otherwise.
+
+  The deletes run before the upserts, as in row mode. The rows of a chunk are those of row mode:
+  for an upsert sink, the last operation of each key (see [Log function](#log-function)), so the
+  keys of the upsert statement are distinct, as `ON CONFLICT DO UPDATE` requires; the counters of
+  the log function are the same. An empty kind of write sends no statement. The reconnection and
+  retry of a chunk are unchanged.
+- **Types.** The array of a column has the type that Postgres gives to the parameter of that
+  column in the row insert statement (the same type that binds the values in row mode; the base
+  type of a domain, whose constraints are then checked by the insert), written
+  `"schema"."type"[]`: built-in types (`int2/4/8`, `float4/8`, `numeric`, `bool`, `text`,
+  `varchar`, `bytea`, `date`, `timestamptz`, `jsonb`, `uuid`, ...) and enums. Each value is
+  converted exactly as in row mode, and a `NULL` is a `NULL` element. A column whose type is not a
+  scalar (an array column: `unnest` would also expand the nested arrays; a composite type) is
+  refused when the sink is created, with the advice to use `write_mode = 'row'`; there is no
+  silent fallback.
+- **Cost.** One execution per chunk and per kind of write instead of one per row; the arrays of a
+  chunk are built in memory once, about the size of the chunk.
 
 ## Log function
 
@@ -228,6 +264,14 @@ Not covered: a sink created before this rule keeps its placement until it is rec
   message; the counters of an upsert sink, of a sink without connection and of an append-only
   sink after inserts, an update and a delete; the severity, no zero counter, no log for the sink
   of a connection without log function; the `dropped` messages of `DROP SINK` and of a cascade.
+- Unit tests of the statements of `write_mode = 'batch'` and of the option (`postgres.rs`), and an
+  ignored live test that writes the same chunks (every supported type, `NULL`s, an enum, a domain,
+  a composite key, inserts, updates and deletes of the same keys in one chunk, an append-only
+  sink) in row and batch mode into two tables and compares them, and checks that an array column
+  is refused in batch mode.
+- `e2e_test/streaming/sink_group/batch_writes.slt`: the same comparison through `CREATE SINK`, with
+  the mode set in the connection and overridden by a sink, an aggregation (updates and deletes of
+  the same keys in one chunk), an append-only sink, a wrong value and an array column refused.
 - `e2e_test/streaming/sink_group/creating_member.slt` (run by the streaming SLT of the validation
   workflow, which has a Postgres server): a `last` sink receiving data keeps writing, and a
   materialized view keeps updating, while a new member of its group is created with a slow snapshot

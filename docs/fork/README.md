@@ -65,6 +65,7 @@ First release candidate per evolution (rc4 is the earliest image considered here
 | rc15 | head of `integration/v3.1.2-plan-reduction` at rc15 | locality backfill refinements (prefix, constant columns, shares, monotone expressions), no provider below an aggregation with materialized inputs (opt-in), injective functions and extended unique keys (opt-in), no state reads for new hash aggregation groups |
 | rc16 | head of `integration/v3.1.2-plan-reduction` at rc16 | the exact plan reductions on by default (see [Defaults since rc16](#defaults-since-rc16)); an upsert Postgres sink sends only the last operation of a batch on each key |
 | rc17 | head of `integration/v3.1.2-plan-reduction` at rc17 | cross joins with a small side copied to every actor or task, cross joins and uncorrelated `EXISTS` in streaming jobs (one-row gate), distribution of materialized views over joins (all opt-in) |
+| rc18 | head of `integration/v3.1.2-plan-reduction` at rc18 | semi and anti joins whose correlation is fixed to the same constant on both sides test the one-row gate, column facts through `ProjectSet`, batch copies the proven one-row side of an inner nested loop join (within the rc17 variables); unique keys through `Expand` branches and of full outer joins, functional dependencies of materialized views in the catalog (opt-in); Postgres sink `write_mode = 'batch'` (opt-in); fix: a join without equality over scans shared by `streaming_share_union_scans` is no longer refused as a nested-loop join |
 
 ### Enabling a session variable
 
@@ -139,7 +140,7 @@ in any image), **in progress** (no published code).
 | [Default license](evolutions/license.md) | operations | `fork/license` | integrated | none |
 | [Multi-arch image workflow](evolutions/ci-multiarch-image.md) | tooling | `fork/ci-multiarch-image` | integrated | workflow inputs |
 | [Validation workflows and rebuild script](evolutions/ci-validation.md) | tooling | `fork/ci-validation` | integrated | `check/**`, `validate/**` |
-| [Column facts and empty relations](evolutions/column-facts-and-empty-relations.md) | optimizer rule | `proto/streaming-prune-empty-relation`, `proto/plan-reduction-batch-keys` | prototype in rc4 (batch rc5) | `streaming_prune_empty_relation`, `batch_simplify_column_facts` (true since rc16) |
+| [Column facts and empty relations](evolutions/column-facts-and-empty-relations.md) | optimizer rule | `proto/streaming-prune-empty-relation`, `proto/plan-reduction-batch-keys` | prototype in rc4 (batch rc5), facts through `ProjectSet` in rc18 | `streaming_prune_empty_relation`, `batch_simplify_column_facts` (true since rc16) |
 | [Unique-key simplifications](evolutions/unique-key-simplifications.md) | optimizer rule | same | prototype in rc4 (batch rc5) | `streaming_simplify_on_unique_key`, `batch_simplify_on_unique_key` (true since rc16) |
 | [Repeated lookup merge](evolutions/repeated-lookup-merge.md) | optimizer rule | `proto/streaming-merge-repeated-lookups`, `proto/plan-reduction-flat-lookups`, `proto/plan-reduction-batch-keys` | prototype in rc4 (batch rc5) | `streaming_merge_repeated_lookups`, `batch_merge_repeated_lookups` (false) |
 | [Duplicates a consumer does not see](evolutions/lookups-under-dedup.md) | optimizer rule | `proto/plan-reduction-flat-lookups` | prototype in rc4 | `streaming_merge_lookups_under_dedup` (true since rc16) |
@@ -164,12 +165,20 @@ in any image), **in progress** (no published code).
 | [Locality backfill through joins and computed columns](evolutions/locality-backfill-rules.md) | optimizer rule | `work/locality-backfill-precise-rule`, `work/locality-backfill-rule-refine`, `work/locality-provider-below-agg` | prototype in rc14 (refinements rc15) | `locality_backfill_through_joins` (true), `locality_backfill_through_expressions` (`order_preserving`), `locality_backfill_through_monotone_expressions` (true), `locality_backfill_skip_provider_below_materialized_agg` (false) |
 | [Distribution of materialized views over joins](evolutions/mv-distribution-guard.md) | optimizer rule | `work/mv-distribution-guard` | prototype in rc17 | `streaming_mv_distribution_guard` (false) |
 | [Injective functions and extended unique keys](evolutions/injective-functions-and-extended-unique-keys.md) | optimizer rule | `work/injective-functions-agg-removal` | prototype in rc15 | `streaming_extended_unique_keys`, `batch_extended_unique_keys` (false), `CREATE FUNCTION ... WITH (unsafe_assume_injective = true)` |
-| [Unique keys through the branches of an `Expand`](evolutions/expand-branch-keys.md) | optimizer rule | `work/keys-expand-discriminator` | prototype | `streaming_expand_branch_keys`, `batch_expand_branch_keys` (false) |
-| [Unique keys of full outer joins](evolutions/full-outer-join-keys.md) | optimizer rule | `work/keys-full-outer-join` | prototype | `streaming_full_outer_join_keys`, `batch_full_outer_join_keys` (false) |
-| [Functional dependencies of materialized views in the catalog](evolutions/mv-functional-dependencies.md) | optimizer rule, catalog | `work/keys-catalog-fds` | prototype | `streaming_mv_functional_dependencies`, `batch_mv_functional_dependencies` (false) |
+| [Unique keys through the branches of an `Expand`](evolutions/expand-branch-keys.md) | optimizer rule | `work/keys-expand-discriminator` | prototype in rc18 | `streaming_expand_branch_keys`, `batch_expand_branch_keys` (false) |
+| [Unique keys of full outer joins](evolutions/full-outer-join-keys.md) | optimizer rule | `work/keys-full-outer-join` | prototype in rc18 | `streaming_full_outer_join_keys`, `batch_full_outer_join_keys` (false) |
+| [Functional dependencies of materialized views in the catalog](evolutions/mv-functional-dependencies.md) | optimizer rule, catalog | `work/keys-catalog-fds` | prototype in rc18 | `streaming_mv_functional_dependencies`, `batch_mv_functional_dependencies` (false) |
+| [Reduced stream key of materialized views](evolutions/stream-key-reduction.md) | optimizer rule, catalog | `work/keys-stage-b` | prototype | `streaming_reduce_stream_key`, `streaming_reduce_stream_key_with_exchange` (false) |
 | [State reads of new hash aggregation groups](evolutions/hash-agg-new-group-state-reads.md) | engine | `work/agg-skip-empty-minput-loads` | prototype in rc15 | none |
-| [Cross joins with a small side copied to every actor or task](evolutions/broadcast-small-join-side.md) | optimizer rule | `work/streaming-constant-join-broadcast` | prototype in rc17 | `streaming_allow_cross_join` (false), `streaming_broadcast_small_join_side` (false), `streaming_broadcast_small_join_side_max_proven_rows` (10), `streaming_broadcast_small_join_side_max_estimated_rows` (0), `batch_broadcast_cross_join_max_proven_rows` (10), `batch_broadcast_cross_join_max_bytes` (8 MiB) |
+| [Cross joins with a small side copied to every actor or task](evolutions/broadcast-small-join-side.md) | optimizer rule | `work/streaming-constant-join-broadcast`, `work/constant-facts-and-gate` | prototype in rc17, extended in rc18 (constant correlations, facts through `ProjectSet`) | `streaming_allow_cross_join` (false), `streaming_broadcast_small_join_side` (false), `streaming_broadcast_small_join_side_max_proven_rows` (10), `streaming_broadcast_small_join_side_max_estimated_rows` (0), `batch_broadcast_cross_join_max_proven_rows` (10), `batch_broadcast_cross_join_max_bytes` (8 MiB) |
 | [Rules in progress](evolutions/in-progress-rules.md) (limit-distinct, null-safe equality, `EXISTS` simplification, outer join reduction) | optimizer rule | none published | in progress | not defined |
+
+## Known divergences
+
+Behaviours of upstream that differ between streaming and batch, found by the tests of the fork and
+not fixed, are described in [`divergences/`](divergences/):
+
+- [A streaming full outer join drops the rows whose stream key is all `NULL`](divergences/streaming-full-outer-join-null-keys.md).
 
 ## Validation
 

@@ -54,6 +54,7 @@
 - [Batch Local Execution Mode](./design/batch-local-execution-mode.md)
 - [Batch Memory Safety](./design/batch-memory-safety.md)
 - [Streaming and Batch Plan Reduction](./design/streaming-plan-reduction.md)
+- [Reducing the Physical Stream Key](./design/streaming-stream-key-reduction.md)
 - [Consistent Hash](./design/consistent-hash.md)
 - [Keys](./design/keys.md)
 <!--

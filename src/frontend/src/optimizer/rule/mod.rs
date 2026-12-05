@@ -296,6 +296,8 @@ pub use unused_join_under_dedup_rule::*;
 // Rule `TransitivePredicateRule` (`streaming_transitive_predicates`, `batch_transitive_predicates`).
 mod transitive_predicate_rule;
 pub use transitive_predicate_rule::*;
+mod stream_key_reduction;
+pub(crate) use stream_key_reduction::*;
 mod unique_key_simplify_rule;
 pub use unique_key_simplify_rule::*;
 // Aggregation pushed below a join (`streaming_push_agg_below_join`, `batch_push_agg_below_join`,

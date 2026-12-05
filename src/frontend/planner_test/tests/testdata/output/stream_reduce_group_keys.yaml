@@ -381,7 +381,7 @@
       ├─BatchExchange { order: [], dist: HashShard(s.xs, s.k) }
       │ └─BatchScan { table: s, columns: [s.xs, s.ys, s.k], distribution: UpstreamHashShard(s.k) }
       └─BatchHashAgg { group_key: [s.xs, s.k], aggs: [sum(Unnest($0))] }
-        └─BatchHashJoin { type: LeftOuter, predicate: s.xs IS NOT DISTINCT FROM s.xs AND s.k IS NOT DISTINCT FROM s.k, output: [s.xs, s.k, Unnest($0)] }
+        └─BatchHashJoin { type: LeftOuter, predicate: s.xs IS NOT DISTINCT FROM s.xs AND s.k = s.k, output: [s.xs, s.k, Unnest($0)] }
           ├─BatchExchange { order: [], dist: HashShard(s.xs, s.k) }
           │ └─BatchScan { table: s, columns: [s.xs, s.k], distribution: UpstreamHashShard(s.k) }
           └─BatchExchange { order: [], dist: HashShard(s.xs, s.k) }

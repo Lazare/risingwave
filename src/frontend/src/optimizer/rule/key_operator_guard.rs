@@ -43,6 +43,7 @@ use crate::error::Result;
 use crate::optimizer::OptimizationStage;
 use crate::optimizer::plan_node::LogicalPlanRef as PlanRef;
 use crate::optimizer::plan_node::generic::GenericPlanRef;
+use crate::optimizer::rule::{key_determined, reduce_stream_key_enabled};
 
 /// Applies `stage` to `plan`, except to the operator that gives the plan its stream key (see
 /// [`key_operator_depth`]), if removing that operator would change the key. The projections and
@@ -94,5 +95,10 @@ fn key_operator_depth(plan: &PlanRef) -> Option<usize> {
     let keeps_key = input
         .stream_key()
         .is_some_and(|key| key.iter().all(|column| group_key.contains(column)));
+    // `streaming_reduce_stream_key`: the group key determines, message by message, the stream key
+    // of the input. The view is then keyed by the group key without the operator (see
+    // `stream_key_reduction`).
+    let keeps_key = keeps_key
+        || (reduce_stream_key_enabled(&node.ctx()) && key_determined(&input, &group_key, false));
     (!keeps_key).then_some(depth)
 }

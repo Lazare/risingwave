@@ -209,6 +209,7 @@ impl TableCatalogBuilder {
             cardinality: Cardinality::unknown(), // TODO(card): cardinality of internal table
             proven_unique_keys: vec![],
             proven_functional_dependencies: vec![],
+            proven_non_null_columns: vec![],
             created_at_epoch: None,
             initialized_at_epoch: None,
             // NOTE(kwannoel): This may not match the create type of the materialized table.

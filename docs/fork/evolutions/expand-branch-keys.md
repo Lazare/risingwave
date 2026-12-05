@@ -4,7 +4,7 @@
 |---|---|
 | Kind | optimizer (keys and functional dependencies) |
 | Branch | `work/keys-expand-discriminator` |
-| Status | prototype |
+| Status | prototype in rc18 |
 | Variables | `streaming_expand_branch_keys`, `batch_expand_branch_keys` (false); need `*_extended_unique_keys` |
 
 ## Summary

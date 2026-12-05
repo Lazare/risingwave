@@ -1,0 +1,208 @@
+# Tests for `streaming_reduce_stream_key`: the primary key of a new materialized view is made of
+# visible columns that determine the stream key of its plan for every row taken alone (a call of
+# an injective function of the key columns, a column that tells the branches of a union apart
+# instead of the branch number, no constant column), and the hidden columns of the old key are no
+# longer stored. With `streaming_preserve_mv_key`, the aggregation at the top of a view whose
+# group key is such a key is no longer kept for the key.
+- id: setup_off
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table b (id varchar primary key, a_id varchar, x int);
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create function plain(p_key varchar) returns varchar language sql as $$ select substr(md5(p_key), 1, 20) $$;
+  expected_outputs: []
+- id: setup
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    set streaming_reduce_stream_key = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table b (id varchar primary key, a_id varchar, x int);
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create function plain(p_key varchar) returns varchar language sql as $$ select substr(md5(p_key), 1, 20) $$;
+  expected_outputs: []
+- id: setup_exchange
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = true;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    set streaming_reduce_stream_key = true;
+    set streaming_reduce_stream_key_with_exchange = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table b (id varchar primary key, a_id varchar, x int);
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create function plain(p_key varchar) returns varchar language sql as $$ select substr(md5(p_key), 1, 20) $$;
+  expected_outputs: []
+- id: setup_no_preserve
+  sql: |
+    set streaming_simplify_on_unique_key = true;
+    set streaming_preserve_mv_key = false;
+    set streaming_merge_union_scans = true;
+    set streaming_extended_unique_keys = true;
+    set streaming_expand_branch_keys = true;
+    set streaming_reduce_stream_key = true;
+    create table a (id varchar primary key, amount int, c1 int, c2 int, tag varchar);
+    create table b (id varchar primary key, a_id varchar, x int);
+    create function _hid(p_prefix varchar, p_key varchar, p_extra varchar[], p_disc bigint) returns varchar language sql as $$ select substr(md5(p_prefix || array_to_string(array[p_key] || p_extra, ',') || ',' || p_disc), 1, 20) $$ with (unsafe_assume_injective = true);
+    create function hid(p_prefix varchar, p_key varchar, p_extra varchar[]) returns varchar language sql as $$ select _hid(p_prefix, p_key, p_extra, 0::bigint) $$;
+    create function plain(p_key varchar) returns varchar language sql as $$ select substr(md5(p_key), 1, 20) $$;
+  expected_outputs: []
+# The motivating shape: the aggregation becomes a projection and the view is still keyed by `bid`.
+- name: top aggregation on an injective call over merged branches
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: off - top aggregation on an injective call over merged branches
+  before: [setup_off]
+  sql: |
+    select bid, max(amount) as amount, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: no preserve - top aggregation on an injective call over merged branches
+  before: [setup_no_preserve]
+  sql: |
+    select bid, max(amount) as amount, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount from a where c1 is not null
+      union all
+      select hid('ns', id, array['k2']) as bid, amount from a where c2 is not null
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+- name: top aggregation on an injective call over branches of two tables
+  before: [setup]
+  sql: |
+    select bid, max(amount) as amount, count(*) as n from (
+      select hid('ns', id, array['k1']) as bid, amount from a
+      union all
+      select hid('ns', id, array['k2']) as bid, x as amount from b
+    ) u group by bid;
+  expected_outputs:
+  - stream_plan
+# The rows are distributed by the hidden key of the table: without
+# `streaming_reduce_stream_key_with_exchange` the key is left as it is (see the last cases).
+- name: no exchange added - injective call of the key instead of the hidden key
+  before: [setup]
+  sql: |
+    select hid('ns', id, array['k']) as bid, amount from a;
+  expected_outputs:
+  - stream_plan
+- name: off - injective call of the key instead of the hidden key
+  before: [setup_off]
+  sql: |
+    select hid('ns', id, array['k']) as bid, amount from a;
+  expected_outputs:
+  - stream_plan
+- name: no exchange added - union at the top - the constant column instead of the branch number
+  before: [setup]
+  sql: |
+    select 'k1' as kind, id, amount from a union all select 'k2' as kind, id, x as amount from b;
+  expected_outputs:
+  - stream_plan
+- name: off - union at the top - the constant column instead of the branch number
+  before: [setup_off]
+  sql: |
+    select 'k1' as kind, id, amount from a union all select 'k2' as kind, id, x as amount from b;
+  expected_outputs:
+  - stream_plan
+- name: merged branches at the top - the constant column instead of the flag
+  before: [setup]
+  sql: |
+    select 'k1' as kind, id, amount from a where c1 > 0 union all select 'k2' as kind, id, amount from a where c2 > 0;
+  expected_outputs:
+  - stream_plan
+- name: a constant column of the key is dropped from it
+  before: [setup_no_preserve]
+  sql: |
+    select kind, id, count(*) as n from (select 'k' as kind, id, amount from a) t group by kind, id;
+  expected_outputs:
+  - stream_plan
+# A join: the key holds the keys of both sides. `b.id` is visible, `a.id` is determined by the call.
+- name: no exchange added - the visible key column and an injective call of the hidden one
+  before: [setup]
+  sql: |
+    select b.id, hid('ns', a.id, array['k']) as aid, b.x from a join b on a.id = b.a_id;
+  expected_outputs:
+  - stream_plan
+
+# Negative cases: the key and the hidden columns are unchanged.
+- name: kept - a function that is not declared injective
+  before: [setup]
+  sql: |
+    select plain(id) as bid, amount from a;
+  expected_outputs:
+  - stream_plan
+- name: kept - an injective call of a column that is not the key
+  before: [setup]
+  sql: |
+    select hid('ns', tag, array['k']) as bid, amount from a;
+  expected_outputs:
+  - stream_plan
+- name: kept - union whose branches no column tells apart
+  before: [setup]
+  sql: |
+    select id, amount from a union all select id, x as amount from b;
+  expected_outputs:
+  - stream_plan
+- name: kept - the same constant argument in both branches
+  before: [setup]
+  sql: |
+    select hid('ns', id, array['k1']) as bid, amount from a union all select hid('ns', id, array['k1']) as bid, x as amount from b;
+  expected_outputs:
+  - stream_plan
+- name: kept - the call determines the key of one side of the join only
+  before: [setup]
+  sql: |
+    select hid('ns', a.id, array['k']) as aid, b.x from a join b on a.id = b.a_id;
+  expected_outputs:
+  - stream_plan
+- name: kept - top aggregation whose group key does not determine the key
+  before: [setup]
+  sql: |
+    select tag, max(amount) as amount from (
+      select tag, id, amount from a where c1 > 0 union all select tag, id, amount from a where c2 > 0
+    ) u group by tag;
+  expected_outputs:
+  - stream_plan
+
+# `streaming_reduce_stream_key_with_exchange`: the reductions that cost the view one more exchange.
+- name: with exchange - injective call of the key instead of the hidden key
+  before: [setup_exchange]
+  sql: |
+    select hid('ns', id, array['k']) as bid, amount from a;
+  expected_outputs:
+  - stream_plan
+- name: with exchange - union at the top - the constant column instead of the branch number
+  before: [setup_exchange]
+  sql: |
+    select 'k1' as kind, id, amount from a union all select 'k2' as kind, id, x as amount from b;
+  expected_outputs:
+  - stream_plan
+- name: with exchange - the visible key column and an injective call of the hidden one
+  before: [setup_exchange]
+  sql: |
+    select b.id, hid('ns', a.id, array['k']) as aid, b.x from a join b on a.id = b.a_id;
+  expected_outputs:
+  - stream_plan

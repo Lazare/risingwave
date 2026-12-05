@@ -63,6 +63,12 @@ pub struct Project<PlanRef> {
     #[educe(Hash(ignore))]
     pub field_names: BTreeMap<usize, String>,
     pub input: PlanRef,
+    /// Fork (`streaming_reduce_stream_key`): output columns used as the stream key instead of the
+    /// stream key of the input mapped through the projection. Only set by the planner of a
+    /// streaming job when these columns determine, message by message, the stream key of the
+    /// input (see `rule::stream_key_reduction`): the messages with the same values in them then
+    /// have the same stream key, so their changes still reach every consumer in order.
+    pub reduced_stream_key: Option<Vec<usize>>,
     // we need some check when construct the `Project::new`
     _private: (),
 }
@@ -73,6 +79,7 @@ impl<PlanRef> Project<PlanRef> {
             exprs: self.exprs.clone(),
             field_names: self.field_names.clone(),
             input,
+            reduced_stream_key: self.reduced_stream_key.clone(),
             _private: (),
         }
     }
@@ -129,6 +136,9 @@ impl<PlanRef: GenericPlanRef> GenericPlanNode for Project<PlanRef> {
     }
 
     fn stream_key(&self) -> Option<Vec<usize>> {
+        if let Some(key) = &self.reduced_stream_key {
+            return Some(key.clone());
+        }
         let i2o = self.i2o_col_mapping();
         self.input
             .stream_key()?
@@ -188,6 +198,7 @@ impl<PlanRef: GenericPlanRef> Project<PlanRef> {
             exprs,
             field_names: Default::default(),
             input,
+            reduced_stream_key: None,
             _private: (),
         }
     }

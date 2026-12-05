@@ -126,6 +126,17 @@ fn add_determined_columns(expr: &ExprImpl, columns: &mut FixedBitSet) {
     }
 }
 
+/// The input columns whose values the value of `expr` determines for every row taken alone (see
+/// [`add_determined_columns`]): the column itself for an input reference, the columns that the
+/// arguments determine for a call of an injective function, an array or row constructor or an
+/// injective cast. Empty for any other expression.
+pub fn message_determined_columns(expr: &ExprImpl, input_len: usize) -> FixedBitSet {
+    let mut columns = FixedBitSet::with_capacity(input_len);
+    add_determined_columns(expr, &mut columns);
+    columns.grow(input_len);
+    columns
+}
+
 /// The input columns whose values the value of `expr` determines when `expr` is a call of an
 /// injective function (see [`add_determined_columns`]), `None` otherwise.
 pub fn injective_determined_columns(expr: &ExprImpl, input_len: usize) -> Option<FixedBitSet> {

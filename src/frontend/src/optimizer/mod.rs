@@ -951,6 +951,21 @@ impl LogicalPlanRoot {
                 };
                 ctx.set_proven_functional_dependencies(proven_fds);
 
+                // Fork: the columns of the output that are never `NULL`, for the same catalog.
+                let proven_non_null = if ctx
+                    .session_ctx()
+                    .config()
+                    .streaming_mv_functional_dependencies()
+                {
+                    proven_non_null_columns(&optimized_plan.plan)
+                        .into_iter()
+                        .filter_map(|column| out_col_change.try_map(column))
+                        .collect()
+                } else {
+                    vec![]
+                };
+                ctx.set_proven_non_null_columns(proven_non_null);
+
                 optimized_plan.required_dist =
                     out_col_change.rewrite_required_distribution(&optimized_plan.required_dist);
                 optimized_plan.required_order = out_col_change
@@ -958,13 +973,130 @@ impl LogicalPlanRoot {
                     .unwrap();
                 optimized_plan.out_fields =
                     out_col_change.rewrite_bitset(&optimized_plan.out_fields);
-                let mut plan = plan.to_stream_with_dist_required(
-                    &optimized_plan.required_dist,
-                    &mut ToStreamContext::new_with_backfill_type(
-                        emit_on_window_close,
-                        backfill_type,
-                    ),
-                )?;
+
+                // Fork (`streaming_reduce_stream_key`): the plan of a materialized view is keyed
+                // by visible columns that determine its stream key message by message, and no
+                // longer outputs its hidden columns. Only when nothing is required of the hidden
+                // columns.
+                let reduce_key = ctx.reduce_mv_stream_key()
+                    && reduce_stream_key_enabled(&ctx)
+                    && matches!(optimized_plan.required_dist, RequiredDist::Any)
+                    && optimized_plan
+                        .required_order
+                        .column_orders
+                        .iter()
+                        .all(|order| optimized_plan.out_fields.contains(order.column_index));
+                let mut reduced = None;
+                if reduce_key {
+                    // The key of the view without the plan reductions, as visible columns.
+                    let preferred: Option<Vec<usize>> = ctx.preferred_mv_key().and_then(|names| {
+                        names
+                            .iter()
+                            .map(|name| {
+                                optimized_plan
+                                    .out_fields
+                                    .ones()
+                                    .zip_eq_debug(&optimized_plan.out_names)
+                                    .find(|(_, out_name)| *out_name == name)
+                                    .map(|(column, _)| column)
+                            })
+                            .collect()
+                    });
+                    reduced =
+                        reduce_top_stream_key(&plan, &optimized_plan.out_fields, preferred, &[]);
+                }
+                let to_stream = |plan: &LogicalPlanRef| {
+                    plan.to_stream_with_dist_required(
+                        &optimized_plan.required_dist,
+                        &mut ToStreamContext::new_with_backfill_type(
+                            emit_on_window_close,
+                            backfill_type,
+                        ),
+                    )
+                };
+                // Whether a materialized view over the plan shuffles its rows: they are not
+                // distributed by columns of its stream key.
+                let needs_exchange = |plan: &StreamPlanRef| match plan.distribution() {
+                    Distribution::Single => false,
+                    distribution => !distribution.dist_column_indices_opt().is_some_and(|dist| {
+                        plan.stream_key()
+                            .is_some_and(|key| dist.iter().all(|column| key.contains(column)))
+                    }),
+                };
+                let mut stream_plan = to_stream(reduced.as_ref().map_or(&plan, |r| &r.plan))?;
+                // A reduced key that was not asked for must not cost the view an exchange that
+                // it did not need: the columns that the rows are distributed by are added to it
+                // (a superset of a stream key is one), kept as hidden columns if they were, and
+                // the key is left as it was if it is not narrower then.
+                // `streaming_reduce_stream_key_with_exchange` accepts that exchange instead.
+                if reduced.as_ref().is_some_and(|r| !r.preferred)
+                    && !ctx
+                        .session_ctx()
+                        .config()
+                        .streaming_reduce_stream_key_with_exchange()
+                    && needs_exchange(&stream_plan)
+                {
+                    let unreduced = to_stream(&plan)?;
+                    if !needs_exchange(&unreduced) {
+                        let dist: Vec<usize> = unreduced
+                            .distribution()
+                            .dist_column_indices_opt()
+                            .map(|dist| dist.to_vec())
+                            .unwrap_or_default();
+                        reduced =
+                            reduce_top_stream_key(&plan, &optimized_plan.out_fields, None, &dist);
+                        stream_plan = match &reduced {
+                            Some(r) => to_stream(&r.plan)?,
+                            None => unreduced.clone(),
+                        };
+                        if reduced.is_some() && needs_exchange(&stream_plan) {
+                            reduced = None;
+                            stream_plan = unreduced;
+                        }
+                    }
+                }
+                if let Some(reduced) = reduced {
+                    let mapping = ColIndexMapping::new(
+                        reduced.column_of.clone(),
+                        reduced.plan.schema().len(),
+                    );
+                    optimized_plan.required_order = mapping
+                        .rewrite_required_order(&optimized_plan.required_order)
+                        .expect("the order columns are visible");
+                    optimized_plan.out_fields = reduced.out_fields.clone();
+                    // What was recorded for the catalog refers to the columns of the plan.
+                    let map_all = |columns: Vec<usize>| -> Option<Vec<usize>> {
+                        columns.into_iter().map(|c| mapping.try_map(c)).collect()
+                    };
+                    ctx.set_proven_unique_keys(
+                        ctx.proven_unique_keys()
+                            .into_iter()
+                            .filter_map(&map_all)
+                            .collect(),
+                    );
+                    ctx.set_proven_functional_dependencies(
+                        ctx.proven_functional_dependencies()
+                            .into_iter()
+                            .filter_map(|(from, to)| {
+                                let to: Vec<usize> =
+                                    to.into_iter().filter_map(|c| mapping.try_map(c)).collect();
+                                (!to.is_empty()).then_some(())?;
+                                Some((map_all(from)?, to))
+                            })
+                            .collect(),
+                    );
+                    ctx.set_proven_non_null_columns(
+                        ctx.proven_non_null_columns()
+                            .into_iter()
+                            .filter_map(|c| mapping.try_map(c))
+                            .collect(),
+                    );
+                    if explain_trace {
+                        ctx.trace("Reduce Stream Key:");
+                        ctx.trace(reduced.plan.explain_to_string());
+                    }
+                }
+                let mut plan = stream_plan;
                 plan = stream_enforce_eowc_requirement(ctx.clone(), plan, emit_on_window_close)?;
                 optimized_plan.into_phase(plan)
             }
@@ -1312,8 +1444,13 @@ impl LogicalPlanRoot {
         backfill_type: BackfillType,
     ) -> Result<StreamMaterialize> {
         let cardinality = self.compute_cardinality();
-        let stream_plan = self.gen_optimized_stream_plan(emit_on_window_close, backfill_type)?;
+        // Fork (`streaming_reduce_stream_key`): only the stream key of a materialized view is
+        // reduced.
+        self.plan.ctx().set_reduce_mv_stream_key(true);
+        let stream_plan = self.gen_optimized_stream_plan(emit_on_window_close, backfill_type);
+        let stream_plan = stream_plan?;
         let ctx = stream_plan.plan.ctx();
+        ctx.set_reduce_mv_stream_key(false);
         let materialize = StreamMaterialize::create(
             stream_plan,
             mv_name,
@@ -1327,7 +1464,8 @@ impl LogicalPlanRoot {
         // Fork: the unique keys proven for the rows of the view (`streaming_extended_unique_keys`).
         Ok(materialize
             .with_proven_unique_keys(&ctx.proven_unique_keys())
-            .with_proven_functional_dependencies(&ctx.proven_functional_dependencies()))
+            .with_proven_functional_dependencies(&ctx.proven_functional_dependencies())
+            .with_proven_non_null_columns(&ctx.proven_non_null_columns()))
     }
 
     /// Optimize and generate a create index plan.

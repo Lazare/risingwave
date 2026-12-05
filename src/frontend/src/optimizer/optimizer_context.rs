@@ -77,6 +77,19 @@ pub struct OptimizerContext {
     /// materialized view would have without the plan reductions, kept if still valid.
     preferred_mv_distribution: RefCell<Option<Vec<String>>>,
 
+    /// `streaming_preserve_mv_key` with `streaming_reduce_stream_key`: the primary key (names of
+    /// visible columns) that the materialized view would have without the plan reductions, tried
+    /// first as its reduced stream key.
+    preferred_mv_key: RefCell<Option<Vec<String>>>,
+
+    /// `streaming_reduce_stream_key`: whether the streaming plan being generated is that of a
+    /// materialized view, whose stream key may be reduced (not a sink, an index or a table).
+    reduce_mv_stream_key: Cell<bool>,
+
+    /// Fork, `streaming_mv_functional_dependencies`: the columns of the last streaming plan
+    /// generated that are proven never `NULL`, recorded in the catalog of a materialized view.
+    proven_non_null_columns: RefCell<Vec<usize>>,
+
     /// Fork, `streaming_extended_unique_keys`: the unique keys proven for the output of the last
     /// streaming plan generated, as columns of that plan, recorded in the catalog of a
     /// materialized view.
@@ -145,6 +158,9 @@ impl OptimizerContext {
             values_narrowed: Cell::new(false),
             filters_below_group_topn: Cell::new(false),
             preferred_mv_distribution: RefCell::new(None),
+            preferred_mv_key: RefCell::new(None),
+            reduce_mv_stream_key: Cell::new(false),
+            proven_non_null_columns: RefCell::new(vec![]),
             proven_unique_keys: RefCell::new(vec![]),
             proven_functional_dependencies: RefCell::new(vec![]),
 
@@ -177,6 +193,9 @@ impl OptimizerContext {
             values_narrowed: Cell::new(false),
             filters_below_group_topn: Cell::new(false),
             preferred_mv_distribution: RefCell::new(None),
+            preferred_mv_key: RefCell::new(None),
+            reduce_mv_stream_key: Cell::new(false),
+            proven_non_null_columns: RefCell::new(vec![]),
             proven_unique_keys: RefCell::new(vec![]),
             proven_functional_dependencies: RefCell::new(vec![]),
 
@@ -322,6 +341,33 @@ impl OptimizerContext {
 
     pub fn preferred_mv_distribution(&self) -> Option<Vec<String>> {
         self.preferred_mv_distribution.borrow().clone()
+    }
+
+    /// See `preferred_mv_key`.
+    pub fn set_preferred_mv_key(&self, columns: Vec<String>) {
+        *self.preferred_mv_key.borrow_mut() = Some(columns);
+    }
+
+    pub fn preferred_mv_key(&self) -> Option<Vec<String>> {
+        self.preferred_mv_key.borrow().clone()
+    }
+
+    /// See `reduce_mv_stream_key`.
+    pub fn set_reduce_mv_stream_key(&self, value: bool) {
+        self.reduce_mv_stream_key.set(value);
+    }
+
+    pub fn reduce_mv_stream_key(&self) -> bool {
+        self.reduce_mv_stream_key.get()
+    }
+
+    /// See `proven_non_null_columns`.
+    pub fn set_proven_non_null_columns(&self, columns: Vec<usize>) {
+        *self.proven_non_null_columns.borrow_mut() = columns;
+    }
+
+    pub fn proven_non_null_columns(&self) -> Vec<usize> {
+        self.proven_non_null_columns.borrow().clone()
     }
 
     pub fn is_explain_verbose(&self) -> bool {

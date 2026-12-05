@@ -67,6 +67,24 @@ impl StreamMaterialize {
     /// See [`Self::with_proven_functional_dependencies`].
     const MAX_PROVEN_FUNCTIONAL_DEPENDENCIES: usize = 256;
 
+    /// Fork: records the columns proven never `NULL` in the rows of the view, given as columns of
+    /// the input (the columns of the table, in the same order), by column id.
+    pub fn with_proven_non_null_columns(mut self, columns: &[usize]) -> Self {
+        let mut columns: Vec<usize> = columns
+            .iter()
+            .copied()
+            .filter(|&c| c < self.table.columns.len())
+            .collect();
+        columns.sort_unstable();
+        columns.dedup();
+        let recorded = columns
+            .into_iter()
+            .map(|c| self.table.columns[c].column_id())
+            .collect();
+        self.table.proven_non_null_columns = recorded;
+        self
+    }
+
     pub fn new(input: PlanRef, table: TableCatalog) -> Result<Self> {
         Self::new_with_staging_and_progress(input, table, None, None)
     }
@@ -515,6 +533,7 @@ impl StreamMaterialize {
             cardinality,
             proven_unique_keys: vec![],
             proven_functional_dependencies: vec![],
+            proven_non_null_columns: vec![],
             created_at_epoch: None,
             initialized_at_epoch: None,
             create_type,
@@ -562,6 +581,7 @@ impl StreamMaterialize {
             cardinality,
             proven_unique_keys: _,
             proven_functional_dependencies: _,
+            proven_non_null_columns: _,
             owner,
             retention_seconds,
             fragment_id,
@@ -635,6 +655,7 @@ impl StreamMaterialize {
             cardinality,
             proven_unique_keys: vec![],
             proven_functional_dependencies: vec![],
+            proven_non_null_columns: vec![],
             owner,
             retention_seconds: None,
             fragment_id,

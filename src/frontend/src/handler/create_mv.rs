@@ -157,6 +157,19 @@ pub fn gen_create_mv_plan_bound(
             if let Some(names) = names {
                 context.set_preferred_mv_distribution(names);
             }
+            // `streaming_reduce_stream_key`: the primary key of the view without the plan
+            // reductions, if its columns are all visible.
+            let key_names: Option<Vec<String>> = table
+                .pk
+                .iter()
+                .map(|order| {
+                    let column = &table.columns[order.column_index];
+                    (!column.is_hidden).then(|| column.name().to_owned())
+                })
+                .collect();
+            if let Some(key_names) = key_names {
+                context.set_preferred_mv_key(key_names);
+            }
         }
     }
 

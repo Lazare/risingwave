@@ -4,7 +4,7 @@
 |---|---|
 | Kind | optimizer (functional dependencies), catalog |
 | Branch | `work/keys-catalog-fds` (on `work/keys-full-outer-join`) |
-| Status | prototype |
+| Status | prototype in rc18 |
 | Variables | `streaming_mv_functional_dependencies`, `batch_mv_functional_dependencies` (false) |
 
 ## Summary

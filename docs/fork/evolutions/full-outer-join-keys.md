@@ -4,7 +4,7 @@
 |---|---|
 | Kind | optimizer (keys and functional dependencies) |
 | Branch | `work/keys-full-outer-join` (on `work/keys-expand-discriminator`) |
-| Status | prototype |
+| Status | prototype in rc18 |
 | Variables | `streaming_full_outer_join_keys`, `batch_full_outer_join_keys` (false) |
 
 ## Summary

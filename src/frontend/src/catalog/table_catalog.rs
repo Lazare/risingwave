@@ -129,6 +129,11 @@ pub struct TableCatalog {
     /// for other tables.
     pub proven_functional_dependencies: Vec<(Vec<ColumnId>, Vec<ColumnId>)>,
 
+    /// Fork: the columns that the planner proved never `NULL` in the rows of a materialized view
+    /// when it was created, by column id (planning metadata only, see
+    /// `PbCardinality::fork_proven_non_null_column_ids`). Empty for other tables.
+    pub proven_non_null_columns: Vec<ColumnId>,
+
     /// Owner of the table.
     pub owner: UserId,
 
@@ -871,6 +876,11 @@ impl TableCatalog {
                     column_ids: key.iter().map(|id| id.get_id()).collect(),
                 })
                 .collect();
+            cardinality.fork_proven_non_null_column_ids = self
+                .proven_non_null_columns
+                .iter()
+                .map(|id| id.get_id())
+                .collect();
             cardinality.fork_proven_functional_dependencies = self
                 .proven_functional_dependencies
                 .iter()
@@ -900,6 +910,20 @@ impl From<PbTable> for TableCatalog {
             tb.cardinality.as_ref(),
             &tb.columns,
         );
+        // Fork: the columns of a materialized view proven never `NULL`, among those of the table.
+        let proven_non_null_columns: Vec<ColumnId> = match tb.cardinality.as_ref() {
+            Some(cardinality) if table_type == PbTableType::MaterializedView => cardinality
+                .fork_proven_non_null_column_ids
+                .iter()
+                .filter(|id| {
+                    tb.columns
+                        .iter()
+                        .any(|c| c.column_desc.as_ref().is_some_and(|d| d.column_id == **id))
+                })
+                .map(|&id| ColumnId::new(id))
+                .collect(),
+            _ => vec![],
+        };
         let stream_job_status = tb
             .get_stream_job_status()
             .unwrap_or(PbStreamJobStatus::Created);
@@ -977,6 +1001,7 @@ impl From<PbTable> for TableCatalog {
             dist_key_in_pk: tb.dist_key_in_pk.iter().map(|x| *x as _).collect(),
             proven_unique_keys,
             proven_functional_dependencies,
+            proven_non_null_columns,
             cardinality: tb
                 .cardinality
                 .map(|c| Cardinality::from_protobuf(&c))
@@ -1160,6 +1185,7 @@ mod tests {
                 cardinality: Cardinality::unknown(),
                 proven_unique_keys: vec![],
                 proven_functional_dependencies: vec![],
+                proven_non_null_columns: vec![],
                 created_at_epoch: None,
                 initialized_at_epoch: None,
                 stream_job_status: StreamJobStatus::Created,
@@ -1210,6 +1236,7 @@ mod tests {
                     column_ids: vec![4],
                 },
             ],
+            fork_proven_non_null_column_ids: vec![],
             fork_proven_functional_dependencies: vec![
                 PbProvenFunctionalDependency {
                     from_column_ids: vec![2],

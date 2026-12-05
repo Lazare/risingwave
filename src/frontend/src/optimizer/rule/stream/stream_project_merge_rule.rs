@@ -37,6 +37,10 @@ impl Rule<Stream> for StreamProjectMergeRule {
             return None;
         }
 
+        // Fork: a reduced stream key of the inner projection is relative to its own input.
+        if inner_project.core().reduced_stream_key.is_some() {
+            return None;
+        }
         let mut core = outer_project.core().clone();
         core.exprs = ProjectMergeRule::merge_project_exprs(
             outer_project.exprs(),

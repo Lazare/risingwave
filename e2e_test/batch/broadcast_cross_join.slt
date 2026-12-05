@@ -156,6 +156,48 @@ statement ok
 create table bcj_gate_not_exists_cond_on (id int, v int);
 
 statement ok
+create table bcj_c1_semi_off (id int);
+
+statement ok
+create table bcj_c1_semi_on (id int);
+
+statement ok
+create table bcj_c1_in_off (id int);
+
+statement ok
+create table bcj_c1_in_on (id int);
+
+statement ok
+create table bcj_c1_anti_off (id int, v int);
+
+statement ok
+create table bcj_c1_anti_on (id int, v int);
+
+statement ok
+create table bcj_c1_kept_corr_off (id int);
+
+statement ok
+create table bcj_c1_kept_corr_on (id int);
+
+statement ok
+create table bcj_c1_kept_null_off (id int);
+
+statement ok
+create table bcj_c1_kept_null_on (id int);
+
+statement ok
+create table bcj_srf_left_pk_off (id int, e int, rate int);
+
+statement ok
+create table bcj_srf_left_pk_on (id int, e int, rate int);
+
+statement ok
+create table bcj_agg_scalar_subquery_off (id int, r varchar);
+
+statement ok
+create table bcj_agg_scalar_subquery_on (id int, r varchar);
+
+statement ok
 create table bcj_kept_left_off (id int, cid varchar);
 
 statement ok
@@ -566,6 +608,132 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_c1_semi_off;
+
+statement ok
+delete from bcj_c1_semi_on;
+
+statement ok
+insert into bcj_c1_semi_off select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_semi_on select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_in_off;
+
+statement ok
+delete from bcj_c1_in_on;
+
+statement ok
+insert into bcj_c1_in_off select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_in_on select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_anti_off;
+
+statement ok
+delete from bcj_c1_anti_on;
+
+statement ok
+insert into bcj_c1_anti_off select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_anti_on select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_corr_off;
+
+statement ok
+delete from bcj_c1_kept_corr_on;
+
+statement ok
+insert into bcj_c1_kept_corr_off select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_corr_on select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_null_off;
+
+statement ok
+delete from bcj_c1_kept_null_on;
+
+statement ok
+insert into bcj_c1_kept_null_off select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_null_on select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_srf_left_pk_off;
+
+statement ok
+delete from bcj_srf_left_pk_on;
+
+statement ok
+insert into bcj_srf_left_pk_off select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_srf_left_pk_on select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_agg_scalar_subquery_off;
+
+statement ok
+delete from bcj_agg_scalar_subquery_on;
+
+statement ok
+insert into bcj_agg_scalar_subquery_off select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_agg_scalar_subquery_on select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -776,6 +944,62 @@ select
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
   (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_on group by id except select id, count(*) as bcj_rows from bcj_c1_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_off group by id except select id, count(*) as bcj_rows from bcj_c1_semi_on group by id) y),
+  (select count(*) from bcj_c1_semi_on) - (select count(*) from bcj_c1_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_on group by id except select id, count(*) as bcj_rows from bcj_c1_in_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_off group by id except select id, count(*) as bcj_rows from bcj_c1_in_on group by id) y),
+  (select count(*) from bcj_c1_in_on) - (select count(*) from bcj_c1_in_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v) y),
+  (select count(*) from bcj_c1_anti_on) - (select count(*) from bcj_c1_anti_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id) y),
+  (select count(*) from bcj_c1_kept_corr_on) - (select count(*) from bcj_c1_kept_corr_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id) y),
+  (select count(*) from bcj_c1_kept_null_on) - (select count(*) from bcj_c1_kept_null_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate) x),
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate) y),
+  (select count(*) from bcj_srf_left_pk_on) - (select count(*) from bcj_srf_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r) x),
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r) y),
+  (select count(*) from bcj_agg_scalar_subquery_on) - (select count(*) from bcj_agg_scalar_subquery_off);
 ----
 0 0 0
 
@@ -1205,6 +1429,132 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_c1_semi_off;
+
+statement ok
+delete from bcj_c1_semi_on;
+
+statement ok
+insert into bcj_c1_semi_off select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_semi_on select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_in_off;
+
+statement ok
+delete from bcj_c1_in_on;
+
+statement ok
+insert into bcj_c1_in_off select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_in_on select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_anti_off;
+
+statement ok
+delete from bcj_c1_anti_on;
+
+statement ok
+insert into bcj_c1_anti_off select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_anti_on select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_corr_off;
+
+statement ok
+delete from bcj_c1_kept_corr_on;
+
+statement ok
+insert into bcj_c1_kept_corr_off select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_corr_on select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_null_off;
+
+statement ok
+delete from bcj_c1_kept_null_on;
+
+statement ok
+insert into bcj_c1_kept_null_off select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_null_on select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_srf_left_pk_off;
+
+statement ok
+delete from bcj_srf_left_pk_on;
+
+statement ok
+insert into bcj_srf_left_pk_off select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_srf_left_pk_on select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_agg_scalar_subquery_off;
+
+statement ok
+delete from bcj_agg_scalar_subquery_on;
+
+statement ok
+insert into bcj_agg_scalar_subquery_off select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_agg_scalar_subquery_on select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -1415,6 +1765,62 @@ select
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
   (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_on group by id except select id, count(*) as bcj_rows from bcj_c1_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_off group by id except select id, count(*) as bcj_rows from bcj_c1_semi_on group by id) y),
+  (select count(*) from bcj_c1_semi_on) - (select count(*) from bcj_c1_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_on group by id except select id, count(*) as bcj_rows from bcj_c1_in_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_off group by id except select id, count(*) as bcj_rows from bcj_c1_in_on group by id) y),
+  (select count(*) from bcj_c1_in_on) - (select count(*) from bcj_c1_in_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v) y),
+  (select count(*) from bcj_c1_anti_on) - (select count(*) from bcj_c1_anti_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id) y),
+  (select count(*) from bcj_c1_kept_corr_on) - (select count(*) from bcj_c1_kept_corr_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id) y),
+  (select count(*) from bcj_c1_kept_null_on) - (select count(*) from bcj_c1_kept_null_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate) x),
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate) y),
+  (select count(*) from bcj_srf_left_pk_on) - (select count(*) from bcj_srf_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r) x),
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r) y),
+  (select count(*) from bcj_agg_scalar_subquery_on) - (select count(*) from bcj_agg_scalar_subquery_off);
 ----
 0 0 0
 
@@ -1851,6 +2257,132 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_c1_semi_off;
+
+statement ok
+delete from bcj_c1_semi_on;
+
+statement ok
+insert into bcj_c1_semi_off select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_semi_on select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_in_off;
+
+statement ok
+delete from bcj_c1_in_on;
+
+statement ok
+insert into bcj_c1_in_off select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_in_on select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_anti_off;
+
+statement ok
+delete from bcj_c1_anti_on;
+
+statement ok
+insert into bcj_c1_anti_off select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_anti_on select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_corr_off;
+
+statement ok
+delete from bcj_c1_kept_corr_on;
+
+statement ok
+insert into bcj_c1_kept_corr_off select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_corr_on select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_null_off;
+
+statement ok
+delete from bcj_c1_kept_null_on;
+
+statement ok
+insert into bcj_c1_kept_null_off select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_null_on select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_srf_left_pk_off;
+
+statement ok
+delete from bcj_srf_left_pk_on;
+
+statement ok
+insert into bcj_srf_left_pk_off select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_srf_left_pk_on select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_agg_scalar_subquery_off;
+
+statement ok
+delete from bcj_agg_scalar_subquery_on;
+
+statement ok
+insert into bcj_agg_scalar_subquery_off select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_agg_scalar_subquery_on select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -2061,6 +2593,62 @@ select
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
   (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_on group by id except select id, count(*) as bcj_rows from bcj_c1_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_off group by id except select id, count(*) as bcj_rows from bcj_c1_semi_on group by id) y),
+  (select count(*) from bcj_c1_semi_on) - (select count(*) from bcj_c1_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_on group by id except select id, count(*) as bcj_rows from bcj_c1_in_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_off group by id except select id, count(*) as bcj_rows from bcj_c1_in_on group by id) y),
+  (select count(*) from bcj_c1_in_on) - (select count(*) from bcj_c1_in_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v) y),
+  (select count(*) from bcj_c1_anti_on) - (select count(*) from bcj_c1_anti_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id) y),
+  (select count(*) from bcj_c1_kept_corr_on) - (select count(*) from bcj_c1_kept_corr_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id) y),
+  (select count(*) from bcj_c1_kept_null_on) - (select count(*) from bcj_c1_kept_null_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate) x),
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate) y),
+  (select count(*) from bcj_srf_left_pk_on) - (select count(*) from bcj_srf_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r) x),
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r) y),
+  (select count(*) from bcj_agg_scalar_subquery_on) - (select count(*) from bcj_agg_scalar_subquery_off);
 ----
 0 0 0
 
@@ -2487,6 +3075,132 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_c1_semi_off;
+
+statement ok
+delete from bcj_c1_semi_on;
+
+statement ok
+insert into bcj_c1_semi_off select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_semi_on select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_in_off;
+
+statement ok
+delete from bcj_c1_in_on;
+
+statement ok
+insert into bcj_c1_in_off select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_in_on select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_anti_off;
+
+statement ok
+delete from bcj_c1_anti_on;
+
+statement ok
+insert into bcj_c1_anti_off select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_anti_on select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_corr_off;
+
+statement ok
+delete from bcj_c1_kept_corr_on;
+
+statement ok
+insert into bcj_c1_kept_corr_off select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_corr_on select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_null_off;
+
+statement ok
+delete from bcj_c1_kept_null_on;
+
+statement ok
+insert into bcj_c1_kept_null_off select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_null_on select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_srf_left_pk_off;
+
+statement ok
+delete from bcj_srf_left_pk_on;
+
+statement ok
+insert into bcj_srf_left_pk_off select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_srf_left_pk_on select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_agg_scalar_subquery_off;
+
+statement ok
+delete from bcj_agg_scalar_subquery_on;
+
+statement ok
+insert into bcj_agg_scalar_subquery_off select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_agg_scalar_subquery_on select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -2697,6 +3411,62 @@ select
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
   (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_on group by id except select id, count(*) as bcj_rows from bcj_c1_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_off group by id except select id, count(*) as bcj_rows from bcj_c1_semi_on group by id) y),
+  (select count(*) from bcj_c1_semi_on) - (select count(*) from bcj_c1_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_on group by id except select id, count(*) as bcj_rows from bcj_c1_in_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_off group by id except select id, count(*) as bcj_rows from bcj_c1_in_on group by id) y),
+  (select count(*) from bcj_c1_in_on) - (select count(*) from bcj_c1_in_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v) y),
+  (select count(*) from bcj_c1_anti_on) - (select count(*) from bcj_c1_anti_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id) y),
+  (select count(*) from bcj_c1_kept_corr_on) - (select count(*) from bcj_c1_kept_corr_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id) y),
+  (select count(*) from bcj_c1_kept_null_on) - (select count(*) from bcj_c1_kept_null_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate) x),
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate) y),
+  (select count(*) from bcj_srf_left_pk_on) - (select count(*) from bcj_srf_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r) x),
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r) y),
+  (select count(*) from bcj_agg_scalar_subquery_on) - (select count(*) from bcj_agg_scalar_subquery_off);
 ----
 0 0 0
 
@@ -3120,6 +3890,132 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_c1_semi_off;
+
+statement ok
+delete from bcj_c1_semi_on;
+
+statement ok
+insert into bcj_c1_semi_off select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_semi_on select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_in_off;
+
+statement ok
+delete from bcj_c1_in_on;
+
+statement ok
+insert into bcj_c1_in_off select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_in_on select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_anti_off;
+
+statement ok
+delete from bcj_c1_anti_on;
+
+statement ok
+insert into bcj_c1_anti_off select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_anti_on select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_corr_off;
+
+statement ok
+delete from bcj_c1_kept_corr_on;
+
+statement ok
+insert into bcj_c1_kept_corr_off select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_corr_on select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_null_off;
+
+statement ok
+delete from bcj_c1_kept_null_on;
+
+statement ok
+insert into bcj_c1_kept_null_off select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_null_on select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_srf_left_pk_off;
+
+statement ok
+delete from bcj_srf_left_pk_on;
+
+statement ok
+insert into bcj_srf_left_pk_off select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_srf_left_pk_on select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_agg_scalar_subquery_off;
+
+statement ok
+delete from bcj_agg_scalar_subquery_on;
+
+statement ok
+insert into bcj_agg_scalar_subquery_off select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_agg_scalar_subquery_on select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -3330,6 +4226,62 @@ select
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v) x),
   (select count(*) from (select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_off group by id, v except select id, v, count(*) as bcj_rows from bcj_gate_not_exists_cond_on group by id, v) y),
   (select count(*) from bcj_gate_not_exists_cond_on) - (select count(*) from bcj_gate_not_exists_cond_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_on group by id except select id, count(*) as bcj_rows from bcj_c1_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_off group by id except select id, count(*) as bcj_rows from bcj_c1_semi_on group by id) y),
+  (select count(*) from bcj_c1_semi_on) - (select count(*) from bcj_c1_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_on group by id except select id, count(*) as bcj_rows from bcj_c1_in_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_off group by id except select id, count(*) as bcj_rows from bcj_c1_in_on group by id) y),
+  (select count(*) from bcj_c1_in_on) - (select count(*) from bcj_c1_in_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v) y),
+  (select count(*) from bcj_c1_anti_on) - (select count(*) from bcj_c1_anti_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id) y),
+  (select count(*) from bcj_c1_kept_corr_on) - (select count(*) from bcj_c1_kept_corr_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id) y),
+  (select count(*) from bcj_c1_kept_null_on) - (select count(*) from bcj_c1_kept_null_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate) x),
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate) y),
+  (select count(*) from bcj_srf_left_pk_on) - (select count(*) from bcj_srf_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r) x),
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r) y),
+  (select count(*) from bcj_agg_scalar_subquery_on) - (select count(*) from bcj_agg_scalar_subquery_off);
 ----
 0 0 0
 
@@ -3754,6 +4706,132 @@ statement ok
 set batch_broadcast_cross_join = false;
 
 statement ok
+delete from bcj_c1_semi_off;
+
+statement ok
+delete from bcj_c1_semi_on;
+
+statement ok
+insert into bcj_c1_semi_off select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_semi_on select t.id from (select id, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_in_off;
+
+statement ok
+delete from bcj_c1_in_on;
+
+statement ok
+insert into bcj_c1_in_off select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_in_on select t.id from (select id, 10 as ten from bcj_t) t where t.ten in (select rate from bcj_c where rate = 10);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_anti_off;
+
+statement ok
+delete from bcj_c1_anti_on;
+
+statement ok
+insert into bcj_c1_anti_off select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_anti_on select t.id, t.v from (select id, v, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_corr_off;
+
+statement ok
+delete from bcj_c1_kept_corr_on;
+
+statement ok
+insert into bcj_c1_kept_corr_off select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_corr_on select t.id from (select id, v, 10 as ten from bcj_t) t where exists (select 1 from bcj_c c where c.rate = 10 and c.rate = t.ten and c.rate > t.v);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_c1_kept_null_off;
+
+statement ok
+delete from bcj_c1_kept_null_on;
+
+statement ok
+insert into bcj_c1_kept_null_off select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_c1_kept_null_on select t.id from (select id, 10 as ten from bcj_t) t where not exists (select 1 from bcj_c c where c.rate = t.ten);
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_srf_left_pk_off;
+
+statement ok
+delete from bcj_srf_left_pk_on;
+
+statement ok
+insert into bcj_srf_left_pk_off select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_srf_left_pk_on select u.id, u.e, c.rate from (select id, generate_series(1, 2) as e, 1 as one from bcj_t) u left join (select rate, 1 as one from bcj_c where id = 'b') c on u.one = c.one;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
+delete from bcj_agg_scalar_subquery_off;
+
+statement ok
+delete from bcj_agg_scalar_subquery_on;
+
+statement ok
+insert into bcj_agg_scalar_subquery_off select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = true;
+
+statement ok
+insert into bcj_agg_scalar_subquery_on select id, (select string_agg(id, ',' order by id) from bcj_c) as r from bcj_t;
+
+statement ok
+set batch_broadcast_cross_join = false;
+
+statement ok
 delete from bcj_kept_left_off;
 
 statement ok
@@ -3969,6 +5047,62 @@ select
 
 query III
 select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_on group by id except select id, count(*) as bcj_rows from bcj_c1_semi_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_semi_off group by id except select id, count(*) as bcj_rows from bcj_c1_semi_on group by id) y),
+  (select count(*) from bcj_c1_semi_on) - (select count(*) from bcj_c1_semi_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_on group by id except select id, count(*) as bcj_rows from bcj_c1_in_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_in_off group by id except select id, count(*) as bcj_rows from bcj_c1_in_on group by id) y),
+  (select count(*) from bcj_c1_in_on) - (select count(*) from bcj_c1_in_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v) x),
+  (select count(*) from (select id, v, count(*) as bcj_rows from bcj_c1_anti_off group by id, v except select id, v, count(*) as bcj_rows from bcj_c1_anti_on group by id, v) y),
+  (select count(*) from bcj_c1_anti_on) - (select count(*) from bcj_c1_anti_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_corr_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_corr_on group by id) y),
+  (select count(*) from bcj_c1_kept_corr_on) - (select count(*) from bcj_c1_kept_corr_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id) x),
+  (select count(*) from (select id, count(*) as bcj_rows from bcj_c1_kept_null_off group by id except select id, count(*) as bcj_rows from bcj_c1_kept_null_on group by id) y),
+  (select count(*) from bcj_c1_kept_null_on) - (select count(*) from bcj_c1_kept_null_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate) x),
+  (select count(*) from (select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_off group by id, e, rate except select id, e, rate, count(*) as bcj_rows from bcj_srf_left_pk_on group by id, e, rate) y),
+  (select count(*) from bcj_srf_left_pk_on) - (select count(*) from bcj_srf_left_pk_off);
+----
+0 0 0
+
+query III
+select
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r) x),
+  (select count(*) from (select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_off group by id, r except select id, r, count(*) as bcj_rows from bcj_agg_scalar_subquery_on group by id, r) y),
+  (select count(*) from bcj_agg_scalar_subquery_on) - (select count(*) from bcj_agg_scalar_subquery_off);
+----
+0 0 0
+
+query III
+select
   (select count(*) from (select id, cid, count(*) as bcj_rows from bcj_kept_left_on group by id, cid except select id, cid, count(*) as bcj_rows from bcj_kept_left_off group by id, cid) x),
   (select count(*) from (select id, cid, count(*) as bcj_rows from bcj_kept_left_off group by id, cid except select id, cid, count(*) as bcj_rows from bcj_kept_left_on group by id, cid) y),
   (select count(*) from bcj_kept_left_on) - (select count(*) from bcj_kept_left_off);
@@ -3996,6 +5130,48 @@ drop table bcj_kept_left_on;
 
 statement ok
 drop table bcj_kept_left_off;
+
+statement ok
+drop table bcj_agg_scalar_subquery_on;
+
+statement ok
+drop table bcj_agg_scalar_subquery_off;
+
+statement ok
+drop table bcj_srf_left_pk_on;
+
+statement ok
+drop table bcj_srf_left_pk_off;
+
+statement ok
+drop table bcj_c1_kept_null_on;
+
+statement ok
+drop table bcj_c1_kept_null_off;
+
+statement ok
+drop table bcj_c1_kept_corr_on;
+
+statement ok
+drop table bcj_c1_kept_corr_off;
+
+statement ok
+drop table bcj_c1_anti_on;
+
+statement ok
+drop table bcj_c1_anti_off;
+
+statement ok
+drop table bcj_c1_in_on;
+
+statement ok
+drop table bcj_c1_in_off;
+
+statement ok
+drop table bcj_c1_semi_on;
+
+statement ok
+drop table bcj_c1_semi_off;
 
 statement ok
 drop table bcj_gate_not_exists_cond_on;

@@ -1,0 +1,274 @@
+# `write_mode = 'batch'` of the Postgres sink: one statement per chunk and per kind of write, with
+# one array parameter per column. The same changes are written by a sink in row mode and by a sink
+# in batch mode into two Postgres tables of the same definition, which must hold the same rows
+# after each round: inserts, updates and deletes (an aggregation turns them into updates and
+# deletes of the same keys in one chunk), a composite primary key, an append-only sink, every
+# supported type with NULLs, and an enum. The mode is set in the connection (`batch`) and
+# overridden by a sink (`row`); a wrong value and an array column are refused.
+#
+# Needs a Postgres server reachable with the PG* environment variables (PGHOST, PGPORT, PGUSER,
+# PGPASSWORD), whose user can create databases.
+
+control substitution on
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE IF EXISTS sink_batch_writes WITH (FORCE)"
+
+system ok
+PGDATABASE=postgres psql -c "CREATE DATABASE sink_batch_writes"
+
+system ok
+PGDATABASE=sink_batch_writes psql -c "CREATE TYPE mood AS ENUM ('sad', 'happy'); CREATE TABLE wide_row (k1 int, k2 text, j jsonb, n numeric, ts timestamptz, d date, b bytea, u uuid, v varchar, t text, f bool, i2 smallint, i8 bigint, r real, dp double precision, e mood, PRIMARY KEY (k1, k2)); CREATE TABLE wide_batch (LIKE wide_row INCLUDING ALL); CREATE TABLE wide_override (LIKE wide_row INCLUDING ALL); CREATE TABLE agg_row (g int PRIMARY KEY, c bigint, s numeric); CREATE TABLE agg_batch (LIKE agg_row INCLUDING ALL); CREATE TABLE app_row (k int, v text); CREATE TABLE app_batch (LIKE app_row INCLUDING ALL); CREATE TABLE with_array (k int PRIMARY KEY, tags text[]);"
+
+statement ok
+drop sink if exists bw_wide_row;
+
+statement ok
+drop sink if exists bw_wide_batch;
+
+statement ok
+drop sink if exists bw_wide_override;
+
+statement ok
+drop sink if exists bw_agg_row;
+
+statement ok
+drop sink if exists bw_agg_batch;
+
+statement ok
+drop sink if exists bw_app_row;
+
+statement ok
+drop sink if exists bw_app_batch;
+
+statement ok
+drop materialized view if exists bw_agg;
+
+statement ok
+drop table if exists bw_src;
+
+statement ok
+drop table if exists bw_app;
+
+statement ok
+drop table if exists bw_arr;
+
+statement ok
+drop connection if exists bw_conn;
+
+statement error must be `row` or `batch`
+CREATE CONNECTION bw_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_batch_writes',
+    write_mode = 'bulk'
+);
+
+statement ok
+CREATE CONNECTION bw_conn WITH (
+    type = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_batch_writes',
+    write_mode = 'batch'
+);
+
+statement ok
+CREATE TABLE bw_src (
+    k1 int, k2 varchar, j jsonb, n decimal, ts timestamptz, d date, b bytea, u varchar,
+    v varchar, t varchar, f boolean, i2 smallint, i8 bigint, r real, dp double precision,
+    e varchar, PRIMARY KEY (k1, k2)
+);
+
+statement ok
+CREATE MATERIALIZED VIEW bw_agg AS SELECT k1 % 5 AS g, count(*) AS c, sum(n) AS s FROM bw_src GROUP BY k1 % 5;
+
+statement ok
+CREATE TABLE bw_app (k int, v varchar) APPEND ONLY;
+
+statement ok
+CREATE TABLE bw_arr (k int PRIMARY KEY, tags varchar[]);
+
+statement error unknown variant `bulk`
+CREATE SINK bw_wide_row FROM bw_src WITH (
+    connector = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_batch_writes',
+    table = 'wide_row', type = 'upsert', primary_key = 'k1,k2', write_mode = 'bulk'
+);
+
+# An array column can not be sent as an array of its values.
+statement error can not send column `tags`
+CREATE SINK bw_arr_batch FROM bw_arr WITH (
+    connector = 'postgres', connection = bw_conn, table = 'with_array', type = 'upsert',
+    primary_key = 'k'
+);
+
+# Row mode, the default, without connection.
+statement ok
+CREATE SINK bw_wide_row FROM bw_src WITH (
+    connector = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_batch_writes',
+    table = 'wide_row', type = 'upsert', primary_key = 'k1,k2'
+);
+
+# Batch mode, from the connection.
+statement ok
+CREATE SINK bw_wide_batch FROM bw_src WITH (
+    connector = 'postgres', connection = bw_conn, table = 'wide_batch', type = 'upsert',
+    primary_key = 'k1,k2'
+);
+
+# The value of the sink wins over the one of its connection.
+statement ok
+CREATE SINK bw_wide_override FROM bw_src WITH (
+    connector = 'postgres', connection = bw_conn, table = 'wide_override', type = 'upsert',
+    primary_key = 'k1,k2', write_mode = 'row'
+);
+
+statement ok
+CREATE SINK bw_agg_row FROM bw_agg WITH (
+    connector = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_batch_writes',
+    table = 'agg_row', type = 'upsert', primary_key = 'g', write_mode = 'row'
+);
+
+statement ok
+CREATE SINK bw_agg_batch FROM bw_agg WITH (
+    connector = 'postgres', connection = bw_conn, table = 'agg_batch', type = 'upsert',
+    primary_key = 'g'
+);
+
+statement ok
+CREATE SINK bw_app_row FROM bw_app WITH (
+    connector = 'postgres', host = '${PGHOST:localhost}', port = '${PGPORT:5432}',
+    user = '${PGUSER:postgres}', password = '${PGPASSWORD:}', database = 'sink_batch_writes',
+    table = 'app_row', type = 'append-only'
+);
+
+statement ok
+CREATE SINK bw_app_batch FROM bw_app WITH (
+    connector = 'postgres', connection = bw_conn, table = 'app_batch', type = 'append-only'
+);
+
+# First round: inserts, with NULLs in every non-key column now and then.
+statement ok
+INSERT INTO bw_src SELECT
+    i,
+    'k' || (i % 3),
+    CASE WHEN i % 4 = 0 THEN NULL ELSE ('{"i": ' || i || ', "a": [1, null, "x"]}')::jsonb END,
+    CASE WHEN i % 5 = 0 THEN NULL ELSE i * 1.25 END,
+    CASE WHEN i % 6 = 0 THEN NULL ELSE '2024-01-02 03:04:05.678+00:00'::timestamptz + i * interval '1 hour' END,
+    CASE WHEN i % 7 = 1 THEN NULL ELSE '2024-02-29'::date + i END,
+    CASE WHEN i % 8 = 0 THEN NULL ELSE ('b' || i)::bytea END,
+    CASE WHEN i % 9 = 0 THEN NULL ELSE '123e4567-e89b-12d3-a456-' || lpad(i::varchar, 12, '0') END,
+    CASE WHEN i % 10 = 0 THEN NULL ELSE 'v' || i END,
+    CASE WHEN i % 11 = 0 THEN NULL ELSE 'text, with ''quotes'' and {braces} ' || i END,
+    CASE WHEN i % 12 = 0 THEN NULL ELSE i % 2 = 0 END,
+    CASE WHEN i % 13 = 0 THEN NULL ELSE (i - 32)::smallint END,
+    CASE WHEN i % 14 = 0 THEN NULL ELSE i * 100000000000 END,
+    CASE WHEN i % 15 = 0 THEN NULL ELSE i / 4.0 END,
+    CASE WHEN i % 16 = 0 THEN NULL ELSE i * -2.5e10 END,
+    CASE WHEN i % 3 = 0 THEN NULL WHEN i % 3 = 1 THEN 'sad' ELSE 'happy' END
+FROM generate_series(1, 50) AS s(i);
+
+statement ok
+INSERT INTO bw_app VALUES (1, 'a'), (1, 'a'), (2, NULL), (3, 'c');
+
+statement ok
+FLUSH;
+
+system ok retry 30 backoff 1s
+PGDATABASE=sink_batch_writes psql -tAc "SELECT (SELECT count(*) FROM wide_row) || '/' || (SELECT count(*) FROM wide_batch) || '/' || (SELECT count(*) FROM wide_override) || '/' || (SELECT count(*) FROM ((TABLE wide_row EXCEPT ALL TABLE wide_batch) UNION ALL (TABLE wide_batch EXCEPT ALL TABLE wide_row) UNION ALL (TABLE wide_row EXCEPT ALL TABLE wide_override) UNION ALL (TABLE wide_override EXCEPT ALL TABLE wide_row)) x)"
+----
+50/50/50/0
+
+
+system ok retry 30 backoff 1s
+PGDATABASE=sink_batch_writes psql -tAc "SELECT (SELECT count(*) FROM agg_batch) || '/' || (SELECT count(*) FROM ((TABLE agg_row EXCEPT ALL TABLE agg_batch) UNION ALL (TABLE agg_batch EXCEPT ALL TABLE agg_row)) x) || '/' || (SELECT count(*) FROM app_batch) || '/' || (SELECT count(*) FROM ((TABLE app_row EXCEPT ALL TABLE app_batch) UNION ALL (TABLE app_batch EXCEPT ALL TABLE app_row)) x)"
+----
+5/0/4/0
+
+
+# NULLs and values in every column went through the arrays.
+system ok
+PGDATABASE=sink_batch_writes psql -tAc "SELECT count(*) FILTER (WHERE j IS NULL) || '/' || count(*) FILTER (WHERE e IS NULL) || '/' || count(*) FILTER (WHERE b IS NULL) || '/' || count(DISTINCT e) || '/' || count(DISTINCT u) || '/' || max(i8) || '/' || min(i2) FROM wide_batch"
+----
+12/16/6/2/45/5000000000000/-31
+
+
+# Second round: updates of several columns (some to NULL), deletes, and new rows.
+statement ok
+UPDATE bw_src SET v = v || '!', n = n + 1, e = NULL, j = '[]'::jsonb WHERE k1 % 3 = 0;
+
+statement ok
+DELETE FROM bw_src WHERE k1 % 7 = 0;
+
+statement ok
+INSERT INTO bw_src (k1, k2, v, e) VALUES (100, 'new', 'only', 'happy'), (101, 'new', NULL, NULL);
+
+statement ok
+INSERT INTO bw_app VALUES (1, 'a'), (4, NULL);
+
+statement ok
+FLUSH;
+
+system ok retry 30 backoff 1s
+PGDATABASE=sink_batch_writes psql -tAc "SELECT (SELECT count(*) FROM wide_row) || '/' || (SELECT count(*) FROM wide_batch) || '/' || (SELECT count(*) FROM ((TABLE wide_row EXCEPT ALL TABLE wide_batch) UNION ALL (TABLE wide_batch EXCEPT ALL TABLE wide_row) UNION ALL (TABLE wide_row EXCEPT ALL TABLE wide_override) UNION ALL (TABLE wide_override EXCEPT ALL TABLE wide_row)) x) || '/' || (SELECT count(*) FROM wide_batch WHERE v LIKE '%!')"
+----
+45/45/0/13
+
+
+system ok retry 30 backoff 1s
+PGDATABASE=sink_batch_writes psql -tAc "SELECT (SELECT count(*) FROM agg_batch) || '/' || (SELECT count(*) FROM ((TABLE agg_row EXCEPT ALL TABLE agg_batch) UNION ALL (TABLE agg_batch EXCEPT ALL TABLE agg_row)) x) || '/' || (SELECT count(*) FROM app_batch) || '/' || (SELECT count(*) FROM ((TABLE app_row EXCEPT ALL TABLE app_batch) UNION ALL (TABLE app_batch EXCEPT ALL TABLE app_row)) x)"
+----
+5/0/6/0
+
+
+# Third round: everything deleted.
+statement ok
+DELETE FROM bw_src;
+
+statement ok
+FLUSH;
+
+system ok retry 30 backoff 1s
+PGDATABASE=sink_batch_writes psql -tAc "SELECT (SELECT count(*) FROM wide_row) || '/' || (SELECT count(*) FROM wide_batch) || '/' || (SELECT count(*) FROM wide_override) || '/' || (SELECT count(*) FROM agg_row) || '/' || (SELECT count(*) FROM agg_batch)"
+----
+0/0/0/0/0
+
+
+statement ok
+drop sink bw_wide_row;
+
+statement ok
+drop sink bw_wide_batch;
+
+statement ok
+drop sink bw_wide_override;
+
+statement ok
+drop sink bw_agg_row;
+
+statement ok
+drop sink bw_agg_batch;
+
+statement ok
+drop sink bw_app_row;
+
+statement ok
+drop sink bw_app_batch;
+
+statement ok
+drop materialized view bw_agg;
+
+statement ok
+drop table bw_src;
+
+statement ok
+drop table bw_app;
+
+statement ok
+drop table bw_arr;
+
+statement ok
+drop connection bw_conn;
+
+system ok
+PGDATABASE=postgres psql -c "DROP DATABASE sink_batch_writes WITH (FORCE)"

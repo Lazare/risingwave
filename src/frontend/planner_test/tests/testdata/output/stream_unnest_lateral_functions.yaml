@@ -102,7 +102,7 @@
   stream_plan: |-
     StreamMaterialize { columns: [id, one, v, _rw_projected_row_id(hidden)], stream_key: [id, _rw_projected_row_id], pk_columns: [id, _rw_projected_row_id], pk_conflict: NoCheck }
     └─StreamProject { exprs: [t.id, Case(IsNotNull(GenerateSubscripts($1, 1:Int32)), 1:Int32) as $expr1, Unnest($1), _rw_projected_row_id] }
-      └─StreamProjectSet { select_list: [$0, 1:Int32, Unnest($1), GenerateSubscripts($1, 1:Int32), GenerateSeries(1:Int32, 1:Int32)] }
+      └─StreamProjectSet { select_list: [$0, Unnest($1), GenerateSubscripts($1, 1:Int32), GenerateSeries(1:Int32, 1:Int32)] }
         └─StreamTableScan { table: t, columns: [t.id, t.arr], stream_scan_type: SnapshotBackfill, stream_key: [t.id], pk: [id], dist: UpstreamHashShard(t.id) }
 - name: LEFT JOIN of generate_series bounded by a column of the outer row
   before:

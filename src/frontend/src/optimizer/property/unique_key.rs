@@ -278,12 +278,22 @@ pub fn expand_branches_of(exprs: &[ExprImpl], input: &PlanRef) -> Option<Vec<Pla
     if !expand_branch_keys_enabled(&input.ctx()) {
         return None;
     }
+    expand_branches_unchecked(exprs, input)
+}
+
+/// [`expand_branches_of`], whatever the session variables: the decomposition into branches is a
+/// fact about the plan (used by `streaming_reduce_stream_key` too).
+pub fn expand_branches_unchecked(exprs: &[ExprImpl], input: &PlanRef) -> Option<Vec<PlanRef>> {
     // The expressions and the conjuncts above the node reached, over its output.
     let mut exprs: Vec<ExprImpl> = exprs.to_vec();
     let mut conjuncts: Vec<ExprImpl> = vec![];
     let mut node = input.clone();
     let expand = loop {
         if let Some(below) = node.as_logical_project() {
+            // A reduced stream key is relative to the input of its projection.
+            if below.reduced_stream_key().is_some() {
+                return None;
+            }
             let through = |expr: ExprImpl| {
                 SubstituteInputRef(|r: &InputRef| below.exprs()[r.index()].clone())
                     .rewrite_expr(expr)

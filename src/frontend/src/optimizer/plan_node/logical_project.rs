@@ -81,6 +81,18 @@ impl LogicalProject {
         LogicalProject { base, core }
     }
 
+    /// Fork (`streaming_reduce_stream_key`): the same projection with the given output columns as
+    /// its stream key (see `generic::Project::reduced_stream_key`).
+    pub fn with_reduced_stream_key(&self, key: Vec<usize>) -> Self {
+        let mut core = self.core.clone();
+        core.reduced_stream_key = Some(key);
+        Self::with_core(core)
+    }
+
+    pub fn reduced_stream_key(&self) -> Option<&Vec<usize>> {
+        self.core.reduced_stream_key.as_ref()
+    }
+
     pub fn o2i_col_mapping(&self) -> ColIndexMapping {
         self.core.o2i_col_mapping()
     }
@@ -408,12 +420,14 @@ impl ToStream for LogicalProject {
                     })
                     .collect();
 
-                let core = generic::Project::new(final_exprs, mat_exprs_plan);
+                let mut core = generic::Project::new(final_exprs, mat_exprs_plan);
+                core.reduced_stream_key = self.core.reduced_stream_key.clone();
                 StreamProject::new(core).into()
             }
         } else {
             // No expressions to materialize or the feature is not enabled, create a regular `StreamProject`
-            let core = generic::Project::new(self.exprs().clone(), new_input);
+            let mut core = generic::Project::new(self.exprs().clone(), new_input);
+            core.reduced_stream_key = self.core.reduced_stream_key.clone();
             StreamProject::new(core).into()
         };
 

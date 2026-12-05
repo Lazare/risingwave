@@ -48,6 +48,8 @@ use crate::utils::Condition;
 ///    `SELECT 1 FROM (SELECT count(*) AS c FROM t) WHERE c > 0`, one row when `t` has rows, none
 ///    when it is empty (`LogicalJoin::with_existence_gate`). The gate has at most one row, so it is
 ///    copied to every task (3.) instead of gathering the outer side into one task with `t`.
+///    Since rc18, also when its equalities all compare the same constant on both sides (1.): such
+///    a join is uncorrelated once they are removed.
 ///
 /// See `BatchNestedLoopJoin::to_distributed` for the distribution.
 ///
@@ -176,17 +178,38 @@ fn may_broadcast_a_side(join: &LogicalJoin) -> bool {
 }
 
 /// Whether the sides of an inner nested loop join are swapped, so that the left side, the one
-/// copied to every task, may be copied, and is the smaller one when both may (by their estimated
-/// memory, when known).
+/// copied to every task, may be copied, and is the smaller one when both may: a side proven to
+/// have at most `batch_broadcast_cross_join_max_proven_rows` rows rather than one that is not, or
+/// that has a higher bound (an aggregation without group key, whose single row has no estimate
+/// or a wide one, rather than a table estimated small); else by their estimated memory, when
+/// known. The left side of a nested loop join is gathered into one task when its right side is
+/// in one task (an aggregation without group key): copying the one-row side instead keeps the
+/// other side in all its tasks.
 fn should_swap(left: &PlanRef, right: &PlanRef) -> bool {
     match (may_broadcast_side(left), may_broadcast_side(right)) {
-        (true, true) => matches!(
-            (estimated_bytes(left), estimated_bytes(right)),
-            (Some(left), Some(right)) if right < left
-        ),
+        (true, true) => match (proven_small_rows(left), proven_small_rows(right)) {
+            (None, Some(_)) => true,
+            (Some(left), Some(right)) if right != left => right < left,
+            (Some(_), None) => false,
+            _ => matches!(
+                (estimated_bytes(left), estimated_bytes(right)),
+                (Some(left), Some(right)) if right < left
+            ),
+        },
         (false, true) => true,
         _ => false,
     }
+}
+
+/// The proven bound of the rows of a side ([`row_count_upper_bound`]) when it is at most
+/// `batch_broadcast_cross_join_max_proven_rows` (not 0), else `None`.
+fn proven_small_rows(side: &PlanRef) -> Option<usize> {
+    let max_proven_rows = side
+        .ctx()
+        .session_ctx()
+        .config()
+        .batch_broadcast_cross_join_max_proven_rows();
+    row_count_upper_bound(side).filter(|&rows| max_proven_rows > 0 && rows <= max_proven_rows)
 }
 
 /// `streaming_broadcast_small_join_side`: whether a side of a cross join is small enough to be

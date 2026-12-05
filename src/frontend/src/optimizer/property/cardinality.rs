@@ -331,6 +331,7 @@ impl Cardinality {
             hi: self.hi().map(|hi| hi as u64),
             fork_proven_unique_keys: vec![],
             fork_proven_functional_dependencies: vec![],
+            fork_proven_non_null_column_ids: vec![],
         }
     }
 

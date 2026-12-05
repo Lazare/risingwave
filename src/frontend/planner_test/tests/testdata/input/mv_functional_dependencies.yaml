@@ -14,6 +14,8 @@
     create table d (g int primary key, label varchar);
     create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
     create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
+    create materialized view tn as select g, count(*) as n from t where g is not null group by g;
+    set streaming_full_outer_join_keys = true;
   expected_outputs: []
 - id: setup
   sql: |
@@ -30,6 +32,8 @@
     create table d (g int primary key, label varchar);
     create materialized view td as select t.id, t.g, d.label, t.v from t left join d on t.g = d.g;
     create materialized view tg as select g, count(*) as n, max(v) as mv from t group by g;
+    create materialized view tn as select g, count(*) as n from t where g is not null group by g;
+    set streaming_full_outer_join_keys = true;
   expected_outputs: []
 
 # `g` determines `label` in `td` (a left join on the key of `d`): the group key is reduced.
@@ -70,5 +74,22 @@
   before: [setup]
   sql: |
     select g, v, count(*) as n from td group by g, v;
+  expected_outputs:
+  - stream_plan
+# The columns of a view that are never `NULL` are recorded too: `tn.g` is never `NULL`, so the
+# merged column of a full outer join of two views on their keys is a key
+# (`streaming_full_outer_join_keys`).
+- name: full outer join of two views on a column that is never null in one of them
+  before: [setup]
+  sql: |
+    select coalesce(a.g, b.g) as g, max(a.n) as an, max(b.n) as bn
+    from tn a full join tg b on a.g = b.g group by coalesce(a.g, b.g);
+  expected_outputs:
+  - stream_plan
+- name: off - full outer join of two views on a column that is never null in one of them
+  before: [setup_off]
+  sql: |
+    select coalesce(a.g, b.g) as g, max(a.n) as an, max(b.n) as bn
+    from tn a full join tg b on a.g = b.g group by coalesce(a.g, b.g);
   expected_outputs:
   - stream_plan

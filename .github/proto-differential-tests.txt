@@ -1,5 +1,6 @@
 # Differential tests run by `proto-streaming-prune-check.yml`: <name> <path under e2e_test, e.g. streaming/x or batch/x> <minutes> [<node config file>].
 # Branch `proto/plan-reduction-keys`: only the differential tests of its rules.
 keyred streaming/key_reduction 90
+rsk streaming/reduce_stream_key 90
 euk streaming/extended_unique_keys 60
 unionscans streaming/merge_union_scans 60
